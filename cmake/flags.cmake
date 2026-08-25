@@ -18,16 +18,19 @@
 
 set(RN_WEBOS_COMPAT_DIR "${CMAKE_CURRENT_LIST_DIR}/../compat" CACHE INTERNAL "")
 
+# Every one of these is a compiler flag, and the assembler is not a compiler: the Qt link
+# stubs in qt5/ are .S files, and a -include of a C header makes the assembler try to
+# assemble <sys/socket.h>. Hence the COMPILE_LANGUAGE guards throughout.
 add_compile_options(
-        -Wno-error
-        -Wno-error=class-memaccess
-        -Wno-error=maybe-uninitialized
-        -Wno-error=unknown-pragmas
-        -Wno-error=pragmas
-        -Wno-error=return-type
-        -Wno-error=sign-compare
-        -Wno-error=changes-meaning
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=class-memaccess>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=maybe-uninitialized>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=unknown-pragmas>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=pragmas>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=return-type>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=sign-compare>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=changes-meaning>"
         # SHELL: stops CMake de-duplicating the two -include flags into one; cstdint is
         # C++-only, so the C sources must not see it.
         "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cstdint>"
-        "SHELL:-include ${RN_WEBOS_COMPAT_DIR}/webos_compat.h")
+        "$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:-include ${RN_WEBOS_COMPAT_DIR}/webos_compat.h>")

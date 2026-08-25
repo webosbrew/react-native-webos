@@ -1,0 +1,78 @@
+/*
+ * A React Native app on a webOS television.
+ *
+ * The window is a QQuickWindow built in C++ - no QML engine, no .qml file - because Fabric
+ * already produces a tree of views with layout resolved, and handing that to a second
+ * declarative system would mean two layout engines disagreeing. Each React view becomes a
+ * QQuickItem painting through Qt's scene graph; see platform/WebOSView.h.
+ *
+ * The webOS-specific parts are the three in webos_shell.h: the QPA plugin is LG's own
+ * wayland-egl, the window must be told its appId before it is shown, and a key mask has to
+ * be set or the remote's arrow keys never arrive.
+ */
+#include <QtCore/QTimer>
+#include <QtGui/QGuiApplication>
+#include <QtQuick/QQuickItem>
+#include <QtQuick/QQuickWindow>
+
+#include "ReactHost.h"
+#include "webos_shell.h"
+
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+
+namespace {
+
+// The bundle sits next to the binary, which on webOS is /media/developer/apps/usr/palm/...
+QString bundlePath(const QString &fileName) {
+    return QCoreApplication::applicationDirPath() + QLatin1Char('/') + fileName;
+}
+
+}  // namespace
+
+int main(int argc, char *argv[]) {
+    // SAM gives a native app no console: stdout and stderr go nowhere, and an app that
+    // fails at startup does so silently. Everything printed - React Native's own glog
+    // output included - goes to a file instead, which is the only way to see why.
+    if (std::freopen("/tmp/rn-example.log", "w", stdout) != nullptr) {
+        dup2(fileno(stdout), fileno(stderr));
+    }
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    setvbuf(stderr, nullptr, _IONBF, 0);
+
+    // LG ships its QPA plugin as libwebos-wayland-egl.so, registered under both names.
+    // Without this Qt looks for a plugin the TV does not have and exits.
+    qputenv("QT_QPA_PLATFORM", "wayland");
+
+    QGuiApplication app(argc, argv);
+
+    QQuickWindow window;
+    window.setColor(QColor(QStringLiteral("#101418")));
+    window.resize(1920, 1080);
+
+    // create() before the appId, and the appId before showing: the shell surface only
+    // exists after the platform window does, and SAM expires an app whose surface has no
+    // appId after 30 seconds - "fullscreen app, but expired" in /var/log/messages.
+    window.create();
+    webos::setAppId(&window, QStringLiteral("org.webosbrew.rn.example"));
+    webos::setKeyMask(&window, webos::KeyMaskDefault);
+
+    facebook::react::webos::ReactHost host(window.contentItem());
+
+    const QString bundle = bundlePath(QStringLiteral("bundle.webos.js"));
+    if (!host.loadBundle(bundle.toStdString())) {
+        fprintf(stderr, "cannot read %s\n", qPrintable(bundle));
+        return 1;
+    }
+
+    window.showFullScreen();
+
+    // React's work arrives on the event loop by itself - the RuntimeScheduler posts through
+    // the message queue, and timers are Qt timers. What still needs asking for is the
+    // microtask checkpoint React 19 renders inside, so that happens once a frame.
+    host.startSurface("WebOSExample", 1920, 1080);
+
+    return app.exec();
+}

@@ -1,0 +1,43 @@
+# The example app, as an ipk.
+#
+# Nothing Qt is packaged: every webOS TV already has Qt Core, Gui, Qml and Quick, because
+# LSM - the surface manager the whole UI lives in - is a Qt Quick compositor. ../qt5 links
+# this against webOS 6.4's symbol table, so the linker refuses anything newer than the
+# oldest set this is meant to run on.
+#
+# What is packaged is what the TV does not have: libstdc++ (the NDK's GCC 14 emits calls
+# tagged GLIBCXX_3.4.29 and .31; the newest a TV has is 6.0.25) and Hermes.
+
+add_executable(rn-example main.cpp)
+
+target_link_libraries(rn-example PRIVATE
+        react_webos_qt
+        react_webos_platform
+        ${RN_WEBOS_LIBS}
+        qt5-tv)
+
+# The stubs are a link-time fiction, so no RPATH may point at them. lib/ is where the ipk
+# puts what it does ship, and $ORIGIN is resolved by the loader at startup.
+set_target_properties(rn-example PROPERTIES
+        SKIP_BUILD_RPATH TRUE
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "$ORIGIN/lib")
+
+# Staged under its SONAME rather than its real name: the NDK ships libstdc++.so.6.0.33 and
+# the loader looks for libstdc++.so.6. ipk archives cannot carry symlinks, so it has to be
+# a real file under the name that is looked up.
+configure_file("${WEBOS_SDK}/arm-webos-linux-gnueabi/lib/libstdc++.so.6.0.33"
+        "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6" COPYONLY)
+
+webos_add_ipk(
+        TARGET rn-example
+        APPID org.webosbrew.rn.example
+        TITLE "React Native"
+        COLOR "#00d8ff"
+        BUNDLE_LIBS
+        "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
+        "${HERMES_BUILD_DIR}/lib/libhermesvm.so"
+        # jsi is the one part of ReactCommon that is a shared library, because Hermes links
+        # it too and two copies in one process is an ODR violation with a SIGBUS at the end.
+        "$<TARGET_FILE:jsi>"
+        MEDIA "${CMAKE_CURRENT_SOURCE_DIR}/../example/bundle.webos.js")

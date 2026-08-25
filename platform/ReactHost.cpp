@@ -1,0 +1,218 @@
+#include "ReactHost.h"
+
+#include "ExceptionsManager.h"
+#include "JSRuntimeFactory.h"
+#include "MountingManager.h"
+#include "QtEventLoop.h"
+
+#include <NativeComponentRegistryBinding.h>
+#include <cxxreact/JSBigString.h>
+#include <react/nativemodule/defaults/DefaultTurboModules.h>
+#include <react/renderer/componentregistry/ComponentDescriptorProviderRegistry.h>
+#include <react/renderer/components/root/RootComponentDescriptor.h>
+#include <react/renderer/components/view/ViewComponentDescriptor.h>
+#include <react/renderer/runtimescheduler/RuntimeScheduler.h>
+#include <react/renderer/runtimescheduler/RuntimeSchedulerCallInvoker.h>
+#include <react/renderer/scheduler/SchedulerDelegate.h>
+#include <react/renderer/scheduler/SchedulerToolbox.h>
+#include <ReactCommon/TurboModuleBinding.h>
+#include <react/renderer/uimanager/UIManagerBinding.h>
+
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+
+namespace facebook::react::webos {
+
+// The delegate is how Fabric reaches a platform. Every finished transaction arrives here
+// and goes straight to the item tree - on this thread, because JavaScript runs on it too.
+class MountingSchedulerDelegate : public SchedulerDelegate {
+public:
+    explicit MountingSchedulerDelegate(MountingManager &mountingManager)
+        : mountingManager_(mountingManager) {}
+
+    void schedulerDidFinishTransaction(
+            const std::shared_ptr<const MountingCoordinator> &mountingCoordinator) override {
+        if (auto transaction = mountingCoordinator->pullTransaction()) {
+            mountingManager_.performTransaction(*transaction);
+        }
+    }
+
+    // Called when the platform, rather than React, decides it is time to draw. Same work.
+    void schedulerShouldRenderTransactions(
+            const std::shared_ptr<const MountingCoordinator> &mountingCoordinator) override {
+        schedulerDidFinishTransaction(mountingCoordinator);
+    }
+
+    void schedulerShouldMergeReactRevision(SurfaceId /*surfaceId*/) override {}
+    void schedulerDidRequestPreliminaryViewAllocation(const ShadowNode & /*shadowNode*/) override {}
+    void schedulerDidDispatchCommand(const ShadowView & /*shadowView*/, const std::string & /*name*/,
+                                     const folly::dynamic & /*args*/) override {}
+    void schedulerDidSendAccessibilityEvent(const ShadowView & /*shadowView*/,
+                                            const std::string & /*eventType*/) override {}
+    void schedulerDidSetIsJSResponder(const ShadowView & /*shadowView*/, bool /*isJSResponder*/,
+                                      bool /*blockNativeResponder*/) override {}
+    void schedulerShouldSynchronouslyUpdateViewOnUIThread(
+            Tag /*tag*/, const folly::dynamic & /*props*/) override {}
+    void schedulerDidUpdateShadowTree(
+            const std::unordered_map<Tag, folly::dynamic> & /*tagToProps*/) override {}
+    void schedulerDidCaptureViewSnapshot(Tag /*tag*/, SurfaceId /*surfaceId*/) override {}
+    void schedulerDidSetViewSnapshot(Tag /*sourceTag*/, Tag /*targetTag*/,
+                                     SurfaceId /*surfaceId*/) override {}
+    void schedulerDidClearPendingSnapshots() override {}
+
+private:
+    MountingManager &mountingManager_;
+};
+
+ReactHost::ReactHost(QQuickItem *rootItem)
+    : messageQueueThread_(std::make_shared<QtMessageQueueThread>()),
+      mountingManager_(std::make_unique<MountingManager>(rootItem)) {
+    auto timerRegistry = std::make_unique<QtTimerRegistry>();
+    timerRegistry_ = timerRegistry.get();
+    timerManager_ = std::make_shared<TimerManager>(std::move(timerRegistry));
+
+    instance_ = std::make_unique<ReactInstance>(
+            makeJSRuntime(), messageQueueThread_, timerManager_,
+            [](jsi::Runtime & /*runtime*/, const JsErrorHandler::ProcessedError &error) {
+                fprintf(stderr, "[js] unhandled: %s\n", error.message.c_str());
+            });
+    timerManager_->setRuntimeExecutor(instance_->getBufferedRuntimeExecutor());
+
+    // TimerManager owns the registry but not the firing: the registry only knows Qt timers
+    // went off, and this is what turns that back into a JavaScript callback.
+    timerRegistry_->setCallback([this](uint32_t timerID) { timerManager_->callTimer(timerID); });
+
+    runtimeScheduler_ = instance_->getRuntimeScheduler();
+    runtimeExecutor_ = instance_->getUnbufferedRuntimeExecutor();
+
+    contextContainer_ = std::make_shared<const ContextContainer>();
+    // Scheduler's constructor looks the RuntimeScheduler up here by key rather than taking
+    // it as an argument. Leave it out and the assertion that would say so is compiled out
+    // of a release build; what happens instead is std::bad_optional_access from inside a
+    // constructor. Weak, because the ReactInstance owns it.
+    contextContainer_->insert(RuntimeSchedulerKey,
+                              std::weak_ptr<RuntimeScheduler>(runtimeScheduler_));
+
+    schedulerDelegate_ = std::make_unique<MountingSchedulerDelegate>(*mountingManager_);
+
+    SchedulerToolbox toolbox{};
+    toolbox.contextContainer = contextContainer_;
+    toolbox.runtimeExecutor = runtimeExecutor_;
+    toolbox.bridgelessBindingsExecutor = std::nullopt;
+    toolbox.componentRegistryFactory =
+            [](const EventDispatcher::Weak &eventDispatcher,
+               const std::shared_ptr<const ContextContainer> &contextContainer)
+            -> SharedComponentDescriptorRegistry {
+        // What this platform can mount. Text, images and the rest join this list as the
+        // components behind them are implemented.
+        auto providerRegistry = std::make_shared<ComponentDescriptorProviderRegistry>();
+        providerRegistry->add(concreteComponentDescriptorProvider<RootComponentDescriptor>());
+        providerRegistry->add(concreteComponentDescriptorProvider<ViewComponentDescriptor>());
+        return providerRegistry->createComponentDescriptorRegistry(
+                {eventDispatcher, contextContainer, nullptr});
+    };
+    // Fabric batches events and flushes them on a beat. The base class routes one through
+    // the RuntimeScheduler, which is enough until this beats from the compositor's frame
+    // callback instead. It must not be null - the Scheduler calls setBeatCallback on it.
+    toolbox.eventBeatFactory =
+            [runtimeScheduler = runtimeScheduler_](
+                    std::shared_ptr<EventBeat::OwnerBox> ownerBox) -> std::unique_ptr<EventBeat> {
+        return std::make_unique<EventBeat>(std::move(ownerBox), *runtimeScheduler);
+    };
+
+    scheduler_ = std::make_shared<Scheduler>(toolbox, nullptr, schedulerDelegate_.get());
+
+    // A platform has to drive React: expired scheduler tasks, then the microtask
+    // checkpoint React 19 renders inside. Neither happens on its own, and one pass is not
+    // enough - a render commits, the commit schedules an effect, the effect sets state.
+    // Once per frame is the rate everything else here already runs at.
+    auto *frameTimer = new QTimer(messageQueueThread_.get());
+    frameTimer->setInterval(16);
+    QObject::connect(frameTimer, &QTimer::timeout, messageQueueThread_.get(), [this]() { tick(); });
+    frameTimer->start();
+
+    installBindings();
+}
+
+ReactHost::~ReactHost() {
+    stopSurface();
+}
+
+void ReactHost::installBindings() {
+    instance_->initializeRuntime({}, [this](jsi::Runtime &runtime) {
+        UIManagerBinding::createAndInstallIfNeeded(runtime, scheduler_->getUIManager());
+
+        // Every host component React resolves passes through here. Answering true for
+        // everything is honest only while the component registry above is the whole story.
+        bindHasComponentProvider(runtime, [](const std::string & /*name*/) { return true; });
+
+        auto callInvoker =
+                std::make_shared<RuntimeSchedulerCallInvoker>(instance_->getRuntimeScheduler());
+        TurboModuleBinding::install(
+                runtime,
+                TurboModuleProviderFunctionTypeWithRuntime(
+                        [callInvoker](jsi::Runtime & /*runtime*/,
+                                      const std::string &name) -> std::shared_ptr<TurboModule> {
+                            // Without ExceptionsManager, getEnforcing throws while
+                            // reporting some other error, and the error that mattered is
+                            // never printed.
+                            if (name == ExceptionsManager::kModuleName) {
+                                return std::make_shared<ExceptionsManager>(callInvoker);
+                            }
+                            return DefaultTurboModules::getTurboModule(name, callInvoker);
+                        }));
+    });
+}
+
+void ReactHost::tick() {
+    runtimeExecutor_([this](jsi::Runtime &runtime) {
+        runtimeScheduler_->callExpiredTasks(runtime);
+        runtime.drainMicrotasks();
+    });
+}
+
+bool ReactHost::loadBundle(const std::string &path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        return false;
+    }
+    std::ostringstream contents;
+    contents << file.rdbuf();
+
+    instance_->loadScript(std::make_unique<JSBigStdString>(contents.str()), path);
+    return true;
+}
+
+void ReactHost::startSurface(const std::string &moduleName, double width, double height) {
+    // Starting a surface is what calls AppRegistry.runApplication on the JavaScript side,
+    // with a shadow tree behind it for the commit to land in. Calling runApplication
+    // directly instead renders into a root the C++ side never registered, and no mutation
+    // ever arrives.
+    surfaceHandler_ = std::make_unique<SurfaceHandler>(moduleName, 1);
+    surfaceHandler_->setProps(folly::dynamic::object());
+
+    auto layoutConstraints = LayoutConstraints{};
+    layoutConstraints.minimumSize = layoutConstraints.maximumSize = {
+            static_cast<Float>(width), static_cast<Float>(height)};
+    surfaceHandler_->constraintLayout(layoutConstraints, LayoutContext{});
+
+    scheduler_->registerSurface(*surfaceHandler_);
+    surfaceHandler_->start();
+    surfaceRunning_ = true;
+}
+
+void ReactHost::stopSurface() {
+    if (!surfaceRunning_) {
+        return;
+    }
+    surfaceHandler_->stop();
+    scheduler_->unregisterSurface(*surfaceHandler_);
+    surfaceRunning_ = false;
+}
+
+size_t ReactHost::mountedViewCount() const {
+    return mountingManager_->viewCount();
+}
+
+}  // namespace facebook::react::webos

@@ -1,0 +1,71 @@
+/*
+ * A React Native instance, wired to a Qt window.
+ *
+ * This is the piece a webOS app actually uses: give it an item to mount into, hand it a
+ * bundle, start a surface. Everything React Native requires of a platform and does not
+ * document - the RuntimeScheduler in the ContextContainer, a non-null EventBeat factory,
+ * a SurfaceHandler rather than a direct AppRegistry call, an ExceptionsManager so that
+ * errors are visible - is assembled here, in one place, so that an app never sees it.
+ */
+#pragma once
+
+#include <react/renderer/scheduler/Scheduler.h>
+#include <react/renderer/scheduler/SurfaceHandler.h>
+#include <react/runtime/ReactInstance.h>
+#include <react/runtime/TimerManager.h>
+#include <react/renderer/runtimescheduler/RuntimeScheduler.h>
+#include <react/utils/ContextContainer.h>
+
+#include <memory>
+#include <string>
+
+class QQuickItem;
+
+namespace facebook::react::webos {
+
+class MountingManager;
+class MountingSchedulerDelegate;
+class QtMessageQueueThread;
+class QtTimerRegistry;
+
+class ReactHost {
+public:
+    // rootItem is what mounted views are parented to - normally the window's contentItem.
+    explicit ReactHost(QQuickItem *rootItem);
+    ~ReactHost();
+
+    ReactHost(const ReactHost &) = delete;
+    ReactHost &operator=(const ReactHost &) = delete;
+
+    // Reads and evaluates a Metro bundle. Returns false if the file cannot be read.
+    bool loadBundle(const std::string &path);
+
+    // Starts rendering `moduleName` - whatever AppRegistry.registerComponent was called
+    // with - at the given size.
+    void startSurface(const std::string &moduleName, double width, double height);
+    void stopSurface();
+
+    size_t mountedViewCount() const;
+
+private:
+    void installBindings();
+    // One frame of React's work: tasks that came due, then the microtasks their
+    // continuations queue. Driven by a timer; see the constructor.
+    void tick();
+
+    RuntimeExecutor runtimeExecutor_;
+    std::shared_ptr<RuntimeScheduler> runtimeScheduler_;
+
+    std::shared_ptr<QtMessageQueueThread> messageQueueThread_;
+    QtTimerRegistry *timerRegistry_{nullptr};  // owned by timerManager_
+    std::shared_ptr<TimerManager> timerManager_;
+    std::unique_ptr<ReactInstance> instance_;
+    std::shared_ptr<const ContextContainer> contextContainer_;
+    std::unique_ptr<MountingManager> mountingManager_;
+    std::unique_ptr<MountingSchedulerDelegate> schedulerDelegate_;
+    std::shared_ptr<Scheduler> scheduler_;
+    std::unique_ptr<SurfaceHandler> surfaceHandler_;
+    bool surfaceRunning_{false};
+};
+
+}  // namespace facebook::react::webos

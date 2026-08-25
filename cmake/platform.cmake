@@ -15,13 +15,15 @@ add_library(react_webos_platform OBJECT
         "${REACT_COMMON_DIR}/react/renderer/componentregistry/native/NativeComponentRegistryBinding.cpp"
 
         # The platform's own modules.
-        "${CMAKE_CURRENT_LIST_DIR}/../platform/ExceptionsManager.cpp")
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/ExceptionsManager.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/JSRuntimeFactory.cpp")
 
 target_include_directories(react_webos_platform PUBLIC
         "${REACT_COMMON_DIR}/react/renderer/componentregistry/native"
         "${CMAKE_CURRENT_LIST_DIR}/../platform")
 
 target_link_libraries(react_webos_platform
+        hermes-engine::hermesvm
         react_codegen_rncore
         react_nativemodule_core
         react_renderer_componentregistry
@@ -31,3 +33,80 @@ target_link_libraries(react_webos_platform
         glog)
 
 target_compile_reactnative_options(react_webos_platform PRIVATE)
+
+
+# The Qt half of the platform: everything that mounts, draws or pumps an event loop. Kept
+# apart from react_webos_platform above so that the headless probes - which have no window
+# and no display - do not have to link Qt to run.
+add_library(react_webos_qt OBJECT
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSView.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/MountingManager.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/ReactHost.cpp")
+
+target_include_directories(react_webos_qt PUBLIC
+        "${CMAKE_CURRENT_LIST_DIR}/../platform"
+        "${CMAKE_CURRENT_LIST_DIR}/../qt5")
+
+target_link_libraries(react_webos_qt
+        qt5-tv
+        react_webos_platform
+        react_codegen_rncore
+        react_renderer_scheduler
+        react_renderer_uimanager
+        react_renderer_mounting
+        react_renderer_componentregistry
+        react_renderer_core
+        react_renderer_graphics
+        rrc_view
+        rrc_root
+        react_nativemodule_core
+        react_nativemodule_defaults
+        react_utils
+        jsi
+        folly_runtime
+        glog)
+
+target_compile_reactnative_options(react_webos_qt PRIVATE)
+
+
+# The whole of React Native's C++, as one list. ReactCommon is built as sixty-odd
+# libraries with no umbrella target of its own, and the closure is the same for anything
+# that hosts a React instance - so it is written down once here rather than copied into
+# every executable.
+#
+# A variable and not an INTERFACE library, which would be the obvious shape: these are
+# OBJECT libraries, and CMake adds an object library's files to a target that links it
+# *directly* only. Behind an INTERFACE target the usage requirements propagate and the
+# object files do not, so everything compiles, links, and fails with undefined references
+# to the very sources that were built.
+set(RN_WEBOS_LIBS
+        rrc_root rrc_view rrc_text rrc_scrollview rrc_legacyviewmanagerinterop
+        react_renderer_core react_renderer_graphics react_renderer_debug
+        react_renderer_attributedstring react_renderer_mounting
+        react_renderer_componentregistry react_renderer_telemetry
+        react_renderer_consistency react_renderer_observers_events
+        react_renderer_scheduler react_renderer_uimanager
+        react_renderer_runtimescheduler react_renderer_animations
+        react_renderer_leakchecker react_renderer_imagemanager
+        react_renderer_textlayoutmanager react_renderer_animationbackend
+        react_renderer_viewtransition react_renderer_bridging react_renderer_dom
+        react_renderer_element react_renderer_css react_renderer_animated
+        react_renderer_uimanager_consistency
+        react_renderer_observers_intersection react_renderer_observers_mutation
+        react_codegen_rncore
+        bridgeless bridgelesshermes react_cxxreact jsireact jserrorhandler jsitooling
+        react_performance_timeline react_performance_cdpmetrics
+        hermes_executor_common hermes_inspector_modern
+        devtoolsruntimesettings react_nativemodule_devtoolsruntimesettings
+        react_nativemodule_core react_nativemodule_defaults
+        react_nativemodule_dom react_nativemodule_microtasks
+        react_nativemodule_featureflags react_nativemodule_webperformance
+        react_nativemodule_idlecallbacks react_nativemodule_intersectionobserver
+        react_nativemodule_mutationobserver react_nativemodule_viewtransition
+        react_utils react_debug react_featureflags react_timing react_bridging
+        callinvoker reactperflogger logger oscompat
+        jsinspector jsinspector_tracing jsinspector_cdp jsinspector_network
+        yogacore folly_runtime glog double-conversion fmt fast_float
+        jsi webos_compat hermes-engine::hermesvm
+        pthread atomic
+        CACHE INTERNAL "React Native's C++ link closure")

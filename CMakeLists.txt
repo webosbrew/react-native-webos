@@ -21,13 +21,24 @@ endif ()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
+set(WEBOS_SDK "/opt/arm-webos-linux-gnueabi_sdk-buildroot" CACHE PATH
+        "The openlgtv buildroot NDK, for the libstdc++ that has to be shipped")
+
 include(flags)
 include(react-native)
 include(third-party)
 include(hermes)
 include(reactcommon)
 include(codegen)
+
+# Qt comes before the platform layer, which links it: headers from upstream, symbols from
+# the TV's own firmware dumps. Nothing Qt is ever shipped.
+add_subdirectory(qt5)
+
 include(platform)
+include(WebOSPackage)
+
+add_subdirectory(app)
 
 option(RN_WEBOS_BUILD_PROBES "Build the probe programs that establish what works" ON)
 if (RN_WEBOS_BUILD_PROBES)
