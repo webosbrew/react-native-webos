@@ -353,6 +353,10 @@ The pieces, in `platform/`:
 | | |
 |---|---|
 | `WebOSView` | one React view, as a `QQuickItem` painting a rectangle node |
+| `WebOSTextView` | a `<Text>`, drawing glyphs as a texture over that rectangle |
+| `TextSupport` | AttributedString -> QTextLayout, shared by measuring and drawing |
+| `TextLayoutManager` | text measurement, replacing React Native's stub |
+| `KeyInput` | the remote's keys, as `DeviceEventEmitter` events |
 | `MountingManager` | Create/Insert/Update/Remove/Delete, applied to the item tree |
 | `ReactHost` | the React instance, the scheduler, the surface - all of the above wired up |
 | `QtEventLoop.h` | Qt's event loop as React Native's message queue and timer registry |
@@ -390,20 +394,71 @@ variable, `RN_WEBOS_LIBS`, for that reason.
 **A native app has no console.** SAM sends stdout and stderr nowhere, so an app that fails
 at startup fails silently. `app/main.cpp` reopens both onto `/tmp/rn-example.log`.
 
+### Text: measured and drawn by the same code
+
+Fabric measures text *during layout* - Yoga asks the paragraph how big it wants to be - so
+a platform that cannot measure glyphs cannot lay out a screen. React Native ships an
+implementation per platform for this, and the one that is neither Android nor Apple
+(`platform/cxx`) returns the constraint's **minimum** size, so every string measures as
+nothing and every `<Text>` is zero pixels tall. `cmake/platform.cmake` swaps our file into
+React Native's own target rather than forking it - the rest of what that target compiles is
+cross-platform and wanted:
+
+```cmake
+get_target_property(_srcs react_renderer_textlayoutmanager SOURCES)
+list(FILTER _srcs EXCLUDE REGEX "platform/cxx/.*/TextLayoutManager\\.cpp$")
+```
+
+Measuring and drawing go through the same `TextSupport`, deliberately: two code paths that
+disagree by a pixel lay a paragraph out to one size and paint it at another.
+
+Glyphs reach the screen as a **texture** - painted into a QImage with QPainter and
+uploaded - not as glyph nodes. QQuickText does the latter through QtQuick's private
+headers, and this port compiles against public API only, so that it keeps working across
+the Qt versions the TVs actually ship (5.0.0 on webOS 1 to 5.12.12 on webOS 11).
+
+`<Text>` is **three** components, not one: `Paragraph` for the block, `Text` for nesting,
+`RawText` for the string itself. Registering only Paragraph renders an empty box, because
+its children have nowhere to go.
+
+### Input: five keys and a Back button
+
+A television is focus-driven - no pointer, no touch - and React Native has no standard for
+that. react-native-tvos routes TV keys through a handler of its own; core React Native has
+nothing. So keys go out through `RCTDeviceEventEmitter`, the one channel an app can listen
+on without a custom native module:
+
+```js
+DeviceEventEmitter.addListener('webosKey', ({key, pressed}) => ...)
+```
+
+Names follow the web's `KeyboardEvent.key` where one exists - `ArrowUp`, `Enter` - because
+that is what a JavaScript developer will guess.
+
+Keys arrive as ordinary Qt key events, which is what LG's QPA plugin makes of the remote's
+evdev codes - but only for the keys the shell surface's key mask admits, which is why
+`app/main.cpp` sets it. The filter does **not** accept the events: swallowing Back would
+leave no way out of the app.
+
 ## Not yet answered
 
-**Text, and everything that needs measuring.** `<Text>` needs a `TextLayoutManager`, which
-on this platform means `QTextLayout`. Until then the component registry holds two entries,
-RootView and View, and `bindHasComponentProvider` answers `true` for everything - which is
-honest only while that list is the whole story.
+**Focus is the app's problem, not the platform's.** The example app tracks a selected index
+itself. Real React Native focus - `onFocus`, `onBlur`, `nextFocusDown` - is not wired to
+anything, and on a TV that is the central interaction, not a detail.
 
-**Input.** The remote's arrow keys reach the window (the key mask is set), but nothing
-turns them into React Native events. A television is focus-driven, and there is no React
-Native standard for TV keys - react-native-tvos routes them through its own handler.
+**Images.** No `<Image>`: it needs an ImageManager, a decoder and a cache, and on a TV the
+interesting part is that the decode should not happen on the thread that draws.
+
+**Scrolling.** `<ScrollView>` and `<FlatList>` are how any real TV UI shows more rows than
+fit, and neither exists.
 
 **Native modules beyond the C++ defaults.** `DefaultTurboModules` answers for performance,
-feature flags, microtasks and DOM; `ExceptionsManager` is ours. `AppState`, `Linking`,
-`DeviceInfo` and webOS' own luna-service calls do not exist yet.
+feature flags, microtasks and DOM; `ExceptionsManager` and the key channel are ours.
+`AppState`, `Linking`, `DeviceInfo` and webOS' own luna-service calls do not exist yet.
+
+**Text as a texture costs memory.** One RGBA image per paragraph, the size of the item. Fine
+for a menu, wrong for a list of a thousand rows - the fix is glyph nodes, which means
+private headers and a floor at whichever Qt is being built against.
 
 **Everything below webOS 6.** Only the 65UP7560 has run any of this. The Qt stubs are
 generated from webOS 6.4's dump, so that is the floor the linker enforces; whether it runs

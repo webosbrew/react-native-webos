@@ -4,11 +4,12 @@ React Native as an [out-of-tree platform](https://reactnative.dev/docs/out-of-tr
 for LG webOS TVs: Hermes and Fabric cross-compiled for the armv7 userland those TVs run,
 with no Android underneath.
 
-**Status: it draws.** An app written in JSX, bundled by Metro, runs through Hermes and
-React 19, comes out of Fabric as mounting instructions, and is mounted as QQuickItems on a
-65UP7560 (webOS 6.5.2). What exists is `<View>` with background colour, opacity and layout.
-What does not: text, images, input, and every native module beyond the C++ defaults.
-[docs/PORTING.md](docs/PORTING.md) is the honest ledger of which is which.
+**Status: a TV app you can drive with the remote.** JSX, bundled by Metro, running through
+Hermes and React 19, mounted as QQuickItems on a 65UP7560 (webOS 6.5.2), with text measured
+and drawn by Qt and the remote's keys arriving as React Native events. What exists is
+`<View>`, `<Text>` and arrow keys. What does not: images, scrolling, real focus handling,
+and every native module beyond the C++ defaults. [docs/PORTING.md](docs/PORTING.md) is the
+honest ledger of which is which.
 
 ## What is proven
 
@@ -20,6 +21,8 @@ What does not: text, images, input, and every native module beyond the C++ defau
 | Fabric | props parsed, shadow tree built, Yoga laying it out |
 | React Native end to end | JSX -> Metro -> Hermes -> React 19 -> Fabric -> mutations |
 | Mounted, on a screen | views as QQuickItems, painting through Qt's scene graph |
+| Text | measured with QTextLayout, drawn through the scene graph |
+| Remote control | keys as `DeviceEventEmitter` events, moving a selection |
 
 ```jsx
 <View style={{flex: 1, backgroundColor: '#101418'}}>
@@ -90,6 +93,10 @@ compat/         webos_compat.h      sendmmsg, MADV_HUGEPAGE - glibc 2.12's gaps
 patches/        hermes-*.patch      fixes to Hermes itself, applied to a fresh checkout
 platform/       ReactHost           a React instance wired to a Qt window
                 WebOSView           one React view, as a QQuickItem
+                WebOSTextView       a <Text>, glyphs over that view
+                TextLayoutManager   text measurement, replacing RN's stub
+                TextSupport         AttributedString -> QTextLayout, shared by both
+                KeyInput            the remote, as DeviceEventEmitter events
                 MountingManager     mutations -> the item tree
                 QtEventLoop.h       Qt's event loop as RN's message queue and timers
                 ExceptionsManager   where JavaScript errors go, so failures are visible
@@ -106,13 +113,13 @@ painting through the scene graph from C++. Qt is on every webOS TV - LSM is itse
 Quick compositor - so the renderer costs nothing to ship, while Skia would have added 15 MB
 to a package that is 4.8 MB today.
 
-Next: text through `TextLayoutManager` and `QTextLayout`, remote-control keys as React
-Native events, and the native modules a real app expects.
+Next: `<Image>` and `<ScrollView>`, real focus handling - `onFocus` and `nextFocusDown`
+rather than an index the app tracks itself - and the native modules a real app expects.
 
 ## What this is not
 
-Not a usable UI toolkit yet: no text, no images, no input - see PORTING.md for the distance
-still to cover. Not a fork of React Native: everything above builds React Native's own sources with React
+Not a usable UI toolkit yet: no images, no scrolling, no real focus model - see PORTING.md
+for the distance still to cover. Not a fork of React Native: everything above builds React Native's own sources with React
 Native's own build files, and the patch surface is six items, all documented.
 
 ## License
