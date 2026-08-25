@@ -6,3 +6,5 @@ third-party/*.tgz
 hermes/
 codegen/
 *.ipk
+example/bundle*.js
+example/probe*.js

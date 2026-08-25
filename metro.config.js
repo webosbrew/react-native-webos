@@ -1,0 +1,43 @@
+// Metro configuration for the webos platform.
+//
+// Two things are needed. `platforms` makes `.webos.js` files win over neutral ones and
+// `--platform webos` mean something at all. `resolveRequest` is how a package outside
+// React Native supplies the per-platform modules React Native imports by relative path:
+// `Libraries/Utilities/Platform.js` does `import Platform from './Platform'`, which for
+// android resolves to Platform.android.js sitting next to it - and for webos would
+// resolve to itself, leaving Platform undefined. Redirecting the request is how an
+// out-of-tree platform fills that in without patching React Native.
+const path = require('path');
+const {getDefaultConfig, mergeConfig} = require('@react-native/metro-config');
+
+// React Native module path (as imported) -> our implementation.
+const PLATFORM_MODULES = {
+    'Libraries/Utilities/Platform': path.join(__dirname, 'js', 'Platform.webos.js'),
+    'Libraries/NativeComponent/BaseViewConfig': path.join(
+        __dirname, 'js', 'BaseViewConfig.webos.js'),
+};
+
+const config = {
+    resolver: {
+        platforms: ['webos', 'native', 'android', 'ios'],
+
+        resolveRequest(context, moduleName, platform) {
+            if (platform === 'webos') {
+                const from = context.originModulePath || '';
+                for (const [suffix, replacement] of Object.entries(PLATFORM_MODULES)) {
+                    const importedAsRelative =
+                        moduleName.startsWith('.') &&
+                        path.resolve(path.dirname(from), moduleName).endsWith(
+                            path.normalize(suffix),
+                        );
+                    if (importedAsRelative || moduleName.endsWith(suffix)) {
+                        return {type: 'sourceFile', filePath: replacement};
+                    }
+                }
+            }
+            return context.resolveRequest(context, moduleName, platform);
+        },
+    },
+};
+
+module.exports = mergeConfig(getDefaultConfig(__dirname), config);

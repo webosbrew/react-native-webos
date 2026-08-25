@@ -123,6 +123,58 @@ props and layout metrics - is the entire contract a platform layer has to implem
 Whether those become QQuickItems or Skia draw calls is now an implementation choice
 rather than an open question.
 
+**React Native's JavaScript runs, and renders.** Metro bundles for `--platform webos`, and
+the bundle drives a full React render on the TV under bare Hermes:
+
+```
+[fabric] createNode tag=2  RCTView {"width":620,"height":96,"marginLeft":90,"marginTop":470,"backgroundColor":4282502482}
+[fabric] createNode tag=8  RCTView {"flex":1,"backgroundColor":4279243800}
+[fabric] appendChild 2 -> 8
+[fabric] createChildSet   appendChildToSet 10   completeRoot root=1 children=1
+```
+
+`4282502482` is `0xFF41CD52` - the green from the JSX. `example/prelude.js` stands in for
+the runtime while this is measured, so the list below is the platform surface, found one
+error at a time.
+
+### What the JavaScript demands at startup
+
+| global | provided on a real platform by | what happens without it |
+|---|---|---|
+| `global` (alias for `globalThis`) | `ReactInstance` | every `global.X` read in RN's JS fails; Hermes has only `globalThis` |
+| `RN$Bridgeless = true` | `ReactInstance` | falls back to the legacy bridge, dies on `__fbBatchedBridgeConfig` |
+| `__turboModuleProxy` | `TurboModuleBinding` | returning null for a module also falls back to the bridge |
+| `RN$registerCallableModule` | `ReactInstance` | AppRegistry and the event emitters are never reachable |
+| `nativeFabricUIManager` | `UIManagerBinding` | `createNode` of undefined, once React starts rendering |
+| `__nativeComponentRegistry__hasComponent` | `NativeComponentRegistryBinding.cpp` | `unstable_hasComponent`: "Global function is not registered" |
+| `console`, `setTimeout`, `queueMicrotask` | the platform | error reporting binds to console; React 19 renders **inside a microtask**, so a stubbed `queueMicrotask` means nothing ever renders |
+
+The TurboModules the bundle touches before it will render: `NativePerformanceCxx`,
+`NativeReactNativeFeatureFlagsCxx`, `NativeMicrotasksCxx`, `NativeDOMCxx` and
+`ExceptionsManager`. All five are C++ TurboModules that ship with ReactCommon.
+
+And the Fabric binding contract, in call order: `registerEventHandler`, `createNode`,
+`appendChild`, `createChildSet`, `appendChildToSet`, `completeRoot` - plus the `cloneNode*`
+family for updates.
+
+### What the platform must supply in JavaScript
+
+React Native resolves a few modules per platform, by way of a file that imports itself:
+`Platform.js` is `export default from './Platform'`, which becomes `Platform.android.js`
+on Android and, with no `.webos.js`, resolves to itself and leaves the export undefined.
+An out-of-tree platform fills those in. So far:
+
+| module | why |
+|---|---|
+| `js/Platform.webos.js` | `Platform.select` is the first thing an app touches; `isTV` changes RN's behaviour throughout |
+| `js/BaseViewConfig.webos.js` | `createViewConfig` reads `.bubblingEventTypes` off it for every host component |
+| `js/setup.js` | calls `NativeComponentRegistry.setRuntimeConfigProvider` - React Native exports it for platforms and calls it from nowhere itself; without it every component is resolved by native reflection through a UIManager a bridgeless platform does not answer |
+
+`metro.config.js` redirects React Native's relative imports to those files, which is how a
+package outside React Native can supply them without patching it.
+
+Dev bundles need one more (`ReactDevToolsSettingsManager`), so `--dev false` for now.
+
 ## Measured, and worth knowing
 
 **Hermes is not faster than the TV's own engine.** Same 3-million-iteration loop:
@@ -150,12 +202,18 @@ worth its own probe before anyone banks on it.
 
 ## Not yet answered
 
-**Whether RN's JavaScript will start.** Everything above drives Fabric from C++. The
-remaining question is what the JS side demands before it will render: `UIManagerBinding`
-installing `nativeFabricUIManager`, a `RuntimeScheduler`, a `TurboModuleManager` that can
-answer for whatever modules the bundle touches at startup, and a Metro bundle built with
-`--platform webos`. That is the next probe, and the first one whose failures will be about
-React Native's expectations rather than about this toolchain.
+**The two halves have not been joined.** The C++ side drives Fabric and produces mounting
+instructions; the JavaScript side renders and calls `nativeFabricUIManager`. What does not
+exist yet is the runtime that connects them - a `ReactInstance` with a real
+`UIManagerBinding`, `TurboModuleBinding` and `RuntimeScheduler`, so that React's
+`createNode` becomes a shadow node and `completeRoot` becomes a commit. Both ends are
+proven; the wiring is the next piece of work, and the first that is a port rather than a
+probe.
+
+**A platform layer, once mutations arrive.** Mounting them as QQuickItems or Skia draw
+calls, text measurement through `TextLayoutManager`, remote-control input as RN events.
+
+**Everything below webOS 6.** Only the 65UP7560 has run any of this.
 
 **Everything below webOS 6.** Only the 65UP7560 has run any of this.
 

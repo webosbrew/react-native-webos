@@ -23,6 +23,9 @@
     "react-native": ">=0.86.0"
   },
   "devDependencies": {
+    "@react-native-community/cli": "^20.2.0",
+    "@react-native/babel-preset": "^0.86.3",
+    "@react-native/metro-config": "^0.86.3",
     "react": "19.2.3",
     "react-native": "0.86.3"
   }
