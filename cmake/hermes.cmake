@@ -16,8 +16,34 @@ if (NOT EXISTS "${HERMES_BUILD_DIR}/lib/libhermesvm.so")
             "Run:  npm run hermes\n")
 endif ()
 
+# Hermes compiles itself with a set of HERMESVM_* macros - which GC, whether the heap is
+# contiguous, the segment size - and several of them change the layout of the very structs
+# a consumer passes in, RuntimeConfig and GCConfig among them. Compiling against the
+# headers without those defines produces a binary that agrees with Hermes about nothing:
+# makeHermesRuntime() takes a config it reads differently and dies on a bus error, before
+# printing anything.
+#
+# React Native's Android build gets these from the hermes-engine prefab. Here they are
+# read back out of the Hermes build itself, so they cannot drift from it.
+file(STRINGS "${HERMES_BUILD_DIR}/build.ninja" _hermes_flag_line
+        REGEX "-DHERMESVM_" LIMIT_COUNT 1)
+string(REGEX MATCHALL "-D(HERMESVM_[A-Za-z0-9_]*(=[0-9]+)?|HERMES_CHECK_NATIVE_STACK)"
+        _hermes_flags "${_hermes_flag_line}")
+set(HERMES_COMPILE_DEFINITIONS "")
+foreach (_flag IN LISTS _hermes_flags)
+    string(REGEX REPLACE "^-D" "" _flag "${_flag}")
+    list(APPEND HERMES_COMPILE_DEFINITIONS "${_flag}")
+endforeach ()
+list(REMOVE_DUPLICATES HERMES_COMPILE_DEFINITIONS)
+if (NOT HERMES_COMPILE_DEFINITIONS)
+    message(FATAL_ERROR "Could not read Hermes' own compile definitions from "
+            "${HERMES_BUILD_DIR}/build.ninja - without them the config structs disagree.")
+endif ()
+message(STATUS "Hermes was built with: ${HERMES_COMPILE_DEFINITIONS}")
+
 add_library(hermes-engine::hermesvm SHARED IMPORTED)
 set_target_properties(hermes-engine::hermesvm PROPERTIES
         IMPORTED_LOCATION "${HERMES_BUILD_DIR}/lib/libhermesvm.so"
+        INTERFACE_COMPILE_DEFINITIONS "${HERMES_COMPILE_DEFINITIONS}"
         INTERFACE_INCLUDE_DIRECTORIES
-        "${HERMES_SRC_DIR}/API;${HERMES_SRC_DIR}/API/jsi;${HERMES_SRC_DIR}/public;${HERMES_SRC_DIR}/include;${HERMES_BUILD_DIR}/lib/config")
+        "${HERMES_SRC_DIR}/API;${HERMES_SRC_DIR}/API/jsi;${HERMES_SRC_DIR}/public;${HERMES_SRC_DIR}/include")

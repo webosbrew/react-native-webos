@@ -5,17 +5,33 @@
 # which export ImportHostCompilers.cmake), then the target build that imports them.
 #
 # The webOS-specific settings:
-#   HEAP_HV_PREFER32   Hermes' own mode for 32-bit systems: 32-bit encoding, boxed doubles
-#   UNICODE_LITE       no ICU dependency
-#   NAPI=OFF           the NAPI module loader wants dlopen; RN does not use it
-#   BOOST_CONTEXT=0    the NDK has no libboost_context
-#   -ldl               glibc only folded libdl into libc in 2.34; the NDK targets 2.12
+#   MADV_HUGEPAGE            glibc 2.12's headers predate Linux 2.6.38; the TV's 4.4
+#                            kernel has the syscall, so defining the constant is enough
+#   COMPRESSED_POINTERS=OFF  meaningless on a 32-bit target, and its default is on
+#   INDIRECT_THREADING=OFF   the computed-goto interpreter. Built with GCC for armv7 it
+#                            jumps to a garbage address on the first bytecode dispatch -
+#                            the kernel reports "Unhandled prefetch abort ... at
+#                            0x79532072", an address made of ASCII bytes. Hermes is
+#                            developed with Clang, where this path is exercised
+#   UNICODE_LITE             no ICU dependency
+#   JSI_DIR                  build against React Native's JSI rather than the copy Hermes
+#                            vendors. Two JSI implementations in one process is an ODR
+#                            violation with a SIGBUS at the end of it: RN compiles
+#                            ReactCommon/jsi, Hermes exports its own, and whichever the
+#                            loader binds first decides the object layout everyone uses
+#   -ldl                     glibc only folded libdl into libc in 2.34; the NDK targets 2.12
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 sdk="${WEBOS_SDK:-/opt/arm-webos-linux-gnueabi_sdk-buildroot}"
 toolchain="$sdk/share/buildroot/toolchainfile.cmake"
-tag="${HERMES_TAG:-main}"
+# React Native pins a Hermes version and builds against its API; sdks/.hermesversion is
+# where it records it. Building main instead is how you get "MicrotaskQueue must be
+# enabled" - RN 0.86 configures a runtime option that newer Hermes has removed.
+rn="${RN_DIR:-$here/node_modules/react-native}"
+pinned=$(tr -d '\n' < "$rn/sdks/.hermesversion" 2>/dev/null | sed 's/hermes-engine.*//')
+tag="${HERMES_TAG:-${pinned:-main}}"
+echo "hermes: $tag"
 src="$here/hermes/src"
 host="$here/hermes/build-host"
 target="$here/hermes/build-webos"
@@ -28,7 +44,8 @@ if [ ! -d "$src" ]; then
 fi
 
 cmake -S "$src" -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release -DHERMES_ENABLE_DEBUGGER=OFF
-ninja -C "$host" shermes hermesc
+# v0.17 (what RN 0.86 pins) has hermesc only; shermes is Static Hermes, on main.
+ninja -C "$host" hermesc
 
 cmake -S "$src" -B "$target" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
@@ -36,14 +53,16 @@ cmake -S "$src" -B "$target" -G Ninja \
     -DIMPORT_HOST_COMPILERS="$host/ImportHostCompilers.cmake" \
     -DHERMES_ENABLE_DEBUGGER=OFF \
     -DHERMES_UNICODE_LITE=ON -DICU_FOUND=1 \
-    -DHERMES_ENABLE_NAPI=OFF \
-    -DHERMESVM_HEAP_HV_MODE=HEAP_HV_PREFER32 \
-    -DHERMES_ALLOW_BOOST_CONTEXT=0 \
+    -DJSI_DIR="$rn/ReactCommon/jsi" \
+    -DHERMESVM_ALLOW_COMPRESSED_POINTERS=OFF \
+    -DHERMESVM_INDIRECT_THREADING=OFF \
+    -DHERMESVM_ALLOW_INLINE_ASM=OFF \
+    -DCMAKE_CXX_FLAGS="-DMADV_HUGEPAGE=14 -DMADV_NOHUGEPAGE=15" \
     -DCMAKE_EXE_LINKER_FLAGS="-ldl" \
     -DCMAKE_SHARED_LINKER_FLAGS="-ldl"
 ninja -C "$target" libhermesvm.so hermes
 
 echo
-echo "hermes:      $target/bin/hermes"
+echo "hermes:    $target/bin/hermes"
 echo "libhermesvm: $target/lib/libhermesvm.so"
-echo "hermesc:     $host/bin/hermesc   (compiles JS to .hbc on the build machine)"
+echo "hermesc:   $host/bin/hermesc   (compiles JS to .hbc on the build machine)"

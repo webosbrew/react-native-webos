@@ -18,7 +18,9 @@ endfunction()
 add_probe(p1-cxx20 pthread)
 
 # P3: the JSI seam - JS calling C++, C++ calling JS, and a HostObject.
-add_probe(p3-jsi hermes-engine::hermesvm)
+# jsi now comes from React Native's copy: Hermes is built with -DJSI_DIR pointing at it,
+# so there is exactly one JSI implementation in the process.
+add_probe(p3-jsi hermes-engine::hermesvm jsi)
 
 # P4: Fabric itself - descriptors, props parsing, a shadow tree, and Yoga layout.
 # Deliberately not the scheduler: that needs codegen output. See scripts/run-codegen.js.
@@ -50,3 +52,41 @@ add_probe(p5-mounting
         jsinspector jsinspector_tracing jsinspector_cdp jsinspector_network
         oscompat rrc_legacyviewmanagerinterop
         pthread atomic)
+
+# P6: React Native's JavaScript driving React Native's C++ renderer. Everything the
+# hand-written prelude in example/ faked now comes from ReactCommon.
+add_probe(p6-react-instance
+        rrc_root rrc_view
+        react_renderer_core react_renderer_graphics react_renderer_debug
+        react_renderer_attributedstring react_renderer_mounting
+        react_renderer_componentregistry react_renderer_telemetry
+        react_renderer_consistency react_renderer_observers_events
+        react_renderer_scheduler react_renderer_uimanager
+        react_renderer_runtimescheduler react_renderer_animations
+        react_renderer_leakchecker react_renderer_imagemanager
+        react_renderer_textlayoutmanager react_renderer_animationbackend
+        react_renderer_viewtransition react_renderer_bridging react_renderer_dom
+        react_renderer_element react_renderer_css react_codegen_rncore
+        rrc_text rrc_scrollview rrc_legacyviewmanagerinterop
+        bridgeless bridgelesshermes react_cxxreact jsireact jserrorhandler jsitooling
+        react_webos_platform react_renderer_animated
+        react_performance_timeline react_performance_cdpmetrics
+        hermes_executor_common hermes_inspector_modern
+        devtoolsruntimesettings react_nativemodule_devtoolsruntimesettings
+        react_nativemodule_core react_nativemodule_defaults
+        react_nativemodule_dom react_nativemodule_microtasks
+        react_nativemodule_featureflags react_nativemodule_webperformance
+        react_nativemodule_idlecallbacks react_nativemodule_intersectionobserver
+        react_nativemodule_mutationobserver react_nativemodule_viewtransition
+        react_renderer_uimanager_consistency
+        react_renderer_observers_intersection react_renderer_observers_mutation
+        react_utils react_debug react_featureflags react_timing react_bridging
+        callinvoker reactperflogger logger oscompat
+        jsinspector jsinspector_tracing jsinspector_cdp jsinspector_network
+        yogacore folly_runtime glog double-conversion fmt fast_float
+        jsi webos_compat hermes-engine::hermesvm
+        pthread atomic)
+
+# Not a milestone - a crash catcher, for the Hermes-on-armv7 investigation.
+add_probe(p7-hermes-crash hermes-engine::hermesvm jsi)
+target_link_options(p7-hermes-crash PRIVATE -rdynamic)

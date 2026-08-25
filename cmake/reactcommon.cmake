@@ -19,6 +19,13 @@
 include_directories("${REACT_COMMON_DIR}")
 include_directories("${REACT_COMMON_DIR}/callinvoker")
 include_directories("${REACT_COMMON_DIR}/jsitooling")
+# ReactCommon/TurboModule.h - the nativemodule siblings include it without linking the
+# core that owns it.
+include_directories("${REACT_COMMON_DIR}/react/nativemodule/core")
+include_directories("${REACT_COMMON_DIR}/jsi")
+# The codegen output: modules include <FBReactNativeSpec/FBReactNativeSpecJSI.h> without
+# linking the target that produces it. cmake/codegen.cmake builds it.
+include_directories("${CMAKE_CURRENT_LIST_DIR}/../codegen")
 include_directories("${REACT_COMMON_DIR}/yoga")
 foreach (_module
         react/renderer/components/view react/renderer/components/text
@@ -91,7 +98,27 @@ add_react_common_subdir(jsitooling)
 add_react_common_subdir(jsiexecutor)
 add_react_common_subdir(jserrorhandler)
 add_react_common_subdir(react/runtime)
+add_react_common_subdir(hermes/executor)
+add_react_common_subdir(hermes/inspector-modern)
+add_react_common_subdir(devtoolsruntimesettings)
+add_react_common_subdir(react/nativemodule/devtoolsruntimesettings)
+add_react_common_subdir(react/renderer/animated)
 add_react_common_subdir(react/runtime/hermes)
+# The C++ TurboModules a bundle needs at startup - performance, feature flags,
+# microtasks, DOM - and the provider that hands them out by name.
+# Despite having only a platform/android directory, the TurboModule core itself is
+# cross-platform: its CMakeLists selects no platform sources and no fbjni when ANDROID is
+# off, and it is where ReactCommon/TurboModule.h lives.
+add_react_common_subdir(react/nativemodule/core)
+add_react_common_subdir(react/nativemodule/defaults)
+add_react_common_subdir(react/nativemodule/featureflags)
+add_react_common_subdir(react/nativemodule/microtasks)
+add_react_common_subdir(react/nativemodule/dom)
+add_react_common_subdir(react/nativemodule/webperformance)
+add_react_common_subdir(react/nativemodule/idlecallbacks)
+add_react_common_subdir(react/nativemodule/intersectionobserver)
+add_react_common_subdir(react/nativemodule/mutationobserver)
+add_react_common_subdir(react/nativemodule/viewtransition)
 
 # Needs react_codegen_rncore, which cmake/codegen.cmake builds from the generated sources.
 add_react_common_subdir(react/renderer/components/modal)

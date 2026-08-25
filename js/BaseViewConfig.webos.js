@@ -1,18 +1,132 @@
 /**
- * The base view config for webOS - the validAttributes and event types every host
- * component inherits.
+ * The base view config for webOS: the events and props every host component inherits.
  *
- * Same self-import shape as Platform: BaseViewConfig.js is `export default from
- * './BaseViewConfig'`, resolved per platform, so without a .webos.js it is undefined and
- * createViewConfig() dies reading `.bubblingEventTypes` of it.
+ * React Native resolves this per platform - `BaseViewConfig.js` is `export default from
+ * './BaseViewConfig'`, which becomes `.android.js` or `.ios.js` - so a platform must
+ * supply its own, and `createViewConfig` reads `.bubblingEventTypes` off it for every
+ * component. Without one, the first <View> throws.
  *
- * For now this borrows Android's, which is the closer of the two: RN's cross-platform C++
- * BaseViewProps - what our Fabric build actually parses - lines up with the Android
- * attribute set far better than with the iOS one.
+ * Derived from what *this* platform's C++ can actually do, not from Android's:
  *
- * TODO: replace with a webOS-specific config once the platform has components of its own.
- * The pieces to revisit are the Android-only attributes (elevation, renderToHardwareTextureAndroid,
- * needsOffscreenAlphaCompositing) and anything touch-related, since a TV's input is a
- * remote control rather than fingers.
+ *   events   BaseViewEventEmitter (ReactCommon/react/renderer/components/view) is
+ *            cross-platform and emits exactly onLayout, onFocus, onBlur and the
+ *            accessibility actions. Android's config additionally lists events that come
+ *            from Android view managers which do not exist here.
+ *   props    BaseViewProps, likewise cross-platform, plus ReactNativeStyleAttributes for
+ *            the style side. Android's elevation, renderToHardwareTextureAndroid,
+ *            needsOffscreenAlphaCompositing and nativeBackgroundAndroid are Android
+ *            view-system concepts and are deliberately absent.
+ *
+ * A television is a focus-driven device, so onFocus and onBlur matter more here than on a
+ * phone, and pointer events matter less - they are listed because the cross-platform
+ * pointer path can produce them once a magic-remote cursor is wired up.
+ *
+ * TODO: remote-control keys, once the platform emits them. There is no React Native
+ * standard for TV keys; react-native-tvos routes them through its own TV event handler.
  */
-export {default} from 'react-native/Libraries/NativeComponent/BaseViewConfig.android';
+import type {PartialViewConfigWithoutName} from 'react-native/Libraries/NativeComponent/PlatformBaseViewConfig';
+
+import ReactNativeStyleAttributes from 'react-native/Libraries/Components/View/ReactNativeStyleAttributes';
+import processColor from 'react-native/Libraries/StyleSheet/processColor';
+
+const bubblingEventTypes = {
+    // BaseViewEventEmitter::onFocus / onBlur. On a TV this is the primary interaction:
+    // the remote moves focus, it does not point.
+    topFocus: {
+        phasedRegistrationNames: {bubbled: 'onFocus', captured: 'onFocusCapture'},
+    },
+    topBlur: {
+        phasedRegistrationNames: {bubbled: 'onBlur', captured: 'onBlurCapture'},
+    },
+
+    // The W3C pointer set, from the cross-platform pointer event path.
+    topPointerCancel: {
+        phasedRegistrationNames: {bubbled: 'onPointerCancel', captured: 'onPointerCancelCapture'},
+    },
+    topPointerDown: {
+        phasedRegistrationNames: {bubbled: 'onPointerDown', captured: 'onPointerDownCapture'},
+    },
+    topPointerMove: {
+        phasedRegistrationNames: {bubbled: 'onPointerMove', captured: 'onPointerMoveCapture'},
+    },
+    topPointerUp: {
+        phasedRegistrationNames: {bubbled: 'onPointerUp', captured: 'onPointerUpCapture'},
+    },
+    topPointerEnter: {
+        phasedRegistrationNames: {bubbled: 'onPointerEnter', captured: 'onPointerEnterCapture'},
+        skipBubbling: true,
+    },
+    topPointerLeave: {
+        phasedRegistrationNames: {bubbled: 'onPointerLeave', captured: 'onPointerLeaveCapture'},
+        skipBubbling: true,
+    },
+    topPointerOver: {
+        phasedRegistrationNames: {bubbled: 'onPointerOver', captured: 'onPointerOverCapture'},
+    },
+    topPointerOut: {
+        phasedRegistrationNames: {bubbled: 'onPointerOut', captured: 'onPointerOutCapture'},
+    },
+};
+
+const directEventTypes = {
+    // BaseViewEventEmitter::onLayout, and the accessibility actions beside it.
+    topLayout: {registrationName: 'onLayout'},
+    topAccessibilityAction: {registrationName: 'onAccessibilityAction'},
+    topAccessibilityTap: {registrationName: 'onAccessibilityTap'},
+    topAccessibilityEscape: {registrationName: 'onAccessibilityEscape'},
+};
+
+const validAttributes = {
+    // Style: cross-platform, and the same set the C++ ViewProps parser understands.
+    ...ReactNativeStyleAttributes,
+
+    // BaseViewProps, in the order that header declares them.
+    accessible: true,
+    accessibilityActions: true,
+    accessibilityHint: true,
+    accessibilityLanguage: true,
+    accessibilityLabel: true,
+    accessibilityLabelledBy: true,
+    accessibilityLiveRegion: true,
+    accessibilityRole: true,
+    accessibilityState: true,
+    accessibilityValue: true,
+    accessibilityViewIsModal: true,
+    accessibilityElementsHidden: true,
+    importantForAccessibility: true,
+    role: true,
+
+    nativeID: true,
+    testID: true,
+
+    opacity: true,
+    backgroundColor: {process: processColor},
+    transform: true,
+    transformOrigin: true,
+    zIndex: true,
+
+    pointerEvents: true,
+    removeClippedSubviews: true,
+    collapsable: true,
+    collapsableChildren: true,
+
+    onLayout: true,
+    onFocus: true,
+    onBlur: true,
+    onPointerEnter: true,
+    onPointerLeave: true,
+    onPointerMove: true,
+    onPointerDown: true,
+    onPointerUp: true,
+    onPointerCancel: true,
+    onPointerOver: true,
+    onPointerOut: true,
+};
+
+const PlatformBaseViewConfig: PartialViewConfigWithoutName = {
+    bubblingEventTypes,
+    directEventTypes,
+    validAttributes,
+};
+
+export default PlatformBaseViewConfig;

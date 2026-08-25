@@ -111,6 +111,15 @@ for (const header of ['ComponentDescriptors.h', 'EventEmitters.h', 'Props.h', 'S
     }
 }
 
+// Some modules include it as <FBReactNativeSpec/FBReactNativeSpecJSI.h> and others flat,
+// so it exists under both names.
+const jsiHeader = LIBRARY_NAME + 'JSI.h';
+if (fs.existsSync(path.join(outputDirectory, jsiHeader))) {
+    const nestedDir = path.join(outputDirectory, LIBRARY_NAME);
+    fs.mkdirSync(nestedDir, {recursive: true});
+    fs.copyFileSync(path.join(outputDirectory, jsiHeader), path.join(nestedDir, jsiHeader));
+}
+
 let generated = 0;
 (function count(dir) {
     for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {

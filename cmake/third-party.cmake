@@ -18,6 +18,17 @@ if (NOT EXISTS "${RN_WEBOS_THIRD_PARTY_DIR}/folly/CMakeLists.txt")
             "Run:  npm run third-party\n")
 endif ()
 
+# These are include roots for anything that compiles here. RN's own modules mostly pick
+# them up by linking folly_runtime, but a handful include <folly/dynamic.h> or
+# <glog/logging.h> without linking anything - which works on Android because its build
+# assembles one big target.
+include_directories(
+        "${RN_WEBOS_THIRD_PARTY_DIR}/folly"
+        "${RN_WEBOS_THIRD_PARTY_DIR}/glog/exported"
+        "${RN_WEBOS_THIRD_PARTY_DIR}/double-conversion"
+        "${RN_WEBOS_THIRD_PARTY_DIR}/fmt/include"
+        "${RN_WEBOS_THIRD_PARTY_DIR}/fast_float/include")
+
 add_library(boost INTERFACE)
 
 add_library(webos_compat STATIC "${RN_WEBOS_COMPAT_DIR}/webos_compat.c")

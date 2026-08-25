@@ -200,6 +200,52 @@ configuration - the generated code references a VM "model" symbol that must matc
 target VM's heap configuration, and shermes' console runtime. Unfinished, and probably
 worth its own probe before anyone banks on it.
 
+## Open: Hermes v0.17 crashes on armv7 when built with GCC
+
+React Native 0.86 pins Hermes **v0.17.0** (`sdks/.hermesversion`), and building against
+anything else is not an option: 0.86's `HermesInstance` sets a runtime option that newer
+Hermes has removed, and says so at startup - *"MicrotaskQueue must be enabled. Setting it
+to false is no longer supported."*
+
+But v0.17 built with the NDK's GCC 14 dies inside `makeHermesRuntime()` on the TV, before
+any application JavaScript exists:
+
+```
+[p7] creating runtime
+SIGBUS
+Unhandled prefetch abort: unknown 1 (0x001) at 0x79532072      (dmesg)
+```
+
+A *prefetch* abort means the CPU jumped to 0x79532072 and found no code there - and those
+four bytes are ASCII ("r Sy"), so the target came from string data. The address is
+identical on every run and every build, so it is deterministic, not a race.
+
+What is known:
+
+* Hermes' **compiler** half is fine: `hermes --version` works on the TV and `-emit-binary`
+  compiles JavaScript to bytecode there. Only VM creation crashes, which is where Hermes
+  runs its own internal bytecode for the first time.
+* Hermes from **main** did *not* crash - it ran async/await and a 3M-iteration loop (see
+  above). Only the pinned v0.17 does.
+* Ruled out by rebuilding: `HERMESVM_INDIRECT_THREADING` (the computed-goto interpreter),
+  `HERMESVM_ALLOW_INLINE_ASM`, and the heap size (`-gc-max-heap` from 64M to 512M).
+* Ruled out as a *cause* but fixed anyway: two JSI implementations in one process. Hermes
+  vendors its own copy of JSI, React Native compiles `ReactCommon/jsi`, and the two are
+  not guaranteed identical. `-DJSI_DIR` points Hermes at React Native's copy so there is
+  exactly one.
+* Also fixed along the way, and necessary regardless: a consumer must compile with the
+  same `HERMESVM_*` macros Hermes was built with - `GC_HADES`, `ALLOW_CONCURRENT_GC`,
+  `HEAP_SEGMENT_SIZE_KB` and friends change the layout of `RuntimeConfig` and `GCConfig`,
+  the very structs a caller passes in. `cmake/hermes.cmake` reads them back out of the
+  Hermes build so they cannot drift.
+
+The leading hypothesis is the compiler. Hermes is developed and shipped with Clang -
+Android's armv7 builds of this exact version are Clang builds - and nothing in this
+failure looks like a logic bug. The next experiment is to build Hermes alone with Clang,
+keeping React Native's C++ on GCC: that is ABI-safe, because both use libstdc++ and the
+Itanium ABI, and it was already shown that Clang 14 compiles C++20 against the NDK's
+libstdc++ headers.
+
 ## Not yet answered
 
 **The two halves have not been joined.** The C++ side drives Fabric and produces mounting
@@ -209,6 +255,17 @@ exist yet is the runtime that connects them - a `ReactInstance` with a real
 `createNode` becomes a shadow node and `completeRoot` becomes a commit. Both ends are
 proven; the wiring is the next piece of work, and the first that is a port rather than a
 probe.
+
+**Whether the runtime runs.** `p6-react-instance` is written and builds: a `ReactInstance`
+holding Hermes, with `UIManagerBinding`, `TurboModuleBinding` over `DefaultTurboModules`,
+`NativeComponentRegistryBinding`, a `RuntimeScheduler`, a `TimerManager` and a `Scheduler`
+whose delegate logs mutations. It cannot be run until Hermes stops crashing.
+
+One thing it already establishes: React Native's own `HermesInstance::createJSRuntime`
+asks for a **3 GB** max heap (`withMaxHeapSize(3072 << 20)`, which overflows `int` on the
+way there). Harmless on 64-bit Android, impossible in a 32-bit process on a television.
+`JSRuntime` is a two-method interface, so the platform supplies its own factory with a
+256 MB heap - which is exactly the kind of thing a platform is for.
 
 **A platform layer, once mutations arrive.** Mounting them as QQuickItems or Skia draw
 calls, text measurement through `TextLayoutManager`, remote-control input as RN events.
