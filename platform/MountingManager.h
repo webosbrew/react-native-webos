@@ -18,6 +18,8 @@
 
 #include <unordered_map>
 
+#include "FocusManager.h"
+
 class QQuickItem;
 
 namespace facebook::react::webos {
@@ -31,6 +33,9 @@ public:
 
     void performTransaction(const MountingTransaction &transaction);
 
+    // The remote's keys act on what is mounted, so focus lives with the mounted views.
+    FocusManager &focusManager() { return focusManager_; }
+
     size_t viewCount() const { return views_.size(); }
 
 private:
@@ -42,6 +47,7 @@ private:
 
     QQuickItem *rootItem_;
     std::unordered_map<Tag, WebOSView *> views_;
+    FocusManager focusManager_;
 };
 
 }  // namespace facebook::react::webos

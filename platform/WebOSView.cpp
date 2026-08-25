@@ -41,11 +41,33 @@ void WebOSView::applyProps(const ViewProps &props) {
     }
 
     setOpacity(props.opacity);
+
+    // `accessible` is React Native's cross-platform "this is an element a user interacts
+    // with", and <Pressable> sets it by default - so an ordinary React Native app becomes
+    // navigable by remote without a single webOS-specific prop.
+    focusable_ = props.accessible;
+}
+
+void WebOSView::setEventEmitter(SharedViewEventEmitter eventEmitter) {
+    eventEmitter_ = std::move(eventEmitter);
+}
+
+void WebOSView::setFocused(bool focused) {
+    if (focused_ == focused) {
+        return;
+    }
+    focused_ = focused;
+    // The focus ring is drawn by the platform, not the app: a viewer three metres from the
+    // screen needs to see where they are even when the app forgets to style it.
+    update();
 }
 
 QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*data*/) {
     // Runs on the render thread with the GUI thread blocked, which is the only moment it
     // is safe to touch both sides.
+    if (oldNode == nullptr) {
+        focusRing_ = nullptr;
+    }
     auto *node = static_cast<QSGRectangleNode *>(oldNode);
     if (node == nullptr) {
         // createRectangleNode() rather than a QSGSimpleRectNode: the window builds one
@@ -57,6 +79,37 @@ QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*da
         node->setColor(backgroundColor_);
         backgroundDirty_ = false;
     }
+
+    // The focus ring: four thin rectangles rather than a stroked outline, because
+    // QSGRectangleNode has no border in Qt 5.12's public API.
+    if (focused_ && focusRing_ == nullptr) {
+        focusRing_ = new QSGNode();
+        for (int edge = 0; edge < 4; ++edge) {
+            focusRing_->appendChildNode(window()->createRectangleNode());
+        }
+        node->appendChildNode(focusRing_);
+    } else if (!focused_ && focusRing_ != nullptr) {
+        node->removeChildNode(focusRing_);
+        delete focusRing_;
+        focusRing_ = nullptr;
+    }
+    if (focusRing_ != nullptr) {
+        constexpr qreal kRingWidth = 4;
+        const QRectF bounds = boundingRect();
+        const QRectF edges[4] = {
+                {bounds.left(), bounds.top(), bounds.width(), kRingWidth},
+                {bounds.left(), bounds.bottom() - kRingWidth, bounds.width(), kRingWidth},
+                {bounds.left(), bounds.top(), kRingWidth, bounds.height()},
+                {bounds.right() - kRingWidth, bounds.top(), kRingWidth, bounds.height()}};
+        QSGNode *child = focusRing_->firstChild();
+        for (const auto &edge : edges) {
+            auto *rectangle = static_cast<QSGRectangleNode *>(child);
+            rectangle->setRect(edge);
+            rectangle->setColor(QColor(QStringLiteral("#ffffff")));
+            child = child->nextSibling();
+        }
+    }
+
     return node;
 }
 

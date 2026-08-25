@@ -1,0 +1,63 @@
+/*
+ * Which view the remote is pointing at.
+ *
+ * A television has no pointer: the only way to reach anything is to move a highlight with
+ * four arrow keys and activate it with one more. React Native has no focus model for that -
+ * `focusable` and `nextFocusDown` are Android's, and react-native-tvos keeps its own - so
+ * a webOS platform has to decide two things for itself, and this is where both are decided.
+ *
+ * **What can be focused.** A view is focusable when its `accessible` prop is true. That is
+ * the cross-platform prop meaning "this is an element a user interacts with", and React
+ * Native's own <Pressable> and <Touchable*> set it by default - so the components an app
+ * already uses for tappable things become the things the remote can land on, with nothing
+ * platform-specific in the app's JSX.
+ *
+ * **Where a key goes.** Geometrically, from the focused view's rectangle: candidates that
+ * lie in the direction pressed, scored by how far they are along that axis and how far off
+ * to the side. This is spatial navigation, the same idea as Android's FocusFinder. The
+ * alternative - an explicit nextFocusUp/Down graph - puts the burden on every app, and a
+ * list that reorders at runtime gets it wrong.
+ */
+#pragma once
+
+#include <react/renderer/core/ReactPrimitives.h>
+
+#include <QtCore/QRectF>
+
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace facebook::react::webos {
+
+class WebOSView;
+
+class FocusManager {
+public:
+    // Directions, as the key names KeyInput produces.
+    static bool isDirection(const std::string &key);
+
+    void viewMounted(Tag tag, WebOSView *view);
+    void viewUnmounted(Tag tag);
+    // Layout or focusability changed; the current focus may no longer be valid.
+    void viewUpdated(Tag tag);
+
+    // Returns true when the key was consumed by focus movement or activation.
+    bool handleKey(const std::string &key);
+
+    Tag focusedTag() const { return focusedTag_; }
+
+private:
+    void focus(Tag tag);
+    void activate();
+    WebOSView *viewForTag(Tag tag) const;
+    // Absolute rectangle, since views are positioned relative to their parents.
+    QRectF absoluteRect(const WebOSView *view) const;
+    Tag findFirstFocusable() const;
+    Tag findInDirection(const std::string &key) const;
+
+    std::unordered_map<Tag, WebOSView *> views_;
+    Tag focusedTag_{0};
+};
+
+}  // namespace facebook::react::webos

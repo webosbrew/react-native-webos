@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include <react/renderer/components/text/ParagraphState.h>
+#include <react/renderer/components/view/ViewEventEmitter.h>
 #include <react/renderer/components/view/ViewProps.h>
 #include <react/renderer/core/ConcreteState.h>
 
@@ -32,6 +33,10 @@ WebOSView *MountingManager::makeView(const ShadowView &shadowView) {
 
 void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView) {
     view->applyLayoutMetrics(shadowView.layoutMetrics);
+    // Re-set on every update: a mutation carries a fresh emitter, and holding the old one
+    // sends events to a view React has already forgotten.
+    view->setEventEmitter(
+            std::static_pointer_cast<const ViewEventEmitter>(shadowView.eventEmitter));
     if (const auto *props = dynamic_cast<const ViewProps *>(shadowView.props.get())) {
         view->applyProps(*props);
     }
@@ -63,6 +68,7 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                 auto *view = makeView(shadowView);
                 applyToView(view, shadowView);
                 views_.emplace(shadowView.tag, view);
+                focusManager_.viewMounted(shadowView.tag, view);
                 break;
             }
 
@@ -94,6 +100,7 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                     break;
                 }
                 applyToView(view, mutation.newChildShadowView);
+                focusManager_.viewUpdated(mutation.newChildShadowView.tag);
                 break;
             }
 
@@ -109,6 +116,7 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
             case ShadowViewMutation::Delete: {
                 const auto tag = mutation.oldChildShadowView.tag;
                 if (auto *view = viewForTag(tag)) {
+                    focusManager_.viewUnmounted(tag);
                     delete view;
                     views_.erase(tag);
                 }

@@ -55,6 +55,7 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSTextView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextSupport.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/KeyInput.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/FocusManager.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/MountingManager.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ReactHost.cpp")
 

@@ -5,6 +5,7 @@
 #include "KeyInput.h"
 #include "MountingManager.h"
 #include "QtEventLoop.h"
+#include "WebOSEventBeat.h"
 
 #include <NativeComponentRegistryBinding.h>
 #include <cxxreact/JSBigString.h>
@@ -123,13 +124,16 @@ ReactHost::ReactHost(QQuickItem *rootItem)
         return providerRegistry->createComponentDescriptorRegistry(
                 {eventDispatcher, contextContainer, nullptr});
     };
-    // Fabric batches events and flushes them on a beat. The base class routes one through
-    // the RuntimeScheduler, which is enough until this beats from the compositor's frame
-    // callback instead. It must not be null - the Scheduler calls setBeatCallback on it.
+    // Fabric batches events and flushes them on a beat, and the beat is the platform's to
+    // give: request() only raises a flag, and induce() - which ReactHost::tick calls once a
+    // frame - is what delivers. The base class would compile and never deliver an event.
+    eventBeats_ = std::make_shared<std::vector<WebOSEventBeat *>>();
     toolbox.eventBeatFactory =
-            [runtimeScheduler = runtimeScheduler_](
+            [runtimeScheduler = runtimeScheduler_, beats = eventBeats_](
                     std::shared_ptr<EventBeat::OwnerBox> ownerBox) -> std::unique_ptr<EventBeat> {
-        return std::make_unique<EventBeat>(std::move(ownerBox), *runtimeScheduler);
+        auto beat = std::make_unique<WebOSEventBeat>(std::move(ownerBox), *runtimeScheduler);
+        beats->push_back(beat.get());
+        return beat;
     };
 
     scheduler_ = std::make_shared<Scheduler>(toolbox, nullptr, schedulerDelegate_.get());
@@ -177,6 +181,13 @@ void ReactHost::installBindings() {
 }
 
 void ReactHost::tick() {
+    // Events first: anything the remote produced since the last frame is flushed into
+    // JavaScript, so the state it sets is rendered by the work below rather than a frame
+    // later.
+    for (auto *beat : *eventBeats_) {
+        beat->beat();
+    }
+
     runtimeExecutor_([this](jsi::Runtime &runtime) {
         runtimeScheduler_->callExpiredTasks(runtime);
         runtime.drainMicrotasks();
@@ -185,6 +196,13 @@ void ReactHost::tick() {
 
 void ReactHost::attachKeyInput(QQuickWindow *window) {
     keyInput_ = std::make_unique<KeyInput>(window, [this](const std::string &key, bool pressed) {
+        // Focus first: a directional key that moves the highlight is handled here and the
+        // app never hears about it, which is what makes an ordinary React Native app -
+        // <Pressable> and onFocus, nothing webOS-specific - navigable by remote.
+        if (pressed && mountingManager_->focusManager().handleKey(key)) {
+            return;
+        }
+
         // RCTDeviceEventEmitter is React Native's own general-purpose channel from native
         // to JavaScript, and callFunctionOnModule is how a platform reaches it without
         // inventing a TurboModule for one event.

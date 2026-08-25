@@ -39,6 +39,28 @@ const bubblingEventTypes = {
         phasedRegistrationNames: {bubbled: 'onBlur', captured: 'onBlurCapture'},
     },
 
+    // Touch. React Native's press handling - Pressable, and every Touchable* - is the
+    // touch responder system, so without these four an onPress never fires. On a
+    // television the touches are synthetic: platform/FocusManager.cpp sends a down and an
+    // up at the middle of the focused view when OK is pressed, which is what lets an app
+    // written for a finger be driven by a remote.
+    //
+    // Leaving them out is not a quiet degradation. React throws
+    // `Unsupported top level event type "topTouchStart" dispatched`, and on this platform
+    // that reaches the C++ side as an unhandled error and takes the app down.
+    topTouchStart: {
+        phasedRegistrationNames: {bubbled: 'onTouchStart', captured: 'onTouchStartCapture'},
+    },
+    topTouchMove: {
+        phasedRegistrationNames: {bubbled: 'onTouchMove', captured: 'onTouchMoveCapture'},
+    },
+    topTouchEnd: {
+        phasedRegistrationNames: {bubbled: 'onTouchEnd', captured: 'onTouchEndCapture'},
+    },
+    topTouchCancel: {
+        phasedRegistrationNames: {bubbled: 'onTouchCancel', captured: 'onTouchCancelCapture'},
+    },
+
     // The W3C pointer set, from the cross-platform pointer event path.
     topPointerCancel: {
         phasedRegistrationNames: {bubbled: 'onPointerCancel', captured: 'onPointerCancelCapture'},
@@ -115,6 +137,10 @@ const validAttributes = {
 
     onLayout: true,
     onFocus: true,
+    onTouchStart: true,
+    onTouchMove: true,
+    onTouchEnd: true,
+    onTouchCancel: true,
     onBlur: true,
     onPointerEnter: true,
     onPointerLeave: true,

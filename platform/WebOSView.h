@@ -16,6 +16,7 @@
 
 #include <QtQuick/QQuickItem>
 
+#include <react/renderer/components/view/ViewEventEmitter.h>
 #include <react/renderer/components/view/ViewProps.h>
 #include <react/renderer/core/LayoutMetrics.h>
 
@@ -29,12 +30,30 @@ public:
     void applyLayoutMetrics(const LayoutMetrics &layoutMetrics);
     void applyProps(const ViewProps &props);
 
+    // How the view talks back to JavaScript - onFocus, onBlur, touches. Held rather than
+    // looked up, because a mutation carries it and nothing else does.
+    void setEventEmitter(SharedViewEventEmitter eventEmitter);
+    const SharedViewEventEmitter &eventEmitter() const { return eventEmitter_; }
+
+    // Focusable when the app marked it accessible; see FocusManager.h for why that is the
+    // prop this platform reads.
+    bool isFocusable() const { return focusable_; }
+    void setFocused(bool focused);
+    bool isFocused() const { return focused_; }
+
 protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
 
 private:
     QColor backgroundColor_{Qt::transparent};
     bool backgroundDirty_{true};
+    SharedViewEventEmitter eventEmitter_;
+    bool focusable_{false};
+    bool focused_{false};
+    // Held rather than found by walking the node's children: a subclass adds children of
+    // its own, and "the first child" stops meaning anything. Reset whenever the scene
+    // graph hands back a null oldNode, which is how it says the tree was discarded.
+    QSGNode *focusRing_{nullptr};
 };
 
 }  // namespace facebook::react::webos

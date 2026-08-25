@@ -1,34 +1,40 @@
-// A television app: a list, moved with the remote.
+// A television app, written the way any React Native app is written.
 //
-// Text renders through QTextLayout and the keys arrive as DeviceEventEmitter events - see
-// platform/TextLayoutManager.cpp and platform/KeyInput.h. There is no React Native
-// standard for TV keys, so 'webosKey' is this platform's own channel.
+// There is nothing webOS-specific below: <Pressable> sets `accessible`, which is what the
+// platform reads to decide the remote can land on a view, and onFocus/onBlur/onPress are
+// React Native's own. The arrow keys move the highlight geometrically - see
+// platform/FocusManager.h - and OK becomes a press, so the same JSX would work on a phone
+// under a finger.
 // The platform's own setup has to run before React Native's components are evaluated.
 import '../js/setup';
 
-import React, {useEffect, useState} from 'react';
-import {AppRegistry, DeviceEventEmitter, Text, View} from 'react-native';
+import React, {useState} from 'react';
+import {AppRegistry, Pressable, Text, View} from 'react-native';
 
 const ITEMS = ['Live TV', 'Apps', 'Inputs', 'Settings'];
 
-function App() {
-    const [focused, setFocused] = useState(0);
-    const [lastKey, setLastKey] = useState('-');
+function Row({label, onChosen}) {
+    const [focused, setFocused] = useState(false);
+    return (
+        <Pressable
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onPress={() => onChosen(label)}
+            style={{
+                width: 620,
+                height: 96,
+                marginBottom: 20,
+                paddingLeft: 32,
+                paddingTop: 26,
+                backgroundColor: focused ? '#41cd52' : '#1c242c',
+            }}>
+            <Text style={{fontSize: 32, color: focused ? '#101418' : '#c9d1d9'}}>{label}</Text>
+        </Pressable>
+    );
+}
 
-    useEffect(() => {
-        const subscription = DeviceEventEmitter.addListener('webosKey', ({key, pressed}) => {
-            if (!pressed) {
-                return;
-            }
-            setLastKey(key);
-            if (key === 'ArrowDown') {
-                setFocused(current => Math.min(current + 1, ITEMS.length - 1));
-            } else if (key === 'ArrowUp') {
-                setFocused(current => Math.max(current - 1, 0));
-            }
-        });
-        return () => subscription.remove();
-    }, []);
+function App() {
+    const [chosen, setChosen] = useState('nothing yet');
 
     return (
         <View style={{flex: 1, backgroundColor: '#101418', paddingLeft: 90, paddingTop: 90}}>
@@ -36,28 +42,11 @@ function App() {
                 React Native on webOS
             </Text>
             <Text style={{fontSize: 24, color: '#8b949e', marginBottom: 60}}>
-                Up and Down move the selection. Last key: {lastKey}
+                Arrows move focus, OK selects. Chosen: {chosen}
             </Text>
 
-            {ITEMS.map((item, index) => (
-                <View
-                    key={item}
-                    style={{
-                        width: 620,
-                        height: 96,
-                        marginBottom: 20,
-                        paddingLeft: 32,
-                        paddingTop: 26,
-                        backgroundColor: index === focused ? '#41cd52' : '#1c242c',
-                    }}>
-                    <Text
-                        style={{
-                            fontSize: 32,
-                            color: index === focused ? '#101418' : '#c9d1d9',
-                        }}>
-                        {item}
-                    </Text>
-                </View>
+            {ITEMS.map(item => (
+                <Row key={item} label={item} onChosen={setChosen} />
             ))}
         </View>
     );

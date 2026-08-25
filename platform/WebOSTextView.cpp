@@ -34,25 +34,28 @@ void WebOSTextView::geometryChanged(const QRectF &newGeometry, const QRectF &old
 QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) {
     // The base class owns the background; the text is a child of it, so the box paints
     // first and the glyphs land on top.
+    if (oldNode == nullptr) {
+        textureNode_ = nullptr;
+    }
     QSGNode *boxNode = WebOSView::updatePaintNode(oldNode, data);
     if (boxNode == nullptr) {
         return nullptr;
     }
 
-    auto *textureNode = static_cast<QSGSimpleTextureNode *>(boxNode->firstChild());
     const bool hasText = !attributedString_.isEmpty() && width() > 0 && height() > 0;
     if (!hasText) {
-        if (textureNode != nullptr) {
-            boxNode->removeChildNode(textureNode);
-            delete textureNode;
+        if (textureNode_ != nullptr) {
+            boxNode->removeChildNode(textureNode_);
+            delete textureNode_;
+            textureNode_ = nullptr;
         }
         return boxNode;
     }
 
-    if (textureNode == nullptr) {
-        textureNode = new QSGSimpleTextureNode();
-        textureNode->setOwnsTexture(true);
-        boxNode->appendChildNode(textureNode);
+    if (textureNode_ == nullptr) {
+        textureNode_ = new QSGSimpleTextureNode();
+        textureNode_->setOwnsTexture(true);
+        boxNode->appendChildNode(textureNode_);
         textDirty_ = true;
     }
 
@@ -75,11 +78,11 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
         layout.draw(&painter, QPointF(0, 0));
         painter.end();
 
-        textureNode->setTexture(window()->createTextureFromImage(image));
+        textureNode_->setTexture(window()->createTextureFromImage(image));
         textDirty_ = false;
     }
 
-    textureNode->setRect(boundingRect());
+    textureNode_->setRect(boundingRect());
     return boxNode;
 }
 

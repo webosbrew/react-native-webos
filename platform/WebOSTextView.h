@@ -14,6 +14,8 @@
 
 #include "WebOSView.h"
 
+#include <QtQuick/QSGSimpleTextureNode>
+
 #include <react/renderer/attributedstring/AttributedString.h>
 #include <react/renderer/attributedstring/ParagraphAttributes.h>
 
@@ -37,6 +39,8 @@ private:
     AttributedString attributedString_;
     ParagraphAttributes paragraphAttributes_;
     bool textDirty_{true};
+    // See WebOSView::focusRing_ for why this is held rather than looked up.
+    QSGSimpleTextureNode *textureNode_{nullptr};
 };
 
 }  // namespace facebook::react::webos

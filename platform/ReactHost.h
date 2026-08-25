@@ -18,6 +18,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 class QQuickItem;
 class QQuickWindow;
@@ -29,6 +30,7 @@ class MountingSchedulerDelegate;
 class QtMessageQueueThread;
 class QtTimerRegistry;
 class KeyInput;
+class WebOSEventBeat;
 
 class ReactHost {
 public:
@@ -72,6 +74,9 @@ private:
     std::shared_ptr<Scheduler> scheduler_;
     std::unique_ptr<SurfaceHandler> surfaceHandler_;
     std::unique_ptr<KeyInput> keyInput_;
+    // Not owning: the event queues Fabric built from the factory own these, and they live
+    // as long as the Scheduler does, which is as long as this object does.
+    std::shared_ptr<std::vector<WebOSEventBeat *>> eventBeats_;
     bool surfaceRunning_{false};
 };
 
