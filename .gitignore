@@ -1,0 +1,8 @@
+node_modules/
+build/
+build-*/
+third-party/src/
+third-party/*.tgz
+hermes/
+codegen/
+*.ipk

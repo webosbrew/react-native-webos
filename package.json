@@ -1,0 +1,29 @@
+{
+  "name": "react-native-webos",
+  "version": "0.0.1",
+  "description": "React Native for LG webOS TVs - an out-of-tree platform built on the TV's own hardware, with Hermes and Fabric cross-compiled for armv7",
+  "license": "Apache-2.0",
+  "private": true,
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "react-native.config.js",
+    "cmake",
+    "compat",
+    "cpp",
+    "scripts"
+  ],
+  "scripts": {
+    "third-party": "bash scripts/fetch-third-party.sh",
+    "hermes": "bash scripts/build-hermes.sh",
+    "codegen": "node scripts/run-codegen.js"
+  },
+  "peerDependencies": {
+    "react": "*",
+    "react-native": ">=0.86.0"
+  },
+  "devDependencies": {
+    "react": "19.2.3",
+    "react-native": "0.86.3"
+  }
+}
