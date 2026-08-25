@@ -1,0 +1,49 @@
+/*
+ * The remote control, as React Native events.
+ *
+ * A television is a focus-driven device: there is no pointer, and everything happens
+ * through five keys and a Back button. React Native has no standard for this - react-native-tvos
+ * routes TV keys through its own handler, and core React Native has nothing - so this
+ * emits through `RCTDeviceEventEmitter`, which is the one channel every React Native app
+ * can already listen on without a custom module:
+ *
+ *     import {DeviceEventEmitter} from 'react-native';
+ *     DeviceEventEmitter.addListener('webosKey', ({key}) => ...);
+ *
+ * Keys arrive as Qt key events on the window, which is what LG's QPA plugin turns the
+ * remote's evdev codes into - but only for the keys the shell surface's key mask lets
+ * through, which is why app/main.cpp sets it.
+ */
+#pragma once
+
+#include <QtCore/QObject>
+
+#include <functional>
+#include <string>
+
+class QKeyEvent;
+class QQuickWindow;
+
+namespace facebook::react::webos {
+
+// Watches a window's key events and reports them by name. Installed as an event filter so
+// that no item has to hold focus for keys to arrive - on a TV the app *is* the focus.
+class KeyInput : public QObject {
+public:
+    using Handler = std::function<void(const std::string &key, bool pressed)>;
+
+    KeyInput(QQuickWindow *window, Handler handler);
+
+    // Qt::Key to the name React Native sees. Names follow the web's KeyboardEvent.key
+    // where one exists - ArrowUp, Enter, Backspace - because that is what a JavaScript
+    // developer will guess, and webOS' own names for the rest.
+    static std::string keyName(int qtKey);
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    Handler handler_;
+};
+
+}  // namespace facebook::react::webos

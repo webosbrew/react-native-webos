@@ -35,6 +35,10 @@ public:
 
 private:
     WebOSView *viewForTag(Tag tag) const;
+    // Which kind of item a shadow view mounts as, and how its content is applied. Kept
+    // together so that Create and Update cannot drift apart.
+    static WebOSView *makeView(const ShadowView &shadowView);
+    static void applyToView(WebOSView *view, const ShadowView &shadowView);
 
     QQuickItem *rootItem_;
     std::unordered_map<Tag, WebOSView *> views_;

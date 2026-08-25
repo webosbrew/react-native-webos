@@ -1,0 +1,142 @@
+#include "TextSupport.h"
+
+#include <react/renderer/graphics/ColorComponents.h>
+
+#include <cmath>
+
+namespace facebook::react::webos {
+
+namespace {
+
+bool isSet(Float value) {
+    return !std::isnan(value);
+}
+
+}  // namespace
+
+QString toQString(const AttributedString &attributedString) {
+    QString text;
+    for (const auto &fragment : attributedString.getFragments()) {
+        if (fragment.isAttachment()) {
+            // An inline view. It occupies one object-replacement character so that the
+            // surrounding text lays out around it.
+            text.append(QChar::ObjectReplacementCharacter);
+            continue;
+        }
+        text.append(QString::fromStdString(fragment.string));
+    }
+    return text;
+}
+
+QFont fontFor(const TextAttributes &textAttributes) {
+    QFont font;
+    if (!textAttributes.fontFamily.empty()) {
+        font.setFamily(QString::fromStdString(textAttributes.fontFamily));
+    }
+
+    // Pixels, not points: React Native sizes are device-independent pixels, and a TV
+    // renders at 1:1. setPointSize would scale them by the display's DPI.
+    float fontSize = isSet(textAttributes.fontSize) ? textAttributes.fontSize : kDefaultFontSize;
+    if (isSet(textAttributes.fontSizeMultiplier) && textAttributes.fontSizeMultiplier > 0) {
+        fontSize *= textAttributes.fontSizeMultiplier;
+    }
+    font.setPixelSize(static_cast<int>(std::round(fontSize)));
+
+    if (textAttributes.fontWeight.has_value()) {
+        // Both scales run 100-900 in CSS terms, but Qt's QFont::Weight enum is 0-99 in
+        // Qt 5. QFont::setWeight takes the Qt scale, so map rather than assign.
+        const int cssWeight = static_cast<int>(*textAttributes.fontWeight);
+        static const struct {
+            int css;
+            QFont::Weight qt;
+        } kWeights[] = {{100, QFont::Thin},      {200, QFont::ExtraLight}, {300, QFont::Light},
+                        {400, QFont::Normal},    {500, QFont::Medium},     {600, QFont::DemiBold},
+                        {700, QFont::Bold},      {800, QFont::ExtraBold},  {900, QFont::Black}};
+        QFont::Weight weight = QFont::Normal;
+        for (const auto &candidate : kWeights) {
+            if (cssWeight >= candidate.css) {
+                weight = candidate.qt;
+            }
+        }
+        font.setWeight(weight);
+    }
+
+    if (textAttributes.fontStyle.has_value()) {
+        font.setItalic(*textAttributes.fontStyle == FontStyle::Italic ||
+                       *textAttributes.fontStyle == FontStyle::Oblique);
+    }
+
+    if (isSet(textAttributes.letterSpacing)) {
+        font.setLetterSpacing(QFont::AbsoluteSpacing, textAttributes.letterSpacing);
+    }
+
+    if (textAttributes.textDecorationLineType.has_value()) {
+        const auto decoration = *textAttributes.textDecorationLineType;
+        font.setUnderline(decoration == TextDecorationLineType::Underline ||
+                          decoration == TextDecorationLineType::UnderlineStrikethrough);
+        font.setStrikeOut(decoration == TextDecorationLineType::Strikethrough ||
+                          decoration == TextDecorationLineType::UnderlineStrikethrough);
+    }
+
+    return font;
+}
+
+QVector<QTextLayout::FormatRange> formatsFor(const AttributedString &attributedString) {
+    QVector<QTextLayout::FormatRange> formats;
+    int start = 0;
+    for (const auto &fragment : attributedString.getFragments()) {
+        const int length = fragment.isAttachment()
+                           ? 1
+                           : QString::fromStdString(fragment.string).length();
+        if (length == 0) {
+            continue;
+        }
+
+        QTextLayout::FormatRange range;
+        range.start = start;
+        range.length = length;
+        range.format.setFont(fontFor(fragment.textAttributes));
+        if (fragment.textAttributes.foregroundColor) {
+            const auto components = colorComponentsFromColor(fragment.textAttributes.foregroundColor);
+            range.format.setForeground(QColor::fromRgbF(components.red, components.green,
+                                                        components.blue, components.alpha));
+        }
+        if (fragment.textAttributes.backgroundColor) {
+            const auto components = colorComponentsFromColor(fragment.textAttributes.backgroundColor);
+            range.format.setBackground(QColor::fromRgbF(components.red, components.green,
+                                                        components.blue, components.alpha));
+        }
+        formats.append(range);
+        start += length;
+    }
+    return formats;
+}
+
+QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines) {
+    QTextOption option = layout.textOption();
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout.setTextOption(option);
+
+    layout.beginLayout();
+    qreal height = 0;
+    qreal width = 0;
+    int lines = 0;
+    while (true) {
+        QTextLine line = layout.createLine();
+        if (!line.isValid()) {
+            break;
+        }
+        line.setLineWidth(maximumWidth);
+        line.setPosition(QPointF(0, height));
+        height += line.height();
+        width = std::max(width, line.naturalTextWidth());
+        if (maxLines > 0 && ++lines >= maxLines) {
+            break;
+        }
+    }
+    layout.endLayout();
+
+    return QSizeF(width, height);
+}
+
+}  // namespace facebook::react::webos

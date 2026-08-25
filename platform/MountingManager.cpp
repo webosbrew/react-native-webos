@@ -1,14 +1,51 @@
 #include "MountingManager.h"
 
+#include "WebOSTextView.h"
 #include "WebOSView.h"
 
 #include <QtQuick/QQuickItem>
 
+#include <cstring>
+
+#include <react/renderer/components/text/ParagraphState.h>
 #include <react/renderer/components/view/ViewProps.h>
+#include <react/renderer/core/ConcreteState.h>
 
 namespace facebook::react::webos {
 
+namespace {
+
+// Paragraph is the component <Text> becomes; everything else this platform can mount is a
+// box. componentName is a `const char *` compared by value, not by pointer.
+bool isParagraph(const ShadowView &shadowView) {
+    return shadowView.componentName != nullptr &&
+           std::strcmp(shadowView.componentName, "Paragraph") == 0;
+}
+
+}  // namespace
+
 MountingManager::MountingManager(QQuickItem *rootItem) : rootItem_(rootItem) {}
+
+WebOSView *MountingManager::makeView(const ShadowView &shadowView) {
+    return isParagraph(shadowView) ? new WebOSTextView() : new WebOSView();
+}
+
+void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView) {
+    view->applyLayoutMetrics(shadowView.layoutMetrics);
+    if (const auto *props = dynamic_cast<const ViewProps *>(shadowView.props.get())) {
+        view->applyProps(*props);
+    }
+
+    // The text itself is not a prop - it is the paragraph's state, because Fabric computes
+    // it while measuring and hands the result back to the platform.
+    if (auto *textView = dynamic_cast<WebOSTextView *>(view)) {
+        if (const auto *state =
+                    dynamic_cast<const ConcreteState<ParagraphState> *>(shadowView.state.get())) {
+            const auto &data = state->getData();
+            textView->setParagraph(data.attributedString, data.paragraphAttributes);
+        }
+    }
+}
 
 WebOSView *MountingManager::viewForTag(Tag tag) const {
     auto found = views_.find(tag);
@@ -23,11 +60,8 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                 // props and layout arrive with the Create, so apply them now - Fabric does
                 // not re-send them in the Insert.
                 const auto &shadowView = mutation.newChildShadowView;
-                auto *view = new WebOSView();
-                view->applyLayoutMetrics(shadowView.layoutMetrics);
-                if (const auto *props = dynamic_cast<const ViewProps *>(shadowView.props.get())) {
-                    view->applyProps(*props);
-                }
+                auto *view = makeView(shadowView);
+                applyToView(view, shadowView);
                 views_.emplace(shadowView.tag, view);
                 break;
             }
@@ -59,11 +93,7 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                 if (view == nullptr) {
                     break;
                 }
-                const auto &shadowView = mutation.newChildShadowView;
-                view->applyLayoutMetrics(shadowView.layoutMetrics);
-                if (const auto *props = dynamic_cast<const ViewProps *>(shadowView.props.get())) {
-                    view->applyProps(*props);
-                }
+                applyToView(view, mutation.newChildShadowView);
                 break;
             }
 

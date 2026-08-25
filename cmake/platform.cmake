@@ -35,11 +35,26 @@ target_link_libraries(react_webos_platform
 target_compile_reactnative_options(react_webos_platform PRIVATE)
 
 
+# React Native's text measurement is per-platform, and the one non-Android, non-Apple
+# implementation it ships is a stub that answers with the constraint's minimum size - so
+# every string measures as nothing. Swap the file out of React Native's own target rather
+# than fork the target: the rest of what it compiles is cross-platform and wanted.
+get_target_property(_textlayout_srcs react_renderer_textlayoutmanager SOURCES)
+list(FILTER _textlayout_srcs EXCLUDE REGEX "platform/cxx/.*/TextLayoutManager\\.cpp$")
+list(APPEND _textlayout_srcs "${CMAKE_CURRENT_LIST_DIR}/../platform/TextLayoutManager.cpp")
+set_target_properties(react_renderer_textlayoutmanager PROPERTIES SOURCES "${_textlayout_srcs}")
+target_include_directories(react_renderer_textlayoutmanager PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/../platform")
+target_link_libraries(react_renderer_textlayoutmanager qt5-tv)
+
 # The Qt half of the platform: everything that mounts, draws or pumps an event loop. Kept
 # apart from react_webos_platform above so that the headless probes - which have no window
 # and no display - do not have to link Qt to run.
 add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSView.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSTextView.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/TextSupport.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/KeyInput.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/MountingManager.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ReactHost.cpp")
 

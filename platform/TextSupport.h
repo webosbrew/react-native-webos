@@ -1,0 +1,37 @@
+/*
+ * Turning React Native's text model into Qt's.
+ *
+ * An AttributedString is a run of fragments, each with its own TextAttributes. Qt's
+ * QTextLayout takes one string plus formats over character ranges, so this is the
+ * translation between them - used by both halves of text support, measurement
+ * (TextLayoutManager.cpp) and drawing (WebOSTextView.cpp), which must agree exactly or
+ * text is laid out to one size and painted at another.
+ */
+#pragma once
+
+#include <QtGui/QFont>
+#include <QtGui/QTextLayout>
+#include <QtCore/QString>
+
+#include <react/renderer/attributedstring/AttributedString.h>
+
+namespace facebook::react::webos {
+
+// Default when a fragment names no size. React Native's own default for <Text>.
+inline constexpr float kDefaultFontSize = 14.0f;
+
+QString toQString(const AttributedString &attributedString);
+
+// The font one fragment asks for. fontFamily is passed to Qt's matcher, which falls back
+// to the system font when the TV has nothing by that name - the usual case, since a TV
+// ships few fonts and a React Native app names iOS or Android ones.
+QFont fontFor(const TextAttributes &textAttributes);
+
+// Per-fragment formats, as character ranges over the string toQString built.
+QVector<QTextLayout::FormatRange> formatsFor(const AttributedString &attributedString);
+
+// Lays the string out into `layout` and returns the size it occupies. Shared so that
+// measuring and painting cannot disagree; maxLines of 0 means unlimited.
+QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines);
+
+}  // namespace facebook::react::webos

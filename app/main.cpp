@@ -67,6 +67,8 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    host.attachKeyInput(&window);
+
     window.showFullScreen();
 
     // React's work arrives on the event loop by itself - the RuntimeScheduler posts through

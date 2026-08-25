@@ -2,6 +2,7 @@
 
 #include "ExceptionsManager.h"
 #include "JSRuntimeFactory.h"
+#include "KeyInput.h"
 #include "MountingManager.h"
 #include "QtEventLoop.h"
 
@@ -10,6 +11,9 @@
 #include <react/nativemodule/defaults/DefaultTurboModules.h>
 #include <react/renderer/componentregistry/ComponentDescriptorProviderRegistry.h>
 #include <react/renderer/components/root/RootComponentDescriptor.h>
+#include <react/renderer/components/text/ParagraphComponentDescriptor.h>
+#include <react/renderer/components/text/RawTextComponentDescriptor.h>
+#include <react/renderer/components/text/TextComponentDescriptor.h>
 #include <react/renderer/components/view/ViewComponentDescriptor.h>
 #include <react/renderer/runtimescheduler/RuntimeScheduler.h>
 #include <react/renderer/runtimescheduler/RuntimeSchedulerCallInvoker.h>
@@ -104,11 +108,18 @@ ReactHost::ReactHost(QQuickItem *rootItem)
             [](const EventDispatcher::Weak &eventDispatcher,
                const std::shared_ptr<const ContextContainer> &contextContainer)
             -> SharedComponentDescriptorRegistry {
-        // What this platform can mount. Text, images and the rest join this list as the
+        // What this platform can mount. Images and the rest join this list as the
         // components behind them are implemented.
+        //
+        // Text is three descriptors, not one: <Text> becomes a Paragraph, nested <Text>
+        // becomes Text, and the string inside becomes RawText. Registering only Paragraph
+        // gets an empty paragraph, because its children have nowhere to go.
         auto providerRegistry = std::make_shared<ComponentDescriptorProviderRegistry>();
         providerRegistry->add(concreteComponentDescriptorProvider<RootComponentDescriptor>());
         providerRegistry->add(concreteComponentDescriptorProvider<ViewComponentDescriptor>());
+        providerRegistry->add(concreteComponentDescriptorProvider<ParagraphComponentDescriptor>());
+        providerRegistry->add(concreteComponentDescriptorProvider<TextComponentDescriptor>());
+        providerRegistry->add(concreteComponentDescriptorProvider<RawTextComponentDescriptor>());
         return providerRegistry->createComponentDescriptorRegistry(
                 {eventDispatcher, contextContainer, nullptr});
     };
@@ -169,6 +180,18 @@ void ReactHost::tick() {
     runtimeExecutor_([this](jsi::Runtime &runtime) {
         runtimeScheduler_->callExpiredTasks(runtime);
         runtime.drainMicrotasks();
+    });
+}
+
+void ReactHost::attachKeyInput(QQuickWindow *window) {
+    keyInput_ = std::make_unique<KeyInput>(window, [this](const std::string &key, bool pressed) {
+        // RCTDeviceEventEmitter is React Native's own general-purpose channel from native
+        // to JavaScript, and callFunctionOnModule is how a platform reaches it without
+        // inventing a TurboModule for one event.
+        instance_->callFunctionOnModule(
+                "RCTDeviceEventEmitter", "emit",
+                folly::dynamic::array("webosKey",
+                                      folly::dynamic::object("key", key)("pressed", pressed)));
     });
 }
 

@@ -20,6 +20,7 @@
 #include <string>
 
 class QQuickItem;
+class QQuickWindow;
 
 namespace facebook::react::webos {
 
@@ -27,6 +28,7 @@ class MountingManager;
 class MountingSchedulerDelegate;
 class QtMessageQueueThread;
 class QtTimerRegistry;
+class KeyInput;
 
 class ReactHost {
 public:
@@ -39,6 +41,10 @@ public:
 
     // Reads and evaluates a Metro bundle. Returns false if the file cannot be read.
     bool loadBundle(const std::string &path);
+
+    // Sends the window's remote-control keys to JavaScript, where an app listens with
+    // DeviceEventEmitter.addListener('webosKey', ...).
+    void attachKeyInput(QQuickWindow *window);
 
     // Starts rendering `moduleName` - whatever AppRegistry.registerComponent was called
     // with - at the given size.
@@ -65,6 +71,7 @@ private:
     std::unique_ptr<MountingSchedulerDelegate> schedulerDelegate_;
     std::shared_ptr<Scheduler> scheduler_;
     std::unique_ptr<SurfaceHandler> surfaceHandler_;
+    std::unique_ptr<KeyInput> keyInput_;
     bool surfaceRunning_{false};
 };
 
