@@ -200,105 +200,159 @@ configuration - the generated code references a VM "model" symbol that must matc
 target VM's heap configuration, and shermes' console runtime. Unfinished, and probably
 worth its own probe before anyone banks on it.
 
-## Open: Hermes v0.17 crashes on armv7 when built with GCC
+## Solved: Hermes corrupts its GC metadata on 32-bit
 
-React Native 0.86 pins Hermes **v0.17.0** (`sdks/.hermesversion`), and building against
-anything else is not an option: 0.86's `HermesInstance` sets a runtime option that newer
-Hermes has removed, and says so at startup - *"MicrotaskQueue must be enabled. Setting it
-to false is no longer supported."*
-
-But v0.17 built with the NDK's GCC 14 dies inside `makeHermesRuntime()` on the TV, before
-any application JavaScript exists:
+React Native 0.86 pins Hermes **v0.17.0** (`sdks/.hermesversion`), and that version died
+inside `makeHermesRuntime()` on the TV, before any application JavaScript existed. The
+kernel's report was the only clue for a long time:
 
 ```
-[p7] creating runtime
-SIGBUS
-Unhandled prefetch abort: unknown 1 (0x001) at 0x79532072      (dmesg)
+Unhandled prefetch abort: ... at 0x6f206570
 ```
 
-A *prefetch* abort means the CPU jumped to 0x79532072 and found no code there - and those
-four bytes are ASCII ("r Sy"), so the target came from string data. The address is
-identical on every run and every build, so it is deterministic, not a race.
+That address is not an address. `70 65 20 6f` is `"pe o"` - the middle of a string. The VM
+was calling through a pointer that pointed at text.
 
-What is known:
+What it took to find, in order:
 
-* Hermes' **compiler** half is fine: `hermes --version` works on the TV and `-emit-binary`
-  compiles JavaScript to bytecode there. Only VM creation crashes, which is where Hermes
-  runs its own internal bytecode for the first time.
-* Hermes from **main** did *not* crash - it ran async/await and a 3M-iteration loop (see
-  above). Only the pinned v0.17 does.
-* Ruled out by rebuilding: `HERMESVM_INDIRECT_THREADING` (the computed-goto interpreter),
-  `HERMESVM_ALLOW_INLINE_ASM`, and the heap size (`-gc-max-heap` from 64M to 512M).
-* Ruled out as a *cause* but fixed anyway: two JSI implementations in one process. Hermes
-  vendors its own copy of JSI, React Native compiles `ReactCommon/jsi`, and the two are
-  not guaranteed identical. `-DJSI_DIR` points Hermes at React Native's copy so there is
-  exactly one.
-* Also fixed along the way, and necessary regardless: a consumer must compile with the
-  same `HERMESVM_*` macros Hermes was built with - `GC_HADES`, `ALLOW_CONCURRENT_GC`,
-  `HEAP_SEGMENT_SIZE_KB` and friends change the layout of `RuntimeConfig` and `GCConfig`,
-  the very structs a caller passes in. `cmake/hermes.cmake` reads them back out of the
-  Hermes build so they cannot drift.
+1. **Rebuild with Clang.** Hermes is developed with Clang, so miscompilation by GCC 14 was
+   the obvious suspect. `cmake/webos-clang-toolchain.cmake` does it, matching the NDK's ARM
+   ABI exactly. It crashed identically, which ruled the compiler out and left a working
+   Clang cross-toolchain behind.
+2. **Find the frame.** A `SA_SIGINFO` handler printing registers and `/proc/self/maps`,
+   plus `addr2line`, put the fault in `Interpreter::interpretFunction` - inside the
+   bytecode interpreter, running Hermes' own `InternalBytecode` during startup.
+3. **Read the call site.** Disassembling backwards from the link register:
 
-**It is not the compiler.** Hermes was rebuilt with Clang - `cmake/webos-clang-toolchain.cmake`,
-matching the NDK's ARM ABI exactly (`-mcpu=cortex-a9 -mfloat-abi=softfp -mfpu=neon-fp16
--marm`, softfp being the one that must not be guessed) - and it crashes identically.
+   ```
+   ldr r3, [pc, r3]          @ a global in .bss
+   ldr r1, [r3, r1, lsl #2]  @ indexed by a small integer
+   ldr r6, [r1, #56]         @ a function pointer at +0x38
+   blx r6
+   ```
 
-**Where it crashes.** A `SA_SIGINFO` handler printing the register state, plus the library
-mappings, plus `addr2line`:
+   A global table, indexed, calling through a member of what it returns.
+4. **Turn the assertions back on.** `-DCMAKE_BUILD_TYPE=RelWithDebInfo` with
+   `CMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -g"` - no `NDEBUG` - and Hermes named it itself:
 
+   ```
+   lib/VM/Metadata.cpp:35: Assertion `i <= kMaxNumFields && "Number of fields exceeds max."'
+   ```
+
+`Metadata::metadataTable` is that global: `std::array<Metadata, kNumCellKinds>`, one entry
+per cell kind, each holding a `VTable*` and a fixed `std::array<offset_t, 8>` of field
+offsets. A cell kind with a ninth field writes past that array into `Metadata::names`,
+which holds `const char*` string literals, and on into the next kind's entry. The `VTable*`
+read back from the damaged entry points at a string. Hence `0x6f206570`.
+
+Why nine fields here and eight on every 64-bit build is `JSObject::numOverlapSlots()`:
+
+```cpp
+auto aligned = llvh::alignTo<sizeof(GCSmallHermesValue)>(sizeof(Derived));
+auto excess = (aligned - directPropsOffset()) / sizeof(GCSmallHermesValue);
 ```
-pc = 0x6f206570                      jumped to ASCII bytes, "pe o"
-lr = libhermesvm.so + 0x45178
-   -> hermes::vm::Interpreter::interpretFunction<false, false>(Runtime&, InterpreterState&)
-```
 
-So the VM dies inside the bytecode interpreter, executing the first bytecode it ever runs:
-Hermes' own `InternalBytecode`, during runtime initialisation, before any application
-JavaScript exists. That also explains why the Hermes CLI can compile JavaScript on the TV
-but cannot run it.
+Subclass fields overlap JSObject's five direct property slots, and this counts how many so
+`JSObjectBuildMeta` can skip them - three JSObject fields plus five direct props is exactly
+eight. It divides by `sizeof(GCSmallHermesValue)`, which is 4 when pointers are compressed
+and 8 when they are not. Compressed pointers require a 64-bit build (`SegmentInfo.h` gates
+them on `LLVM_PTR_SIZE == 8`), so on 32-bit the divisor doubles while the `GCPointer`s
+being overlapped stay 4 bytes wide, and the count comes out at half the real overlap.
 
-Two candidates remain, and they are cheap to separate:
+The header says what to do about it - *"Bump this if asserts start failing and more fields
+are needed"* - and `kMaxNumFields` appears in no other file.
+`patches/hermes-metadata-max-fields.patch` raises it to 12 on 32-bit targets, and
+`scripts/build-hermes.sh` applies `patches/hermes-*.patch` to a fresh checkout.
 
-1. **The embedded bytecode.** `InternalBytecode` is generated at build time by the *host*
-   `hermesc`, which was configured with Hermes' defaults, while the target VM was
-   configured with several overrides. Building both halves with identical flags is the
-   next experiment.
-2. **The interpreter on armv7 in this version.** Hermes from main runs here; v0.17 does
-   not. React Native 0.86 still lists `armeabi-v7a` among its Android ABIs, so upstream
-   does build this version for 32-bit ARM - which argues for a configuration difference
-   rather than a broken target.
+With that, v0.17 runs on the TV - and runs with assertions enabled, so no other cell kind
+overflows either. Two conclusions worth keeping:
 
-A third option sidesteps both: **use Hermes from main**, which was measured working on
-this TV. React Native 0.86 rejects it only through `HermesInstance`, which sets a runtime
-option newer Hermes removed - and this port already replaces `HermesInstance` with its own
-`JSRuntime` factory, for the 3 GB heap reason. That makes the incompatibility moot, at the
-cost of running React Native against a Hermes it does not pin.
+- **A release build of Hermes hides this.** The assertion is the only thing that reports
+  it; without `NDEBUG` removed, the failure is a wild jump thousands of instructions later.
+- **This is not webOS-specific.** Any 32-bit Hermes has it. React Native 0.86 still lists
+  `armeabi-v7a` in `reactNativeArchitectures()`, so the same corruption is reachable on
+  32-bit Android.
 
-## Not yet answered
+## Verified: React Native renders, on the television
 
-**The two halves have not been joined.** The C++ side drives Fabric and produces mounting
-instructions; the JavaScript side renders and calls `nativeFabricUIManager`. What does not
-exist yet is the runtime that connects them - a `ReactInstance` with a real
-`UIManagerBinding`, `TurboModuleBinding` and `RuntimeScheduler`, so that React's
-`createNode` becomes a shadow node and `completeRoot` becomes a commit. Both ends are
-proven; the wiring is the next piece of work, and the first that is a port rather than a
-probe.
-
-**Whether the runtime runs.** `p6-react-instance` is written and builds: a `ReactInstance`
-holding Hermes, with `UIManagerBinding`, `TurboModuleBinding` over `DefaultTurboModules`,
+`p6-react-instance` joins the two halves - a `ReactInstance` holding Hermes, with
+`UIManagerBinding`, `TurboModuleBinding` over `DefaultTurboModules`,
 `NativeComponentRegistryBinding`, a `RuntimeScheduler`, a `TimerManager` and a `Scheduler`
-whose delegate logs mutations. It cannot be run until Hermes stops crashing.
+whose delegate logs what it is handed. Given the example app - one `<View>` with three
+coloured children - it produces this on a 65UP7560:
 
-One thing it already establishes: React Native's own `HermesInstance::createJSRuntime`
-asks for a **3 GB** max heap (`withMaxHeapSize(3072 << 20)`, which overflows `int` on the
-way there). Harmless on 64-bit Android, impossible in a 32-bit process on a television.
+```
+Create View tag 8   0,0 1920x1080
+Create View tag 2   90,470 620x96
+Create View tag 4   90,586 620x96
+Create View tag 6   90,702 620x96
+Insert View tag 2   90,470 620x96
+```
+
+That is JSX, through Metro, through Hermes, through React 19, through Fabric and Yoga, to
+mounting instructions with the geometry the app asked for. Everything above the platform
+layer works.
+
+### What a platform must provide, found one crash at a time
+
+None of this is written down anywhere; each item is what stood between the probe and a
+rendered frame.
+
+**The RuntimeScheduler goes in the ContextContainer.** `Scheduler`'s constructor looks it
+up by `RuntimeSchedulerKey` rather than taking it as an argument. Miss it and the
+`react_native_assert` that would say so is compiled out of a release build; what reaches
+the TV is `std::bad_optional_access` from a constructor.
+
+**The EventBeat factory may not return null.** Fabric batches events and flushes them on a
+beat - the moment the host is about to draw. The base class already routes a beat through
+the RuntimeScheduler, so a platform can start with `EventBeat` itself and beat from the
+compositor's frame callback later. Returning `nullptr` segfaults in `setBeatCallback`.
+
+**A surface is what starts the app.** `SurfaceHandler` plus `Scheduler::registerSurface`
+and `start()` - that is what calls `AppRegistry.runApplication` on the JavaScript side,
+with a shadow tree behind it for the commit to land in. Calling `runApplication` directly
+runs the component and discards it: React renders into a root the C++ side never
+registered, and no mutation ever arrives.
+
+**Something has to drive the run loop.** Expired scheduler tasks, then the microtasks their
+continuations queue - React 19 renders inside one - then timers that came due. Each pass
+schedules the next, so one pass is not enough.
+
+**ExceptionsManager is not optional.** React Native's error path ends at
+`TurboModuleRegistry.getEnforcing('ExceptionsManager')`, and `getEnforcing` throws when the
+module is missing - *while reporting another error*. The original error is lost and nothing
+is printed. A platform without it debugs blind: React throws, the report throws, the screen
+stays empty. `platform/ExceptionsManager.cpp` implements the codegen spec and writes to
+stderr, which is where `/var/log/messages` picks it up.
+
+**`style` is a nested attribute, not a spread.** In `BaseViewConfig`, `style` is one prop
+whose value is the `ReactNativeStyleAttributes` map, and React walks that map to diff it.
+Spreading those keys at the top level - which looks equivalent - leaves `style` without an
+entry of its own, so React drops the entire prop. The tree still arrives in C++, complete
+and correctly nested, and Yoga lays out a stack of zero-height boxes:
+
+```
+View tag 2  0,0 1920x0        <- style dropped
+View tag 2  90,470 620x96     <- style: ReactNativeStyleAttributes
+```
+
+One more thing this establishes: React Native's own `HermesInstance::createJSRuntime` asks
+for a **3 GB** max heap (`withMaxHeapSize(3072 << 20)`, which overflows `int` on the way
+there). Harmless on 64-bit Android, impossible in a 32-bit process on a television.
 `JSRuntime` is a two-method interface, so the platform supplies its own factory with a
 256 MB heap - which is exactly the kind of thing a platform is for.
 
-**A platform layer, once mutations arrive.** Mounting them as QQuickItems or Skia draw
-calls, text measurement through `TextLayoutManager`, remote-control input as RN events.
+## Not yet answered
 
-**Everything below webOS 6.** Only the 65UP7560 has run any of this.
+**Nothing is on screen.** Mutations arrive; nothing mounts them. That is the platform layer
+- QQuickItems for the views, `TextLayoutManager` through `QTextLayout` for text,
+remote-control keys as React Native events - and it is the next piece of work, the first
+that is a port rather than a probe.
+
+**Native modules beyond the C++ defaults.** `DefaultTurboModules` answers for performance,
+feature flags, microtasks and DOM; `ExceptionsManager` is now ours. Everything else a real
+app expects - `AppState`, `Linking`, `DeviceInfo`, webOS' own luna-service calls - does not
+exist yet.
 
 **Everything below webOS 6.** Only the 65UP7560 has run any of this.
 

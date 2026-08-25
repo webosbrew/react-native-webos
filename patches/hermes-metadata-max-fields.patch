@@ -1,0 +1,40 @@
+Raise Metadata::kMaxNumFields for 32-bit targets.
+
+Metadata::offsets.fields is a fixed std::array of kMaxNumFields (8) offsets, one per
+GC-visible field of a cell kind. A cell kind with a ninth field writes past the end of
+that array - into Metadata::names, which holds const char* string literals - and
+Metadata::metadataTable is a global array indexed by cell kind, so the damage lands in
+the metadata of a neighbouring kind. The VTable pointer read back from it then points at
+a string, and the interpreter calls through it: "Unhandled prefetch abort at 0x6f206570",
+an address made of ASCII bytes. Only an asserts build says what happened.
+
+Eight is enough on 64-bit but not here, and the cause is JSObject::numOverlapSlots():
+
+    auto aligned = llvh::alignTo<sizeof(GCSmallHermesValue)>(sizeof(Derived));
+    auto excess = (aligned - directPropsOffset()) / sizeof(GCSmallHermesValue);
+
+Subclass fields overlap JSObject's direct property slots, and this counts how many slots
+they consume so that JSObjectBuildMeta can skip them - three JSObject fields plus five
+direct props is exactly eight. The count divides by sizeof(GCSmallHermesValue), which is
+4 when pointers are compressed and 8 when they are not. Compressed pointers require a
+64-bit build, so on 32-bit the divisor doubles while the GCPointers being overlapped stay
+4 bytes wide, and the arithmetic reports half the overlap that actually occurs. Fewer
+skipped slots means more fields, and kinds that fit in eight on 64-bit need nine here.
+diff --git a/include/hermes/VM/Metadata.h b/include/hermes/VM/Metadata.h
+index 70f1c3c..e89d217 100644
+--- a/include/hermes/VM/Metadata.h
++++ b/include/hermes/VM/Metadata.h
+@@ -186,7 +186,12 @@ struct Metadata final {
+ 
+   /// The maximum number of offsets we can store for a cell. Bump this if
+   /// asserts start failing and more fields are needed.
+-  static constexpr size_t kMaxNumFields = 8;
++  /// 32-bit targets need more than 64-bit ones: JSObject::numOverlapSlots()
++  /// divides by sizeof(GCSmallHermesValue), which is 8 without compressed
++  /// pointers and 4 with them, so it under-counts the direct property slots a
++  /// subclass overlaps and leaves more fields to record. See
++  /// patches/hermes-metadata-max-fields.patch.
++  static constexpr size_t kMaxNumFields = sizeof(void *) == 8 ? 8 : 12;
+ 
+   struct SlotOffsets {
+     /// The offset of each field for a given cell type is stored contiguously in

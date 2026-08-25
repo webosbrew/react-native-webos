@@ -4,11 +4,12 @@ React Native as an [out-of-tree platform](https://reactnative.dev/docs/out-of-tr
 for LG webOS TVs: Hermes and Fabric cross-compiled for the armv7 userland those TVs run,
 with no Android underneath.
 
-**Status: a set of probes, not a platform.** The engine runs, the renderer lays out, and
-the dependency wall cross-compiles - all verified on a 65UP7560 (webOS 6.5.2). What does
-not exist yet is the platform layer: mounting, text measurement, native modules, and a
-Metro bundle that starts. [docs/PORTING.md](docs/PORTING.md) is the honest ledger of which
-is which.
+**Status: React Native renders; nothing mounts it yet.** An app written in JSX, bundled by
+Metro, runs through Hermes and React 19 and comes out of Fabric as mounting instructions
+with the right geometry - on a 65UP7560 (webOS 6.5.2). What does not exist yet is the
+platform layer that turns those instructions into something on screen, plus text
+measurement, input, and native modules. [docs/PORTING.md](docs/PORTING.md) is the honest
+ledger of which is which.
 
 ## What is proven
 
@@ -18,16 +19,22 @@ is which.
 | Hermes for armv7-webos | 5.6 MB, ~37 ms VM start, async/await and spread, `.hbc` bytecode |
 | JSI both directions | HostFunction, HostObject, C++ calling JS |
 | Fabric | props parsed, shadow tree built, Yoga laying it out |
+| React Native end to end | JSX -> Metro -> Hermes -> React 19 -> Fabric -> mutations |
 
 ```
-$ ./p4-fabric-layout
-[fabric] descriptors: RootView, View
-[fabric] root frame:  0,0 1920x1080
-[fabric] child frame: 90,470 620x96
+$ ./p6-react-instance
+Create View tag 8   0,0 1920x1080
+Create View tag 2   90,470 620x96
+Create View tag 4   90,586 620x96
+Create View tag 6   90,702 620x96
 ```
 
-That last one is React Native's own renderer, running on a television, with no JavaScript
-involved.
+That is the example app - one `<View>` with three coloured children - rendered by React on
+a television. The coordinates are the ones the JSX asked for.
+
+Getting there meant fixing Hermes: v0.17 corrupts its own GC metadata on any 32-bit target,
+which surfaces as a jump to an address made of ASCII bytes.
+[patches/](patches/) has the one-line fix and the reasoning.
 
 ## Getting it building
 
@@ -68,6 +75,8 @@ cmake/          react-native.cmake  where RN is, and its two helper modules
                 flags.cmake         what glibc 2.12 and GCC-not-clang need
 compat/         webos_compat.h      sendmmsg, MADV_HUGEPAGE - glibc 2.12's gaps
                 glog_init.cpp       the Android-only target ReactCommon links anyway
+patches/        hermes-*.patch      fixes to Hermes itself, applied to a fresh checkout
+platform/       ExceptionsManager   where JavaScript errors go, so failures are visible
 probes/         the record of what has run on a TV, kept building so it stays true
 scripts/        fetch-third-party, build-hermes, ship-libs
 docs/           PORTING.md - findings, measurements, and what is still unknown

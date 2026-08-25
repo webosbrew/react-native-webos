@@ -26,10 +26,15 @@
 #include <react/renderer/componentregistry/native/NativeComponentRegistryBinding.h>
 #include <react/renderer/components/root/RootComponentDescriptor.h>
 #include <react/renderer/components/view/ViewComponentDescriptor.h>
+#include <react/renderer/core/LayoutableShadowNode.h>
 #include <react/renderer/mounting/MountingCoordinator.h>
 #include <react/renderer/scheduler/Scheduler.h>
 #include <react/renderer/scheduler/SchedulerDelegate.h>
 #include <react/renderer/scheduler/SchedulerToolbox.h>
+#include <react/renderer/scheduler/SurfaceHandler.h>
+#include <react/renderer/runtimescheduler/RuntimeScheduler.h>
+
+#include "ExceptionsManager.h"
 #include <react/renderer/runtimescheduler/RuntimeSchedulerCallInvoker.h>
 #include <react/renderer/uimanager/UIManagerBinding.h>
 #include <react/runtime/PlatformTimerRegistry.h>
@@ -39,7 +44,11 @@
 #include <react/runtime/JSRuntimeFactory.h>
 #include <react/utils/ContextContainer.h>
 
+#include <execinfo.h>
+
 #include <cstdio>
+#include <cstring>
+#include <exception>
 #include <fstream>
 #include <memory>
 #include <queue>
@@ -135,7 +144,8 @@ public:
         if (!transaction.has_value()) {
             return;
         }
-        printf("[scheduler] transaction %d\n", transaction->getNumber());
+        printf("[scheduler] transaction %d, %zu mutations\n", transaction->getNumber(),
+               transaction->getMutations().size());
         for (const auto &mutation : transaction->getMutations()) {
             const auto &view = (mutation.type == ShadowViewMutation::Delete ||
                                 mutation.type == ShadowViewMutation::Remove)
@@ -187,9 +197,36 @@ std::string readFile(const std::string &path) {
 
 }  // namespace
 
+namespace {
+
+// std::terminate runs before the stack unwinds, so the frames that threw are still there.
+// Addresses, not names: everything interesting is inside a shared library, and
+// /proc/self/maps plus addr2line turns them back into source lines.
+void printBacktraceAndDie() {
+    void *frames[32];
+    const int count = backtrace(frames, 32);
+    printf("\nterminate - backtrace:\n");
+    for (int i = 0; i < count; ++i) {
+        printf("  %p\n", frames[i]);
+    }
+    if (auto *maps = fopen("/proc/self/maps", "r")) {
+        char line[512];
+        while (fgets(line, sizeof(line), maps)) {
+            if (strstr(line, "r-xp") != nullptr) {
+                printf("%s", line);
+            }
+        }
+        fclose(maps);
+    }
+    _exit(1);
+}
+
+}  // namespace
+
 int main(int argc, char *argv[]) {
     // Unbuffered: when this crashes, the last line printed is the diagnosis.
     setvbuf(stdout, nullptr, _IONBF, 0);
+    std::set_terminate(printBacktraceAndDie);
 
     const std::string bundlePath = argc > 1 ? argv[1] : "bundle.webos.js";
     const std::string source = readFile(bundlePath);
@@ -217,6 +254,15 @@ int main(int argc, char *argv[]) {
     auto contextContainer = std::make_shared<const ContextContainer>();
     auto runtimeExecutor = instance->getUnbufferedRuntimeExecutor();
 
+    // The Scheduler reaches into the ContextContainer for the RuntimeScheduler rather than
+    // taking it as an argument, and a platform is expected to have put it there. Without
+    // it the lookup returns an empty optional; the assertion that would say so is compiled
+    // out of a release build, and what reaches the TV is std::bad_optional_access from
+    // inside the Scheduler constructor. Weak, because the ReactInstance owns it.
+    contextContainer->insert(
+            RuntimeSchedulerKey,
+            std::weak_ptr<RuntimeScheduler>(instance->getRuntimeScheduler()));
+
     // Only the components the example app uses. A finished platform registers the whole
     // set the codegen produced.
     ComponentRegistryFactory componentRegistryFactory =
@@ -237,8 +283,16 @@ int main(int argc, char *argv[]) {
     toolbox.componentRegistryFactory = componentRegistryFactory;
     toolbox.runtimeExecutor = runtimeExecutor;
     toolbox.bridgelessBindingsExecutor = std::nullopt;
-    toolbox.eventBeatFactory = [](std::shared_ptr<EventBeat::OwnerBox> ownerBox)
-            -> std::unique_ptr<EventBeat> { return nullptr; };
+    // Fabric batches events and flushes them on a beat - the moment the host platform is
+    // about to draw a frame. A real webOS platform will beat from the compositor's frame
+    // callback; the base class already knows how to route a beat through the
+    // RuntimeScheduler, which is all a headless probe needs. It must not be null: the
+    // Scheduler calls setBeatCallback on whatever comes back.
+    toolbox.eventBeatFactory =
+            [runtimeScheduler = instance->getRuntimeScheduler()](
+                    std::shared_ptr<EventBeat::OwnerBox> ownerBox) -> std::unique_ptr<EventBeat> {
+        return std::make_unique<EventBeat>(std::move(ownerBox), *runtimeScheduler);
+    };
 
     auto scheduler = std::make_shared<Scheduler>(toolbox, nullptr, &schedulerDelegate);
     printf("[p6] scheduler created\n");
@@ -263,6 +317,9 @@ int main(int argc, char *argv[]) {
                 TurboModuleProviderFunctionTypeWithRuntime(
                         [callInvoker](jsi::Runtime & /*runtime*/,
                                       const std::string &name) -> std::shared_ptr<TurboModule> {
+                            if (name == webos::ExceptionsManager::kModuleName) {
+                                return std::make_shared<webos::ExceptionsManager>(callInvoker);
+                            }
                             auto module = DefaultTurboModules::getTurboModule(name, callInvoker);
                             printf("[p6] TurboModule %s: %s\n", name.c_str(),
                                    module != nullptr ? "provided" : "MISSING");
@@ -275,20 +332,67 @@ int main(int argc, char *argv[]) {
             [](jsi::Runtime &) { printf("[p6] evaluating bundle\n"); },
             [](jsi::Runtime &) { printf("[p6] bundle evaluated\n"); });
 
-    printf("[p6] running the app\n");
-    folly::dynamic parameters = folly::dynamic::object("rootTag", 1)(
-            "initialProps", folly::dynamic::object())("fabric", true);
-    instance->callFunctionOnModule("AppRegistry", "runApplication",
-                                   folly::dynamic::array("WebOSExample", parameters));
+    // A surface is the root React renders into, and starting one is what actually calls
+    // AppRegistry.runApplication on the JavaScript side - with a shadow tree behind it, so
+    // the commit has somewhere to land. Calling runApplication directly instead, as an
+    // earlier version of this probe did, runs the component and then discards it: React
+    // renders into a root the C++ side never registered, and no mutation ever arrives.
+    SurfaceHandler surfaceHandler{"WebOSExample", 1};
+    surfaceHandler.setProps(folly::dynamic::object());
+    auto layoutConstraints = LayoutConstraints{};
+    layoutConstraints.minimumSize = layoutConstraints.maximumSize = {1920, 1080};
+    surfaceHandler.constraintLayout(layoutConstraints, LayoutContext{});
+    scheduler->registerSurface(surfaceHandler);
 
-    // React renders in a microtask and schedules work through timers; drain both.
-    uint32_t timerID = 0;
+    printf("[p6] starting the surface\n");
+    surfaceHandler.start();
+
+    // A platform drives React from its run loop: expired scheduler tasks, then the
+    // microtasks their continuations queue - React 19 renders inside one - then any
+    // timers that came due. None of it happens on its own, and one pass is not enough,
+    // because each pass schedules the next: a render commits, the commit schedules an
+    // effect, the effect sets state. This is that run loop, iterated until it goes quiet.
+    auto runtimeScheduler = instance->getRuntimeScheduler();
     int fired = 0;
-    while (timerRegistryPtr->drainOne(timerID) && fired < 100) {
-        timerManager->callTimer(timerID);
-        fired++;
+    for (int pass = 0; pass < 10; ++pass) {
+        runtimeExecutor([&](jsi::Runtime &runtime) {
+            runtimeScheduler->callExpiredTasks(runtime);
+            runtime.drainMicrotasks();
+        });
+
+        uint32_t timerID = 0;
+        while (timerRegistryPtr->drainOne(timerID) && fired < 100) {
+            timerManager->callTimer(timerID);
+            fired++;
+        }
     }
+    // What actually reached the shadow tree, independent of whether any transaction was
+    // pulled: the committed revision is the renderer's own record of the surface.
+    scheduler->getUIManager()->getShadowTreeRegistry().visit(1, [](const ShadowTree &shadowTree) {
+        auto revision = shadowTree.getCurrentRevision();
+        printf("[p6] shadow tree revision %ld, root has %zu children\n",
+               static_cast<long>(revision.number),
+               revision.rootShadowNode->getChildren().size());
+        std::function<void(const ShadowNode &, int)> describe = [&](const ShadowNode &node,
+                                                                   int depth) {
+            // Layout lives on LayoutableShadowNode, not on every node.
+            const auto *layoutable = dynamic_cast<const LayoutableShadowNode *>(&node);
+            const auto frame = layoutable != nullptr ? layoutable->getLayoutMetrics().frame
+                                                     : Rect{};
+            printf("[p6] %*s%s tag %d  %g,%g %gx%g\n", depth * 2, "",
+                   node.getComponentName(), node.getTag(), frame.origin.x, frame.origin.y,
+                   frame.size.width, frame.size.height);
+            for (const auto &child : node.getChildren()) {
+                describe(*child, depth + 1);
+            }
+        };
+        describe(*revision.rootShadowNode, 1);
+    });
+
     printf("[p6] fired %d timers, saw %d mutations\n", fired, schedulerDelegate.mutations());
+
+    surfaceHandler.stop();
+    scheduler->unregisterSurface(surfaceHandler);
 
     return schedulerDelegate.mutations() > 0 ? 0 : 1;
 }

@@ -90,3 +90,5 @@ add_probe(p6-react-instance
 # Not a milestone - a crash catcher, for the Hermes-on-armv7 investigation.
 add_probe(p7-hermes-crash hermes-engine::hermesvm jsi)
 target_link_options(p7-hermes-crash PRIVATE -rdynamic)
+# Same reason: the terminate handler prints a backtrace, and -rdynamic keeps the names.
+target_link_options(p6-react-instance PRIVATE -rdynamic)

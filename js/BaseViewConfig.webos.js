@@ -77,8 +77,11 @@ const directEventTypes = {
 };
 
 const validAttributes = {
-    // Style: cross-platform, and the same set the C++ ViewProps parser understands.
-    ...ReactNativeStyleAttributes,
+    // Nested, not spread: `style` is one prop whose value is an object, and React walks
+    // this map to diff it. Spreading the style keys at the top level leaves `style` itself
+    // without an entry, and React drops the whole prop - every view then arrives in C++
+    // with no width, height or colour, and Yoga lays out a stack of zero-height boxes.
+    style: ReactNativeStyleAttributes,
 
     // BaseViewProps, in the order that header declares them.
     accessible: true,

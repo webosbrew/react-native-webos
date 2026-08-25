@@ -12,12 +12,18 @@
 add_library(react_webos_platform OBJECT
         # bindHasComponentProvider - installs __nativeComponentRegistry__hasComponent, the
         # global RN's JS calls before it will resolve any host component.
-        "${REACT_COMMON_DIR}/react/renderer/componentregistry/native/NativeComponentRegistryBinding.cpp")
+        "${REACT_COMMON_DIR}/react/renderer/componentregistry/native/NativeComponentRegistryBinding.cpp"
+
+        # The platform's own modules.
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/ExceptionsManager.cpp")
 
 target_include_directories(react_webos_platform PUBLIC
-        "${REACT_COMMON_DIR}/react/renderer/componentregistry/native")
+        "${REACT_COMMON_DIR}/react/renderer/componentregistry/native"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform")
 
 target_link_libraries(react_webos_platform
+        react_codegen_rncore
+        react_nativemodule_core
         react_renderer_componentregistry
         react_renderer_core
         jsi

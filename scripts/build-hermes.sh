@@ -59,6 +59,21 @@ if [ ! -d "$src" ]; then
     git clone --depth 1 --branch "$tag" https://github.com/facebook/hermes.git "$src"
 fi
 
+# Hermes is not fully correct on 32-bit; patches/ carries the fixes, with the reasoning
+# in each file's header. Applied here rather than committed into the checkout so that
+# re-running against a different Hermes tag is a matter of deleting hermes/src.
+for patch in "$here"/patches/hermes-*.patch; do
+    [ -e "$patch" ] || continue
+    if git -C "$src" apply --check "$patch" 2>/dev/null; then
+        git -C "$src" apply "$patch"
+        echo "applied $(basename "$patch")"
+    elif git -C "$src" apply --reverse --check "$patch" 2>/dev/null; then
+        :  # already applied
+    else
+        echo "$(basename "$patch") does not apply to $tag - check it is still needed"; exit 1
+    fi
+done
+
 cmake -S "$src" -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release -DHERMES_ENABLE_DEBUGGER=OFF
 # v0.17 (what RN 0.86 pins) has hermesc only; shermes is Static Hermes, on main.
 ninja -C "$host" hermesc
