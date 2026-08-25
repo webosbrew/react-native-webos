@@ -356,7 +356,9 @@ The pieces, in `platform/`:
 | `WebOSTextView` | a `<Text>`, drawing glyphs as a texture over that rectangle |
 | `TextSupport` | AttributedString -> QTextLayout, shared by measuring and drawing |
 | `TextLayoutManager` | text measurement, replacing React Native's stub |
-| `KeyInput` | the remote's keys, as `DeviceEventEmitter` events |
+| `KeyInput` | the remote's keys, as Qt events turned into names |
+| `FocusManager` | which view the remote points at, and what OK does to it |
+| `WebOSEventBeat` | the beat Fabric flushes events on, which the platform owes it |
 | `MountingManager` | Create/Insert/Update/Remove/Delete, applied to the item tree |
 | `ReactHost` | the React instance, the scheduler, the surface - all of the above wired up |
 | `QtEventLoop.h` | Qt's event loop as React Native's message queue and timer registry |
@@ -421,6 +423,41 @@ the Qt versions the TVs actually ship (5.0.0 on webOS 1 to 5.12.12 on webOS 11).
 `RawText` for the string itself. Registering only Paragraph renders an empty box, because
 its children have nowhere to go.
 
+### Focus: what a television is
+
+A phone has a pointer; a television has four arrow keys and an OK button. React Native has
+no model for that - `focusable` and `nextFocusDown` are Android's, react-native-tvos keeps
+its own - so a webOS platform decides two things for itself.
+
+**What can be focused: a view whose `accessible` prop is true.** That is React Native's
+cross-platform "this is an element a user interacts with", and `<Pressable>` and every
+`Touchable*` set it by default. The consequence is the point: the components an app already
+uses for tappable things become the things a remote can land on, and the example app's JSX
+has nothing webOS-specific in it.
+
+**Where a key goes: geometry.** From the focused rectangle, candidates strictly in the
+direction pressed, scored by distance along that axis plus a penalty for being off to the
+side. The alternative - an explicit `nextFocusUp/Down` graph - makes every app describe its
+own layout twice and gets a list that reorders at runtime wrong.
+
+**OK becomes a touch**, down and up at the middle of the focused view, because React
+Native's press handling is the touch responder system. That is the whole reason a
+`<Pressable>` written for a finger works from a remote.
+
+The focus ring is drawn by the platform, not left to the app: a viewer three metres from
+the screen needs to see where they are even when an app forgets to style it.
+
+### The beat, which is easy to owe and never pay
+
+`EventBeat::request()` delivers nothing - it raises a flag. `induce()` is what turns that
+into a scheduled callback, and it is *protected*, because the platform is expected to call
+it at the one moment it knows about: as a frame is about to be drawn. iOS does it before
+the run loop sleeps, Android from Choreographer, and this port does it from the same
+per-frame tick that drives React.
+
+Using the base `EventBeat` directly compiles, runs, and silently delivers nothing. `onFocus`
+never fires and the app looks like it ignored the remote. Nothing is logged.
+
 ### Input: five keys and a Back button
 
 A television is focus-driven - no pointer, no touch - and React Native has no standard for
@@ -433,7 +470,13 @@ DeviceEventEmitter.addListener('webosKey', ({key, pressed}) => ...)
 ```
 
 Names follow the web's `KeyboardEvent.key` where one exists - `ArrowUp`, `Enter` - because
-that is what a JavaScript developer will guess.
+that is what a JavaScript developer will guess. Keys the focus manager consumes never reach
+this channel; it is for what focus does not handle.
+
+**The view config must declare touch events.** Without `topTouchStart` and its three
+siblings in `BaseViewConfig.webos.js`, React answers a synthesized press with
+`Unsupported top level event type "topTouchStart" dispatched` - which arrives on the C++
+side as an unhandled error and takes the app down. The first OK press crashed it.
 
 Keys arrive as ordinary Qt key events, which is what LG's QPA plugin makes of the remote's
 evdev codes - but only for the keys the shell surface's key mask admits, which is why
@@ -442,9 +485,9 @@ leave no way out of the app.
 
 ## Not yet answered
 
-**Focus is the app's problem, not the platform's.** The example app tracks a selected index
-itself. Real React Native focus - `onFocus`, `onBlur`, `nextFocusDown` - is not wired to
-anything, and on a TV that is the central interaction, not a detail.
+**Focus has no memory.** Moving into a group and back out starts from geometry every time,
+where a viewer expects the row they left to still be the row they return to. Nested focus
+scopes - a rail inside a page - are the same gap.
 
 **Images.** No `<Image>`: it needs an ImageManager, a decoder and a cache, and on a TV the
 interesting part is that the decode should not happen on the thread that draws.

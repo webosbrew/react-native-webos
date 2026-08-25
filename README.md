@@ -6,8 +6,9 @@ with no Android underneath.
 
 **Status: a TV app you can drive with the remote.** JSX, bundled by Metro, running through
 Hermes and React 19, mounted as QQuickItems on a 65UP7560 (webOS 6.5.2), with text measured
-and drawn by Qt and the remote's keys arriving as React Native events. What exists is
-`<View>`, `<Text>` and arrow keys. What does not: images, scrolling, real focus handling,
+and drawn by Qt, and arrow keys moving focus between `<Pressable>`s that fire `onPress` -
+none of which the app's JSX knows is happening on a television. What exists is `<View>`,
+`<Text>`, focus and press. What does not: images, scrolling, real focus handling,
 and every native module beyond the C++ defaults. [docs/PORTING.md](docs/PORTING.md) is the
 honest ledger of which is which.
 
@@ -22,7 +23,7 @@ honest ledger of which is which.
 | React Native end to end | JSX -> Metro -> Hermes -> React 19 -> Fabric -> mutations |
 | Mounted, on a screen | views as QQuickItems, painting through Qt's scene graph |
 | Text | measured with QTextLayout, drawn through the scene graph |
-| Remote control | keys as `DeviceEventEmitter` events, moving a selection |
+| Remote control | arrows move focus, OK presses - `<Pressable>` works unchanged |
 
 ```jsx
 <View style={{flex: 1, backgroundColor: '#101418'}}>
@@ -96,7 +97,8 @@ platform/       ReactHost           a React instance wired to a Qt window
                 WebOSTextView       a <Text>, glyphs over that view
                 TextLayoutManager   text measurement, replacing RN's stub
                 TextSupport         AttributedString -> QTextLayout, shared by both
-                KeyInput            the remote, as DeviceEventEmitter events
+                KeyInput            the remote, as named keys
+                FocusManager        which view the remote points at
                 MountingManager     mutations -> the item tree
                 QtEventLoop.h       Qt's event loop as RN's message queue and timers
                 ExceptionsManager   where JavaScript errors go, so failures are visible
@@ -113,8 +115,8 @@ painting through the scene graph from C++. Qt is on every webOS TV - LSM is itse
 Quick compositor - so the renderer costs nothing to ship, while Skia would have added 15 MB
 to a package that is 4.8 MB today.
 
-Next: `<Image>` and `<ScrollView>`, real focus handling - `onFocus` and `nextFocusDown`
-rather than an index the app tracks itself - and the native modules a real app expects.
+Next: `<Image>` and `<ScrollView>`, focus that remembers where it was inside a group, and
+the native modules a real app expects.
 
 ## What this is not
 
