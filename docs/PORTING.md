@@ -92,6 +92,37 @@ builds a shadow tree from `ComponentDescriptor`s and runs Yoga:
 [fabric] child frame: 90,470 620x96
 ```
 
+**Codegen runs for a `webos` platform.** `scripts/run-codegen.js` builds a schema from
+RN's JS specs with `--platform webos` - 76 specs - and calls `RNCodegen.generate()`
+directly, because RN's own wrapper is hardcoded to android and ios. One wrinkle: the
+shadow-node generators exist only inside the `componentsAndroid` and `componentsIOS`
+bundles, with no neutral equivalent, while `ComponentDescriptors.h` includes
+`ShadowNodes.h` - so `componentsAndroid` is what gets asked for. It is a superset of the
+four neutral bundles, and the only Android-specific output is a handful of .java
+view-manager delegates that nothing here compiles.
+
+With that in place `react_codegen_rncore` builds, and with it the scheduler, the uimanager
+and the components that have JS specs. 322 objects.
+
+**Fabric emits mounting instructions on the TV.** `p5-mounting` commits a tree through a
+`ShadowTree` with a delegate and pulls the transaction the way a platform layer would:
+
+```
+[fabric] commit finished
+[fabric] mutations in transaction 0:
+  Update RootView tag 1     0,0 1920x1080
+  Create View     tag 100   90,470 620x96
+  Create View     tag 101   90,586 620x96
+  Create View     tag 102   90,702 620x96
+  Insert View     tag 100   90,470 620x96
+  ...
+```
+
+That list - Create, Insert, Update, Remove, Delete, each with a `ShadowView` carrying
+props and layout metrics - is the entire contract a platform layer has to implement.
+Whether those become QQuickItems or Skia draw calls is now an implementation choice
+rather than an open question.
+
 ## Measured, and worth knowing
 
 **Hermes is not faster than the TV's own engine.** Same 3-million-iteration loop:
@@ -119,24 +150,12 @@ worth its own probe before anyone banks on it.
 
 ## Not yet answered
 
-**How much platform surface RN's JS insists on.** Fabric emits mutations only once
-`UIManagerBinding` has installed `nativeFabricUIManager`, a `ComponentDescriptorRegistry`
-exists, a `Scheduler` has a delegate, and whatever TurboModules the JS demands at startup
-are answerable. Measuring that precisely is the next probe, and it is where "probe"
-becomes "port".
-
-**Codegen.** Anything pulling `react_codegen_rncore` - the scheduler, uimanager, and
-components with JS specs like modal - needs RN's codegen to have run. The high-level
-executor is hardcoded to android and ios:
-
-```js
-const supportedPlatforms = ['android', 'ios'];   // generate-artifacts-executor/index.js
-```
-
-but that is only the wrapper. `@react-native/codegen`'s `RNCodegen` exposes generators
-individually, and five of them are platform-neutral C++: `descriptors`, `events`,
-`states`, `props` and `modulesCxx`. Calling `RNCodegen.generate()` with those and none of
-the Android/iOS generators is how Windows and OpenHarmony do it.
+**Whether RN's JavaScript will start.** Everything above drives Fabric from C++. The
+remaining question is what the JS side demands before it will render: `UIManagerBinding`
+installing `nativeFabricUIManager`, a `RuntimeScheduler`, a `TurboModuleManager` that can
+answer for whatever modules the bundle touches at startup, and a Metro bundle built with
+`--platform webos`. That is the next probe, and the first one whose failures will be about
+React Native's expectations rather than about this toolchain.
 
 **Everything below webOS 6.** Only the 65UP7560 has run any of this.
 

@@ -35,3 +35,18 @@ add_probe(p4-fabric-layout
         # folly's SharedMutex needs pthread rwlocks; armv7 needs libatomic for 64-bit
         # atomics. Both are separate libraries in glibc 2.12.
         pthread atomic)
+
+# P5: the mutations a platform layer would consume - Create, Insert, Update - pulled out
+# of a real commit. Needs the scheduler side of Fabric, and so the codegen output.
+add_probe(p5-mounting
+        rrc_root rrc_view
+        react_renderer_core react_renderer_graphics react_renderer_debug
+        react_renderer_attributedstring react_renderer_mounting
+        react_renderer_componentregistry react_renderer_telemetry
+        react_renderer_consistency react_renderer_observers_events
+        react_utils react_debug react_featureflags react_timing
+        yogacore folly_runtime glog double-conversion fmt fast_float
+        jsi reactperflogger logger webos_compat
+        jsinspector jsinspector_tracing jsinspector_cdp jsinspector_network
+        oscompat rrc_legacyviewmanagerinterop
+        pthread atomic)

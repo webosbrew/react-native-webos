@@ -26,6 +26,7 @@ include(react-native)
 include(third-party)
 include(hermes)
 include(reactcommon)
+include(codegen)
 
 option(RN_WEBOS_BUILD_PROBES "Build the probe programs that establish what works" ON)
 if (RN_WEBOS_BUILD_PROBES)

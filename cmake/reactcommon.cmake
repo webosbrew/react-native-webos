@@ -93,6 +93,5 @@ add_react_common_subdir(jserrorhandler)
 add_react_common_subdir(react/runtime)
 add_react_common_subdir(react/runtime/hermes)
 
-# Not yet: anything needing react_codegen_rncore, which RN's codegen produces. See
-# scripts/run-codegen.js and docs/PORTING.md.
-#   add_react_common_subdir(react/renderer/components/modal)
+# Needs react_codegen_rncore, which cmake/codegen.cmake builds from the generated sources.
+add_react_common_subdir(react/renderer/components/modal)
