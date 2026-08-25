@@ -217,13 +217,40 @@ calls, text measurement through `TextLayoutManager`, remote-control input as RN 
 
 **Everything below webOS 6.** Only the 65UP7560 has run any of this.
 
-**The mounting backend.** Two candidates, and P5's output is agnostic between them:
+## Decided: the mounting backend is Qt
 
-* **QQuickItem**, reusing the TV's Qt - measured at ~24 µs per item created from a cached
-  `QQmlComponent`, ~3 µs per property write, and text layout comes free via `QTextLayout`.
-  Ties the app to the TV's Qt version.
-* **Skia over SDL/EGL** - exact RN visual semantics, no Qt in the process at all, at the
-  cost of owning every pixel and all text measurement.
+Mutations become **QQuickItems**, not Skia draw calls. The deciding argument is size.
+What an app already carries:
+
+| | |
+|---|---|
+| `libstdc++.so.6` | 2.4 MB |
+| `libhermesvm.so` | 4.6 MB |
+| the JS bundle | 0.8 MB |
+| our own React Native libraries | ~4-6 MB linked |
+| **Qt** | **0 bytes - every webOS release ships it** |
+
+That is 12-14 MB before drawing a single pixel. Skia for armv7 would add 15 MB or more and
+roughly double the package, to reimplement compositing and text that the TV already has.
+
+What this buys beyond size:
+
+* **No QML engine is needed.** Fabric hands us a tree of `ShadowView`s, not markup, so
+  each one becomes a `QQuickItem` subclass written in C++, painting through the scene
+  graph directly - `QSGSimpleRectNode` for a view's background and borders, a texture node
+  for images. `QQmlComponent` and the 24 µs-per-item measurement from the Qt samples are
+  the *QML* path, and this does not need it.
+* **Text is measured and painted by the same engine.** `TextLayoutManager` is the platform
+  hook Fabric calls to measure an attributed string, and `QTextLayout` can answer it -
+  then paint the same layout. When measurement and painting come from different engines
+  they disagree at the margins, and that class of bug disappears here by construction.
+* **The TV's own compositing.** Scrolling, opacity and transforms are what Qt Quick's
+  scene graph does on the GPU already.
+
+The cost is a version floor: the app links the Qt the TV has, which is 5.12 from webOS 6
+and 5.6 on webOS 4. That is no worse than the floor React Native itself imposes, and
+`samples/qt/libqt5` in the sibling repo already has the machinery - link stubs generated
+from firmware symbol dumps, so the linker refuses anything newer than the floor.
 
 ## The other half: registering the platform
 

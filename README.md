@@ -73,6 +73,14 @@ scripts/        fetch-third-party, build-hermes, ship-libs
 docs/           PORTING.md - findings, measurements, and what is still unknown
 ```
 
+## Where it is going
+
+Mutations will be mounted as **QQuickItems**: Qt is already on every webOS TV, so it costs
+nothing to ship, while Skia would add 15 MB to a package that is 12-14 MB today. No QML
+engine is involved - Fabric hands over a tree of shadow views, and each becomes a
+`QQuickItem` painting through the scene graph from C++. `docs/PORTING.md` has the
+reasoning.
+
 ## What this is not
 
 Not React Native rendering to a screen - see PORTING.md for the distance still to cover.
