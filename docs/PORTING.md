@@ -239,12 +239,40 @@ What is known:
   the very structs a caller passes in. `cmake/hermes.cmake` reads them back out of the
   Hermes build so they cannot drift.
 
-The leading hypothesis is the compiler. Hermes is developed and shipped with Clang -
-Android's armv7 builds of this exact version are Clang builds - and nothing in this
-failure looks like a logic bug. The next experiment is to build Hermes alone with Clang,
-keeping React Native's C++ on GCC: that is ABI-safe, because both use libstdc++ and the
-Itanium ABI, and it was already shown that Clang 14 compiles C++20 against the NDK's
-libstdc++ headers.
+**It is not the compiler.** Hermes was rebuilt with Clang - `cmake/webos-clang-toolchain.cmake`,
+matching the NDK's ARM ABI exactly (`-mcpu=cortex-a9 -mfloat-abi=softfp -mfpu=neon-fp16
+-marm`, softfp being the one that must not be guessed) - and it crashes identically.
+
+**Where it crashes.** A `SA_SIGINFO` handler printing the register state, plus the library
+mappings, plus `addr2line`:
+
+```
+pc = 0x6f206570                      jumped to ASCII bytes, "pe o"
+lr = libhermesvm.so + 0x45178
+   -> hermes::vm::Interpreter::interpretFunction<false, false>(Runtime&, InterpreterState&)
+```
+
+So the VM dies inside the bytecode interpreter, executing the first bytecode it ever runs:
+Hermes' own `InternalBytecode`, during runtime initialisation, before any application
+JavaScript exists. That also explains why the Hermes CLI can compile JavaScript on the TV
+but cannot run it.
+
+Two candidates remain, and they are cheap to separate:
+
+1. **The embedded bytecode.** `InternalBytecode` is generated at build time by the *host*
+   `hermesc`, which was configured with Hermes' defaults, while the target VM was
+   configured with several overrides. Building both halves with identical flags is the
+   next experiment.
+2. **The interpreter on armv7 in this version.** Hermes from main runs here; v0.17 does
+   not. React Native 0.86 still lists `armeabi-v7a` among its Android ABIs, so upstream
+   does build this version for 32-bit ARM - which argues for a configuration difference
+   rather than a broken target.
+
+A third option sidesteps both: **use Hermes from main**, which was measured working on
+this TV. React Native 0.86 rejects it only through `HermesInstance`, which sets a runtime
+option newer Hermes removed - and this port already replaces `HermesInstance` with its own
+`JSRuntime` factory, for the 3 GB heap reason. That makes the incompatibility moot, at the
+cost of running React Native against a Hermes it does not pin.
 
 ## Not yet answered
 

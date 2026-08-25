@@ -24,7 +24,23 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 sdk="${WEBOS_SDK:-/opt/arm-webos-linux-gnueabi_sdk-buildroot}"
-toolchain="$sdk/share/buildroot/toolchainfile.cmake"
+# Hermes is built with Clang: the GCC build of the pinned version jumps to a garbage
+# address during VM init on armv7. HERMES_TOOLCHAIN=gcc to go back. React Native's own
+# C++ still builds with GCC - both use libstdc++ and the Itanium ABI, so they mix.
+case "${HERMES_TOOLCHAIN:-clang}" in
+    gcc)
+        toolchain="$sdk/share/buildroot/toolchainfile.cmake"
+        # The Clang toolchain file carries these itself; buildroot's does not.
+        extra_args=(
+            -DCMAKE_CXX_FLAGS="-DMADV_HUGEPAGE=14 -DMADV_NOHUGEPAGE=15"
+            -DCMAKE_EXE_LINKER_FLAGS="-ldl"
+            -DCMAKE_SHARED_LINKER_FLAGS="-ldl")
+        ;;
+    *)
+        toolchain="$here/cmake/webos-clang-toolchain.cmake"
+        extra_args=()
+        ;;
+esac
 # React Native pins a Hermes version and builds against its API; sdks/.hermesversion is
 # where it records it. Building main instead is how you get "MicrotaskQueue must be
 # enabled" - RN 0.86 configures a runtime option that newer Hermes has removed.
@@ -57,9 +73,7 @@ cmake -S "$src" -B "$target" -G Ninja \
     -DHERMESVM_ALLOW_COMPRESSED_POINTERS=OFF \
     -DHERMESVM_INDIRECT_THREADING=OFF \
     -DHERMESVM_ALLOW_INLINE_ASM=OFF \
-    -DCMAKE_CXX_FLAGS="-DMADV_HUGEPAGE=14 -DMADV_NOHUGEPAGE=15" \
-    -DCMAKE_EXE_LINKER_FLAGS="-ldl" \
-    -DCMAKE_SHARED_LINKER_FLAGS="-ldl"
+    "${extra_args[@]}"
 ninja -C "$target" libhermesvm.so hermes
 
 echo
