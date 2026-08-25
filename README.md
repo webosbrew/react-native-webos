@@ -38,7 +38,8 @@ That is `example/index.js`, and it draws on a television: three rectangles at 90
 npx react-native bundle --platform webos --dev false \
     --entry-file example/index.js --bundle-output example/bundle.webos.js
 cmake --build build --target rn-example-install
-ares-launch -d <tv> org.webosbrew.rn.example
+ares-do -d <tv> launch org.webosbrew.rn.example
+ares-do -d <tv> screenshot shot.png          # did it draw?
 ```
 
 Getting there meant fixing Hermes: v0.17 corrupts its own GC metadata on any 32-bit target,
