@@ -342,19 +342,72 @@ there). Harmless on 64-bit Android, impossible in a 32-bit process on a televisi
 `JSRuntime` is a two-method interface, so the platform supplies its own factory with a
 256 MB heap - which is exactly the kind of thing a platform is for.
 
+## Verified: it draws
+
+`app/` is the example app as an ipk, and on a 65UP7560 it renders its JSX: three
+rectangles at 90,470, 620x96, spaced 20 pixels apart, in the colours the styles name. It
+registers as the foreground app and stays running.
+
+The pieces, in `platform/`:
+
+| | |
+|---|---|
+| `WebOSView` | one React view, as a `QQuickItem` painting a rectangle node |
+| `MountingManager` | Create/Insert/Update/Remove/Delete, applied to the item tree |
+| `ReactHost` | the React instance, the scheduler, the surface - all of the above wired up |
+| `QtEventLoop.h` | Qt's event loop as React Native's message queue and timer registry |
+
+**No QML engine, and no QML file.** Qt Quick's item tree and scene graph are C++ APIs;
+`Rectangle` is only a QML name for what `updatePaintNode` does. This matters beyond taste:
+Fabric hands over a tree with Yoga's layout already resolved, and putting a second
+declarative layout system underneath it would mean two engines disagreeing about the same
+pixels.
+
+**JavaScript runs on the Qt main thread.** React Native normally runs JS on its own thread
+and marshals mounting back to the UI thread. Here `QtMessageQueueThread` posts to the Qt
+event loop, so the JS thread and the mounting thread are the same thread, and mounting
+needs no marshalling at all. On a television - one window, one surface, nothing else
+competing - that is the simple trade. `platform/QtEventLoop.h` is the file that changes if
+a JS thread is ever wanted.
+
+**The platform drives React, once a frame.** A `QTimer` at 16 ms calls
+`callExpiredTasks` and then `drainMicrotasks`. Without it the bundle evaluates, AppRegistry
+prints `Running "WebOSExample"`, and nothing renders - React's work is queued and nobody
+asks for it.
+
+### What the build taught
+
+**The assembler is not a compiler.** `cmake/flags.cmake` adds `-include webos_compat.h`
+globally, which reached the `.S` link stubs and made the assembler try to assemble
+`<sys/socket.h>`. Every flag there is now guarded with `$<COMPILE_LANGUAGE:C,CXX>`.
+
+**Object files do not propagate through an INTERFACE target.** ReactCommon's link closure
+is sixty-odd OBJECT libraries, and collecting them behind an `add_library(... INTERFACE)`
+compiles, links, and fails with undefined references to the sources it just built: CMake
+adds an object library's files only to a target that links it *directly*. The closure is a
+variable, `RN_WEBOS_LIBS`, for that reason.
+
+**A native app has no console.** SAM sends stdout and stderr nowhere, so an app that fails
+at startup fails silently. `app/main.cpp` reopens both onto `/tmp/rn-example.log`.
+
 ## Not yet answered
 
-**Nothing is on screen.** Mutations arrive; nothing mounts them. That is the platform layer
-- QQuickItems for the views, `TextLayoutManager` through `QTextLayout` for text,
-remote-control keys as React Native events - and it is the next piece of work, the first
-that is a port rather than a probe.
+**Text, and everything that needs measuring.** `<Text>` needs a `TextLayoutManager`, which
+on this platform means `QTextLayout`. Until then the component registry holds two entries,
+RootView and View, and `bindHasComponentProvider` answers `true` for everything - which is
+honest only while that list is the whole story.
+
+**Input.** The remote's arrow keys reach the window (the key mask is set), but nothing
+turns them into React Native events. A television is focus-driven, and there is no React
+Native standard for TV keys - react-native-tvos routes them through its own handler.
 
 **Native modules beyond the C++ defaults.** `DefaultTurboModules` answers for performance,
-feature flags, microtasks and DOM; `ExceptionsManager` is now ours. Everything else a real
-app expects - `AppState`, `Linking`, `DeviceInfo`, webOS' own luna-service calls - does not
-exist yet.
+feature flags, microtasks and DOM; `ExceptionsManager` is ours. `AppState`, `Linking`,
+`DeviceInfo` and webOS' own luna-service calls do not exist yet.
 
-**Everything below webOS 6.** Only the 65UP7560 has run any of this.
+**Everything below webOS 6.** Only the 65UP7560 has run any of this. The Qt stubs are
+generated from webOS 6.4's dump, so that is the floor the linker enforces; whether it runs
+there is untested.
 
 ## Decided: the mounting backend is Qt
 

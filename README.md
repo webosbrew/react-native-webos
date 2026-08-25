@@ -4,12 +4,11 @@ React Native as an [out-of-tree platform](https://reactnative.dev/docs/out-of-tr
 for LG webOS TVs: Hermes and Fabric cross-compiled for the armv7 userland those TVs run,
 with no Android underneath.
 
-**Status: React Native renders; nothing mounts it yet.** An app written in JSX, bundled by
-Metro, runs through Hermes and React 19 and comes out of Fabric as mounting instructions
-with the right geometry - on a 65UP7560 (webOS 6.5.2). What does not exist yet is the
-platform layer that turns those instructions into something on screen, plus text
-measurement, input, and native modules. [docs/PORTING.md](docs/PORTING.md) is the honest
-ledger of which is which.
+**Status: it draws.** An app written in JSX, bundled by Metro, runs through Hermes and
+React 19, comes out of Fabric as mounting instructions, and is mounted as QQuickItems on a
+65UP7560 (webOS 6.5.2). What exists is `<View>` with background colour, opacity and layout.
+What does not: text, images, input, and every native module beyond the C++ defaults.
+[docs/PORTING.md](docs/PORTING.md) is the honest ledger of which is which.
 
 ## What is proven
 
@@ -20,17 +19,27 @@ ledger of which is which.
 | JSI both directions | HostFunction, HostObject, C++ calling JS |
 | Fabric | props parsed, shadow tree built, Yoga laying it out |
 | React Native end to end | JSX -> Metro -> Hermes -> React 19 -> Fabric -> mutations |
+| Mounted, on a screen | views as QQuickItems, painting through Qt's scene graph |
 
-```
-$ ./p6-react-instance
-Create View tag 8   0,0 1920x1080
-Create View tag 2   90,470 620x96
-Create View tag 4   90,586 620x96
-Create View tag 6   90,702 620x96
+```jsx
+<View style={{flex: 1, backgroundColor: '#101418'}}>
+    {['#41cd52', '#1c242c', '#1c242c'].map((color, index) => (
+        <View key={index} style={{width: 620, height: 96, marginLeft: 90,
+                                  marginTop: index === 0 ? 470 : 20,
+                                  backgroundColor: color}} />
+    ))}
+</View>
 ```
 
-That is the example app - one `<View>` with three coloured children - rendered by React on
-a television. The coordinates are the ones the JSX asked for.
+That is `example/index.js`, and it draws on a television: three rectangles at 90,470,
+620x96, spaced 20 pixels apart.
+
+```sh
+npx react-native bundle --platform webos --dev false \
+    --entry-file example/index.js --bundle-output example/bundle.webos.js
+cmake --build build --target rn-example-install
+ares-launch -d <tv> org.webosbrew.rn.example
+```
 
 Getting there meant fixing Hermes: v0.17 corrupts its own GC metadata on any 32-bit target,
 which surfaces as a jump to an address made of ASCII bytes.
@@ -68,6 +77,8 @@ direction, and a TV's own Qt keeps working against it (measured, not assumed).
 ## Layout
 
 ```
+app/            main.cpp            the example app, packaged as an ipk
+qt5/            CMakeLists.txt      the TV's own Qt: upstream headers, firmware symbols
 cmake/          react-native.cmake  where RN is, and its two helper modules
                 third-party.cmake   folly and friends, using RN's own recipes
                 reactcommon.cmake   the ReactCommon subdirectory list, minus Android
@@ -76,7 +87,11 @@ cmake/          react-native.cmake  where RN is, and its two helper modules
 compat/         webos_compat.h      sendmmsg, MADV_HUGEPAGE - glibc 2.12's gaps
                 glog_init.cpp       the Android-only target ReactCommon links anyway
 patches/        hermes-*.patch      fixes to Hermes itself, applied to a fresh checkout
-platform/       ExceptionsManager   where JavaScript errors go, so failures are visible
+platform/       ReactHost           a React instance wired to a Qt window
+                WebOSView           one React view, as a QQuickItem
+                MountingManager     mutations -> the item tree
+                QtEventLoop.h       Qt's event loop as RN's message queue and timers
+                ExceptionsManager   where JavaScript errors go, so failures are visible
 probes/         the record of what has run on a TV, kept building so it stays true
 scripts/        fetch-third-party, build-hermes, ship-libs
 docs/           PORTING.md - findings, measurements, and what is still unknown
@@ -84,16 +99,19 @@ docs/           PORTING.md - findings, measurements, and what is still unknown
 
 ## Where it is going
 
-Mutations will be mounted as **QQuickItems**: Qt is already on every webOS TV, so it costs
-nothing to ship, while Skia would add 15 MB to a package that is 12-14 MB today. No QML
-engine is involved - Fabric hands over a tree of shadow views, and each becomes a
-`QQuickItem` painting through the scene graph from C++. `docs/PORTING.md` has the
-reasoning.
+Views are mounted as **QQuickItems**, and there is no QML engine involved: Fabric hands
+over a tree of shadow views with layout already resolved, and each becomes a `QQuickItem`
+painting through the scene graph from C++. Qt is on every webOS TV - LSM is itself a Qt
+Quick compositor - so the renderer costs nothing to ship, while Skia would have added 15 MB
+to a package that is 4.8 MB today.
+
+Next: text through `TextLayoutManager` and `QTextLayout`, remote-control keys as React
+Native events, and the native modules a real app expects.
 
 ## What this is not
 
-Not React Native rendering to a screen - see PORTING.md for the distance still to cover.
-Not a fork of React Native: everything above builds React Native's own sources with React
+Not a usable UI toolkit yet: no text, no images, no input - see PORTING.md for the distance
+still to cover. Not a fork of React Native: everything above builds React Native's own sources with React
 Native's own build files, and the patch surface is six items, all documented.
 
 ## License
