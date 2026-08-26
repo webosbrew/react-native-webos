@@ -52,6 +52,14 @@ string(APPEND _arm_flags " --ld-path=${WEBOS_SDK}/bin/arm-webos-linux-gnueabi-ld
 # 2.34; clock_gettime lives in librt until 2.17.
 string(APPEND _arm_flags " -DMADV_HUGEPAGE=14 -DMADV_NOHUGEPAGE=15")
 
+# ASM is a separate language to CMake, and one nothing here needed until Hermes began
+# vendoring boost::context - whose stack switching is hand-written .S per architecture.
+# Without a target triple the assembler is the host's: an ARM file then fails on its very
+# first line, ".syntax unified", as "unknown directive", and every mnemonic after it.
+set(CMAKE_ASM_COMPILER "${CLANG_C_COMPILER}")
+set(CMAKE_ASM_COMPILER_TARGET "${_triple}")
+set(CMAKE_ASM_FLAGS_INIT "${_arm_flags}")
+
 set(CMAKE_C_FLAGS_INIT "${_arm_flags}")
 # libstdc++ from the NDK, found explicitly: clang otherwise reaches for the host's
 # cross-gcc headers, which are for a different target entirely.

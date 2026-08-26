@@ -41,11 +41,16 @@ case "${HERMES_TOOLCHAIN:-clang}" in
         extra_args=()
         ;;
 esac
-# React Native pins a Hermes version and builds against its API; sdks/.hermesversion is
-# where it records it. Building main instead is how you get "MicrotaskQueue must be
-# enabled" - RN 0.86 configures a runtime option that newer Hermes has removed.
+# React Native pins a Hermes version and builds against its API. It records *two*:
+# sdks/.hermesversion and sdks/.hermesv1version. The second is the one to use here,
+# because it is the exact version of the `hermes-compiler` npm package React Native
+# depends on - so the bytecode that prebuilt compiler emits (HBC 98) is the bytecode this
+# VM reads, and no compiler has to be built or shipped to compile a bundle. Building
+# .hermesversion (hermes-v0.17.0, HBC 96) instead means every consumer needs a hermesc of
+# their own for their own host architecture. Building main is how you get "MicrotaskQueue
+# must be enabled" - RN 0.86 configures a runtime option that newer Hermes has removed.
 rn="${RN_DIR:-$here/node_modules/react-native}"
-pinned=$(tr -d '\n' < "$rn/sdks/.hermesversion" 2>/dev/null | sed 's/hermes-engine.*//')
+pinned=$(tr -d '\n' < "$rn/sdks/.hermesv1version" 2>/dev/null | sed 's/hermes-engine.*//')
 tag="${HERMES_TAG:-${pinned:-main}}"
 echo "hermes: $tag"
 src="$here/hermes/src"

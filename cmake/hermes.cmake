@@ -49,9 +49,28 @@ set_target_properties(hermes-engine::hermesvm PROPERTIES
         "${HERMES_SRC_DIR}/API;${HERMES_SRC_DIR}/API/jsi;${HERMES_SRC_DIR}/public;${HERMES_SRC_DIR}/include")
 
 # The host compiler, which turns a Metro bundle into bytecode the television maps rather
-# than parses. Built alongside the VM by scripts/build-hermes.sh - the same source tree, so
-# the bytecode version always matches the runtime that will read it.
-set(HERMESC "${CMAKE_CURRENT_LIST_DIR}/../hermes/build-host/bin/hermesc" CACHE FILEPATH
+# than parses. It runs on the build machine, so it is the one piece of Hermes that nobody
+# should have to build: React Native depends on the `hermes-compiler` npm package, which
+# ships it prebuilt for linux64, macOS and win64, and scripts/build-hermes.sh pins the VM
+# to the matching tag. Verified rather than assumed - the locally built hermesc at that
+# tag and the npm one produce byte-identical bytecode for the same bundle.
+#
+# The local build is still the fallback, for a host npm has no binary for.
+if (CMAKE_HOST_APPLE)
+    set(_hermesc_host "osx-bin")
+elseif (CMAKE_HOST_WIN32)
+    set(_hermesc_host "win64-bin")
+else ()
+    set(_hermesc_host "linux64-bin")
+endif ()
+set(_hermesc_npm
+        "${CMAKE_CURRENT_LIST_DIR}/../node_modules/hermes-compiler/hermesc/${_hermesc_host}/hermesc")
+if (EXISTS "${_hermesc_npm}")
+    set(_hermesc_default "${_hermesc_npm}")
+else ()
+    set(_hermesc_default "${CMAKE_CURRENT_LIST_DIR}/../hermes/build-host/bin/hermesc")
+endif ()
+set(HERMESC "${_hermesc_default}" CACHE FILEPATH
         "Hermes compiler, for precompiling bundles to bytecode")
 
 # webos_compile_bundle(<js> <hbc-output>) - and a target to depend on.
