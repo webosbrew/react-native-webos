@@ -560,6 +560,24 @@ Three limits worth stating plainly:
   differently gets the x factor and a line in the log. A skew or a real 3-D rotation needs
   `QQuickTransform`, which Qt keeps in its private headers.
 
+### Virtualisation, and the two events it rests on
+
+`<FlatList>` is JavaScript over `<ScrollView>`: it decides which rows exist from `onScroll`
+and `onLayout`, so a platform that scrolls without reporting it renders one screenful and
+then nothing, however far the viewer travels. Both now arrive, and a 200-row list scrolls
+by focus with rows filling in behind it.
+
+`onLayout` needed no work: `ShadowTree::emitLayoutEvents` already emits it for any view
+whose `onLayout` prop is set, which is React Native's own code doing the right thing on a
+platform it has never heard of. `onScroll` is the platform's - `WebOSScrollView` sends a
+`ScrollEvent` whenever focus moves the content - with one thing to get right: React Native
+reports a *content offset*, which grows as the viewer moves into the list, while the
+content item moves in the opposite direction. The offset is the negation of the item's
+position.
+
+The content's size is measured from where its children reach, because Fabric never sizes
+the content item - it only parents children into it.
+
 ## Not yet answered
 
 **Focus has no memory.** Moving into a group and back out starts from geometry every time,
@@ -572,10 +590,6 @@ want the same missing piece: decoding somewhere else.
 
 **`fetch` and the rest of the network.** No `Networking` module, so `fetch`, `XMLHttpRequest`
 and `WebSocket` are absent - which is also why the official screen's links do nothing.
-
-**`<FlatList>` is untested.** It is JavaScript over `<ScrollView>`, so it may already work,
-but virtualisation depends on `onScroll` and `onLayout` arriving, and this platform sends
-neither yet.
 
 **Native modules beyond the C++ defaults.** `DefaultTurboModules` answers for performance,
 feature flags, microtasks and DOM; `ExceptionsManager` and the key channel are ours.

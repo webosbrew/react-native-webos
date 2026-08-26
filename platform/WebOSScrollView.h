@@ -27,7 +27,15 @@ public:
     // into view. Returns true if anything moved.
     bool revealRect(const QRectF &rect);
 
+    // Where the content currently sits, and how big it is. React Native's virtualisation -
+    // <FlatList> deciding which rows exist - is driven entirely by these numbers arriving
+    // as onScroll, so a platform that scrolls without reporting it renders a list that
+    // never fills in.
+    void emitScrollEvent() const;
+
 private:
+    QSizeF contentSize() const;
+
     QQuickItem *content_;
 };
 

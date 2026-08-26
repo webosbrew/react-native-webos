@@ -1,5 +1,7 @@
 #include "WebOSScrollView.h"
 
+#include <react/renderer/components/scrollview/ScrollViewEventEmitter.h>
+
 #include <algorithm>
 
 namespace facebook::react::webos {
@@ -19,15 +21,42 @@ WebOSScrollView::WebOSScrollView(QQuickItem *parent)
     setClip(true);
 }
 
-bool WebOSScrollView::revealRect(const QRectF &rect) {
-    // The content item's own size is not set by Fabric, so the scrollable extent is
-    // measured from where its children actually reach.
-    qreal contentBottom = 0;
-    qreal contentRight = 0;
+QSizeF WebOSScrollView::contentSize() const {
+    // Fabric does not size the content item - it only parents children into it - so the
+    // scrollable extent is measured from where those children actually reach.
+    qreal bottom = 0;
+    qreal right = 0;
     for (const QQuickItem *child : content_->childItems()) {
-        contentBottom = std::max(contentBottom, child->y() + child->height());
-        contentRight = std::max(contentRight, child->x() + child->width());
+        bottom = std::max(bottom, child->y() + child->height());
+        right = std::max(right, child->x() + child->width());
     }
+    return QSizeF(right, bottom);
+}
+
+void WebOSScrollView::emitScrollEvent() const {
+    auto emitter = std::dynamic_pointer_cast<const ScrollViewEventEmitter>(eventEmitter());
+    if (!emitter) {
+        return;
+    }
+
+    const QSizeF content = contentSize();
+    ScrollEvent event{};
+    // Negated: the content item is moved up to scroll down, but React Native reports a
+    // content offset, which grows as the viewer moves further into the list.
+    event.contentOffset = {static_cast<Float>(-content_->x()),
+                           static_cast<Float>(-content_->y())};
+    event.contentSize = {static_cast<Float>(content.width()),
+                         static_cast<Float>(content.height())};
+    event.containerSize = {static_cast<Float>(width()), static_cast<Float>(height())};
+    event.zoomScale = 1;
+
+    emitter->onScroll(event);
+}
+
+bool WebOSScrollView::revealRect(const QRectF &rect) {
+    const QSizeF content = contentSize();
+    const qreal contentBottom = content.height();
+    const qreal contentRight = content.width();
 
     const qreal offsetY = content_->y();
     const qreal offsetX = content_->x();
@@ -55,6 +84,7 @@ bool WebOSScrollView::revealRect(const QRectF &rect) {
     }
     content_->setY(newOffsetY);
     content_->setX(newOffsetX);
+    emitScrollEvent();
     return true;
 }
 

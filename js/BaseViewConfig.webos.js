@@ -91,6 +91,16 @@ const bubblingEventTypes = {
 };
 
 const directEventTypes = {
+    // Scrolling. <FlatList> is JavaScript over <ScrollView>, and it decides which rows
+    // exist from onScroll and onLayout - so without these a long list renders its first
+    // screenful and then nothing, however far the viewer scrolls.
+    topScroll: {registrationName: 'onScroll'},
+    topScrollBeginDrag: {registrationName: 'onScrollBeginDrag'},
+    topScrollEndDrag: {registrationName: 'onScrollEndDrag'},
+    topMomentumScrollBegin: {registrationName: 'onMomentumScrollBegin'},
+    topMomentumScrollEnd: {registrationName: 'onMomentumScrollEnd'},
+    topContentSizeChange: {registrationName: 'onContentSizeChange'},
+
     // BaseViewEventEmitter::onLayout, and the accessibility actions beside it.
     topLayout: {registrationName: 'onLayout'},
     topAccessibilityAction: {registrationName: 'onAccessibilityAction'},
@@ -141,6 +151,8 @@ const validAttributes = {
     onTouchMove: true,
     onTouchEnd: true,
     onTouchCancel: true,
+    onScroll: true,
+    onContentSizeChange: true,
     onBlur: true,
     onPointerEnter: true,
     onPointerLeave: true,
