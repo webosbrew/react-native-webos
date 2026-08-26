@@ -266,22 +266,60 @@ QImage WebOSView::paintBackground() const {
             ring = ring.subtracted(roundedPath(inner, innerRadii(radii, widths)));
         }
 
+        // Each side is the ring between two mitres. A mitre runs from a corner of the box
+        // *through* the matching corner of the hole - that is the line along which two
+        // colours meet - and the two mitres of one side are cut off where they cross, so
+        // the four wedges tile the box exactly: no overlap, and nothing left over.
+        //
+        // Both halves of that matter, and each was wrong once. Stopping a wedge at the
+        // hole's corner leaves the parts of the ring nearest the diagonals unpainted, which
+        // on a circle is a ring with pieces missing. Letting it run past the crossing makes
+        // the wedges overlap, and then the side drawn last simply covers the others.
+        const QPointF centre = bounds.center();
+        auto direction = [&centre](const QPointF &corner, const QPointF &towards) {
+            QPointF d = towards - corner;
+            if (qFuzzyIsNull(d.x()) && qFuzzyIsNull(d.y())) {
+                // No border on either side of this corner, so there is no mitre to follow.
+                d = centre - corner;
+            }
+            return d;
+        };
+        // Where two mitres cross. Parallel is possible only in degenerate geometry, and the
+        // middle is the right answer there anyway.
+        auto meeting = [&centre](const QPointF &a, const QPointF &da, const QPointF &b,
+                                 const QPointF &db) {
+            const qreal denominator = da.x() * db.y() - da.y() * db.x();
+            if (qFuzzyIsNull(denominator)) {
+                return centre;
+            }
+            const QPointF delta = b - a;
+            const qreal t = (delta.x() * db.y() - delta.y() * db.x()) / denominator;
+            return a + da * t;
+        };
+
+        const QPointF dTL = direction(bounds.topLeft(), inner.topLeft());
+        const QPointF dTR = direction(bounds.topRight(), inner.topRight());
+        const QPointF dBR = direction(bounds.bottomRight(), inner.bottomRight());
+        const QPointF dBL = direction(bounds.bottomLeft(), inner.bottomLeft());
+
+        const QPointF topApex = meeting(bounds.topLeft(), dTL, bounds.topRight(), dTR);
+        const QPointF rightApex = meeting(bounds.topRight(), dTR, bounds.bottomRight(), dBR);
+        const QPointF bottomApex =
+                meeting(bounds.bottomRight(), dBR, bounds.bottomLeft(), dBL);
+        const QPointF leftApex = meeting(bounds.bottomLeft(), dBL, bounds.topLeft(), dTL);
+
         struct Side {
             QPolygonF wedge;
             SharedColor color;
         };
         const Side sides[4] = {
-                {QPolygonF({bounds.topLeft(), bounds.topRight(), inner.topRight(),
-                            inner.topLeft()}),
+                {QPolygonF({bounds.topLeft(), bounds.topRight(), topApex}),
                  borderMetrics_.borderColors.top},
-                {QPolygonF({bounds.topRight(), bounds.bottomRight(), inner.bottomRight(),
-                            inner.topRight()}),
+                {QPolygonF({bounds.topRight(), bounds.bottomRight(), rightApex}),
                  borderMetrics_.borderColors.right},
-                {QPolygonF({bounds.bottomRight(), bounds.bottomLeft(), inner.bottomLeft(),
-                            inner.bottomRight()}),
+                {QPolygonF({bounds.bottomRight(), bounds.bottomLeft(), bottomApex}),
                  borderMetrics_.borderColors.bottom},
-                {QPolygonF({bounds.bottomLeft(), bounds.topLeft(), inner.topLeft(),
-                            inner.bottomLeft()}),
+                {QPolygonF({bounds.bottomLeft(), bounds.topLeft(), leftApex}),
                  borderMetrics_.borderColors.left}};
 
         for (const auto &side : sides) {
@@ -289,8 +327,27 @@ QImage WebOSView::paintBackground() const {
             if (color.alpha() == 0) {
                 continue;
             }
+            // Grown by a hair about its own middle, so that neighbouring wedges overlap
+            // instead of merely touching. Two antialiased fills that share an edge each
+            // cover it partly and leave a faint line of background showing through - most
+            // obvious where a side meets one of its own colour, which should be seamless.
+            // The ring clips the growth outward, so the only thing it changes is the seam.
+            QPolygonF grown = side.wedge;
+            QPointF middle;
+            for (const QPointF &point : grown) {
+                middle += point;
+            }
+            middle /= grown.size();
+            for (QPointF &point : grown) {
+                const QPointF offset = point - middle;
+                const qreal length = std::hypot(offset.x(), offset.y());
+                if (!qFuzzyIsNull(length)) {
+                    point += offset * (0.75 / length);
+                }
+            }
+
             QPainterPath wedge;
-            wedge.addPolygon(side.wedge);
+            wedge.addPolygon(grown);
             painter.fillPath(ring.intersected(wedge), color);
         }
     }

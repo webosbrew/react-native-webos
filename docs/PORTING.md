@@ -1338,12 +1338,27 @@ painted a border with different colours or widths per side as four axis-aligned 
 which discards the corner radii - so RNTester's ActivityIndicator, which draws a spinner as
 a ring with `borderTopColor: transparent`, came out as a square with a gap in it.
 
-It is now a ring cut into four: the rounded outline minus the rounded hole inside it, so the
-radii survive, intersected with a trapezium per side running from two outer corners to the
-two inner ones. That both divides the ring where the colours change and mitres the corners
-where they meet, which is the construction a browser uses. The hole's corners shrink by the
-width of the border along each one, and collapse to a right angle when the border is wider
-than the radius - also as a browser does.
+It is now a ring cut into four. The ring is the rounded outline minus the rounded hole
+inside it, so the radii survive; the hole's corners shrink by the width of the border along
+each one and collapse to a right angle when the border is wider than the radius, as a
+browser's do. Each side is that ring intersected with a wedge bounded by two mitres - the
+lines from a corner of the box *through* the matching corner of the hole, along which two
+colours meet - cut off where they cross, so the four wedges tile the box exactly.
+
+Both halves of that took a wrong turn first, and `example-border/` exists because of it: it
+draws the same box four ways at 240 points, where a wrong pixel is a visible one, rather
+than at the 24 points a spinner uses, where it is not.
+
+  * A wedge stopped at the hole's corner leaves the parts of the ring nearest the diagonals
+    belonging to no side at all. On a circle that is a ring with pieces missing - and it is
+    invisible at spinner size, which is how the first attempt was mistaken for a fix.
+  * A wedge that runs past the crossing overlaps its neighbours, and then the side drawn
+    last simply paints over the others: four colours came out as one.
+
+Each wedge is finally grown by a hair about its own middle, because two antialiased fills
+that share an edge each cover it partly and leave a thread of background between them -
+most obvious where a side meets another of its own colour, which should be seamless. The
+ring clips the growth outward, so the only thing it changes is the seam.
 
 ## Not yet answered
 
