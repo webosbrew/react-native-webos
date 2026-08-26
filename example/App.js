@@ -3,7 +3,7 @@
 // has no component to re-render there - and metro reloads the whole app instead. Keeping
 // the entry point to one line is what makes an edit here arrive without a restart.
 import React, {useEffect, useRef, useState} from 'react';
-import {AppState, BackHandler, Linking, Pressable, Text, View} from 'react-native';
+import {Animated, AppState, BackHandler, Easing, Linking, Pressable, Text, View} from 'react-native';
 
 function Button({label, onPress}) {
     const [focused, setFocused] = useState(false);
@@ -20,6 +20,43 @@ function Button({label, onPress}) {
             }}>
             <Text style={{fontSize: 26, color: focused ? '#41cd52' : '#c9d1d9'}}>{label}</Text>
         </Pressable>
+    );
+}
+
+// Animated, driven from JavaScript: a value is interpolated on every frame and written
+// back as a prop, which is the path that works anywhere React Native renders at all. The
+// native driver is the other one, and it needs the C++ animated backend turned on.
+function Marker({native}) {
+    const progress = useRef(new Animated.Value(0)).current;
+
+    useEffect(() => {
+        const loop = Animated.loop(
+            Animated.sequence([
+                Animated.timing(progress, {
+                    toValue: 1, duration: 1200, easing: Easing.inOut(Easing.quad),
+                    useNativeDriver: native,
+                }),
+                Animated.timing(progress, {
+                    toValue: 0, duration: 1200, easing: Easing.inOut(Easing.quad),
+                    useNativeDriver: native,
+                }),
+            ]),
+        );
+        loop.start();
+        return () => loop.stop();
+    }, [progress, native]);
+
+    return (
+        <Animated.View
+            style={{
+                width: 64, height: 64, borderRadius: 32,
+                backgroundColor: native ? '#58a6ff' : '#41cd52',
+                opacity: progress.interpolate({inputRange: [0, 1], outputRange: [0.35, 1]}),
+                transform: [
+                    {translateX: progress.interpolate({inputRange: [0, 1], outputRange: [0, 420]})},
+                ],
+            }}
+        />
     );
 }
 
@@ -89,6 +126,12 @@ function App() {
             <Text style={{fontSize: 26, color: '#c9d1d9', marginBottom: 20}}>
                 stack depth: {depth} {depth === 0 ? '(Back leaves the app)' : '(Back pops)'}
             </Text>
+            <Text style={{fontSize: 20, color: '#8b949e', marginBottom: 8}}>
+                Animated: green is the JavaScript driver, blue is the native one
+            </Text>
+            <Marker native={false} />
+            <Marker native={true} />
+
             <Button
                 label="Push a screen"
                 onPress={() => {

@@ -19,6 +19,9 @@
 #include <NativeComponentRegistryBinding.h>
 #include <cxxreact/JSBigString.h>
 #include <react/nativemodule/defaults/DefaultTurboModules.h>
+#include <react/featureflags/ReactNativeFeatureFlags.h>
+#include <react/featureflags/ReactNativeFeatureFlagsDefaults.h>
+#include <react/renderer/animationbackend/AnimationChoreographer.h>
 #include <react/renderer/componentregistry/ComponentDescriptorProviderRegistry.h>
 #include <react/renderer/components/FBReactNativeSpec/ComponentDescriptors.h>
 #include <react/renderer/components/root/RootComponentDescriptor.h>
@@ -45,6 +48,39 @@
 #include <sstream>
 
 namespace facebook::react::webos {
+
+// Which of React Native's staged features this platform asks for.
+//
+// The animated backend is off by default and DefaultTurboModules will not hand out
+// AnimatedModule without both of these, so `useNativeDriver: true` fails with "Native
+// animated module is not available" - not a graceful degradation, an Invariant Violation
+// that takes the tree with it. The module itself is cross-platform C++ and needs nothing
+// from webOS, so there is no reason for this platform to be without it.
+class WebOSFeatureFlags : public ReactNativeFeatureFlagsDefaults {
+public:
+    bool cxxNativeAnimatedEnabled() override { return true; }
+    bool useSharedAnimatedBackend() override { return true; }
+};
+
+// Where the native animation driver gets its frames.
+//
+// The choreographer is the animation half of what EventBeat is for events: React Native
+// supplies the interface, the platform supplies the clock. Nothing drives it on its own,
+// and leaving the toolbox field null is not benign - Scheduler's constructor calls
+// setAnimationBackend on it the moment the shared animated backend is enabled, and a
+// television shows a crash dialog rather than an app.
+//
+// resume and pause are advisory: nothing is scheduled here beyond a flag, because the
+// frame this rides on - ReactHost::tick - is already running for React's own sake.
+class WebOSAnimationChoreographer : public AnimationChoreographer {
+public:
+    void resume() override { running_ = true; }
+    void pause() override { running_ = false; }
+    bool running() const { return running_; }
+
+private:
+    bool running_{false};
+};
 
 // The delegate is how Fabric reaches a platform. Every finished transaction arrives here
 // and goes straight to the item tree - on this thread, because JavaScript runs on it too.
@@ -90,6 +126,14 @@ private:
 ReactHost::ReactHost(QQuickItem *rootItem)
     : messageQueueThread_(std::make_shared<QtMessageQueueThread>()),
       mountingManager_(std::make_unique<MountingManager>(rootItem)) {
+    // Before anything reads a flag: the values are cached on first use, and overriding
+    // after that is refused.
+    static bool flagsSet = false;
+    if (!flagsSet) {
+        flagsSet = true;
+        ReactNativeFeatureFlags::override(std::make_unique<WebOSFeatureFlags>());
+    }
+
     auto timerRegistry = std::make_unique<QtTimerRegistry>();
     timerRegistry_ = timerRegistry.get();
     timerManager_ = std::make_shared<TimerManager>(std::move(timerRegistry));
@@ -122,6 +166,8 @@ ReactHost::ReactHost(QQuickItem *rootItem)
     toolbox.contextContainer = contextContainer_;
     toolbox.runtimeExecutor = runtimeExecutor_;
     toolbox.bridgelessBindingsExecutor = std::nullopt;
+    animationChoreographer_ = std::make_shared<WebOSAnimationChoreographer>();
+    toolbox.animationChoreographer = animationChoreographer_;
     toolbox.componentRegistryFactory =
             [this](const EventDispatcher::Weak &eventDispatcher,
                    const std::shared_ptr<const ContextContainer> &contextContainer)
@@ -219,6 +265,37 @@ void ReactHost::installBindings() {
         // Every host component React resolves passes through here. Answering true for
         // everything is honest only while the component registry above is the whole story.
         bindHasComponentProvider(runtime, [](const std::string & /*name*/) { return true; });
+
+        // console, in the native log.
+        //
+        // React Native's console polyfill installs itself over the runtime's console when
+        // and only when this exists - see @react-native/js-polyfills/console.js, which
+        // checks for it at bundle startup, which is why it has to be installed before the
+        // bundle is evaluated rather than alongside the other modules.
+        //
+        // Without it a console.error goes to LogBox and nowhere else, and LogBox is drawn
+        // by the very tree that just failed to render: the app is blank, the log is empty,
+        // and the message explaining why is inside the thing that cannot draw it.
+        runtime.global().setProperty(
+                runtime, "nativeLoggingHook",
+                jsi::Function::createFromHostFunction(
+                        runtime, jsi::PropNameID::forAscii(runtime, "nativeLoggingHook"), 2,
+                        [](jsi::Runtime &rt, const jsi::Value & /*thisVal*/,
+                           const jsi::Value *args, size_t count) -> jsi::Value {
+                            if (count < 1 || !args[0].isString()) {
+                                return jsi::Value::undefined();
+                            }
+                            // 0 trace, 1 info, 2 warn, 3 error - the polyfill's own scale.
+                            const double level =
+                                    (count > 1 && args[1].isNumber()) ? args[1].getNumber() : 1;
+                            static const char *const kNames[] = {"trace", "info", "warn",
+                                                                 "error"};
+                            const int index = (level >= 0 && level <= 3)
+                                                      ? static_cast<int>(level) : 1;
+                            fprintf(stderr, "[js %s] %s\n", kNames[index],
+                                    args[0].getString(rt).utf8(rt).c_str());
+                            return jsi::Value::undefined();
+                        }));
 
         // Fast Refresh hands each changed module to this, and it exists nowhere else in a
         // bridgeless app: JSIExecutor installs it, and JSIExecutor is the legacy bridge.
@@ -320,6 +397,13 @@ void ReactHost::tick() {
     // later.
     for (auto *beat : *eventBeats_) {
         beat->beat();
+    }
+
+    // Then the animation frame, if the backend asked to be running. This is what advances
+    // every animation with useNativeDriver: true - the values are stepped here in C++ and
+    // committed straight to the shadow tree, without a round trip through JavaScript.
+    if (animationChoreographer_ && animationChoreographer_->running()) {
+        animationChoreographer_->onAnimationFrame(animationChoreographer_->now());
     }
 
     runtimeExecutor_([this](jsi::Runtime &runtime) {

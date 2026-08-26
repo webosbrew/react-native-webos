@@ -37,6 +37,7 @@ class QtMessageQueueThread;
 class QtTimerRegistry;
 class KeyInput;
 class WebOSEventBeat;
+class WebOSAnimationChoreographer;
 
 class ReactHost {
 public:
@@ -129,6 +130,8 @@ private:
     // factory leaves that reference dangling, and the first unregistered component calls
     // through a destroyed std::function.
     std::shared_ptr<ComponentDescriptorProviderRegistry> componentProviders_;
+    // The animation clock, ticked from tick(). Shared because the Scheduler keeps it.
+    std::shared_ptr<WebOSAnimationChoreographer> animationChoreographer_;
     std::shared_ptr<Scheduler> scheduler_;
     std::unique_ptr<SurfaceHandler> surfaceHandler_;
     std::unique_ptr<KeyInput> keyInput_;
