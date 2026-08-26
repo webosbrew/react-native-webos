@@ -29,7 +29,9 @@ bool isComponent(const ShadowView &shadowView, const char *name) {
 
 }  // namespace
 
-MountingManager::MountingManager(QQuickItem *rootItem) : rootItem_(rootItem) {}
+MountingManager::MountingManager(QQuickItem *rootItem) : rootItem_(rootItem) {
+    focusManager_.setRootItem(rootItem);
+}
 
 WebOSView *MountingManager::makeView(const ShadowView &shadowView) {
     if (isComponent(shadowView, "Paragraph")) {
@@ -153,6 +155,16 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
             }
         }
     }
+
+    // After the whole transaction, not during it: a screen arrives as a batch of mutations,
+    // and choosing during one focuses whichever view happened to be mounted first rather
+    // than whichever is topmost on screen.
+    //
+    // This is what a television needs and a phone does not. When react-navigation pushes a
+    // screen, the view holding focus is unmounted with the old one, and nothing takes its
+    // place - so the remote's OK does nothing until the viewer presses an arrow key to wake
+    // the focus model up, and in the meantime focus can wander somewhere they cannot see.
+    focusManager_.settleFocusAfterTransaction();
 }
 
 }  // namespace facebook::react::webos

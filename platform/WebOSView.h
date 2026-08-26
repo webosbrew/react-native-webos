@@ -52,7 +52,11 @@ public:
 
     // Focusable when the app marked it accessible; see FocusManager.h for why that is the
     // prop this platform reads.
-    bool isFocusable() const { return focusable_; }
+    // Focusable *and* on screen. A screen react-navigation keeps mounted underneath the
+    // top of the stack is display: none, which QQuickItem answers as invisible - and focus
+    // resting on a control nobody can see is a remote that appears to have stopped working.
+    // isVisible() accounts for ancestors, so hiding a screen hides everything in it.
+    bool isFocusable() const { return focusable_ && isVisible(); }
     void setFocused(bool focused);
     bool isFocused() const { return focused_; }
 

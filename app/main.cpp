@@ -94,6 +94,12 @@ int main(int argc, char *argv[]) {
     //
     // and RN_WEBOS_LOG=<path> sends it somewhere else.
     {
+        // Diagnostics that have to be on before the first frame, and SAM passes launch
+        // parameters rather than an environment - so argv[1] is where they come from.
+        if (argc > 1 && argv[1] != nullptr &&
+            QByteArray(argv[1]).contains("focusLog")) {
+            qputenv("RN_WEBOS_FOCUS", "1");
+        }
         const QByteArray requested = qgetenv("RN_WEBOS_LOG");
         if (requested != "-") {
             std::string logPath = requested.isEmpty()

@@ -51,6 +51,14 @@ public:
     // Layout or focusability changed; the current focus may no longer be valid.
     void viewUpdated(Tag tag);
 
+    // Where mounted views hang, so that the topmost branch of the tree can be found.
+    void setRootItem(QQuickItem *rootItem) { rootItem_ = rootItem; }
+
+    // Called once per mounting transaction. Puts focus somewhere sensible when nothing
+    // holds it, which on a television is the difference between a screen being usable and
+    // the remote appearing dead until an arrow key is pressed.
+    void settleFocusAfterTransaction();
+
     // Returns true when the key was consumed by focus movement or activation.
     bool handleKey(const std::string &key);
 
@@ -64,8 +72,15 @@ private:
     WebOSView *viewForTag(Tag tag) const;
     // Absolute rectangle, since views are positioned relative to their parents.
     QRectF absoluteRect(const WebOSView *view) const;
-    Tag findFirstFocusable() const;
+    // The last child of the root that has anything focusable under it - which is the
+    // screen on top, because siblings are painted in order and a navigator appends.
+    QQuickItem *topmostFocusBranch() const;
+    static bool isUnder(const QQuickItem *item, const QQuickItem *ancestor);
+    // Restricted to `branch` when one is given, so that focus cannot land on a screen
+    // buried under the one being looked at.
+    Tag findFirstFocusable(const QQuickItem *branch = nullptr) const;
     Tag findInDirection(const std::string &key) const;
+    QQuickItem *rootItem_{nullptr};
     // If `tag` sits inside a container that remembers a different child, that child.
     Tag rememberedInsteadOf(Tag tag) const;
     void rememberFocus(Tag tag);

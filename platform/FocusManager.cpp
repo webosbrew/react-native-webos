@@ -1,10 +1,15 @@
 #include "FocusManager.h"
 
+#include <QtCore/QtGlobal>
+#include <cstdio>
+
 #include <chrono>
 
 #include "WebOSScrollView.h"
 #include "WebOSTextInputView.h"
 #include "WebOSView.h"
+
+#include <QtQuick/QQuickWindow>
 
 #include <react/renderer/components/view/TouchEventEmitter.h>
 
@@ -54,6 +59,93 @@ void FocusManager::viewUpdated(Tag tag) {
     }
 }
 
+bool FocusManager::isUnder(const QQuickItem *item, const QQuickItem *ancestor) {
+    for (const QQuickItem *walk = item; walk != nullptr; walk = walk->parentItem()) {
+        if (walk == ancestor) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QQuickItem *FocusManager::topmostFocusBranch() const {
+    if (rootItem_ == nullptr) {
+        return nullptr;
+    }
+    // The window, not the item: mounted views hang off the window's contentItem, whose own
+    // size is not what an app laid out against.
+    QSizeF windowSize(rootItem_->width(), rootItem_->height());
+    if (windowSize.isEmpty() && rootItem_->window() != nullptr) {
+        windowSize = QSizeF(rootItem_->window()->width(), rootItem_->window()->height());
+    }
+    if (windowSize.isEmpty()) {
+        return nullptr;
+    }
+
+    // A screen, meaning something that covers the whole television. Siblings are painted in
+    // order, so the last such child is the one in front - which is what a navigator's top
+    // card is, and what focus should be confined to while it is there.
+    //
+    // The restriction only applies when such a thing exists. React Native flattens views it
+    // marks collapsable, so an ordinary app's tree arrives with no container at all: the
+    // buttons, the text and LogBox's notification strip all become siblings of the root.
+    // There is no screen to be inside then, and reading order over everything is both the
+    // right answer and the only one available.
+    const QList<QQuickItem *> children = rootItem_->childItems();
+    for (auto child = children.crbegin(); child != children.crend(); ++child) {
+        if ((*child)->width() < windowSize.width() || (*child)->height() < windowSize.height()) {
+            continue;
+        }
+        for (const auto &[tag, view] : views_) {
+            if (view->isFocusable() && isUnder(view, *child)) {
+                return *child;
+            }
+        }
+    }
+    return nullptr;
+}
+
+void FocusManager::settleFocusAfterTransaction() {
+    // The card underneath is not hidden. @react-navigation/stack only detaches inactive
+    // screens on web, Android and Apple - CardStack.js decides that from Platform.OS - so
+    // on a television the previous screen stays mounted, stays marked focusable, and is
+    // simply covered by an opaque one. Nothing about the view itself changed, so no
+    // mutation reports it, and asking whether the focused view still exists answers yes.
+    //
+    // Z-order is what actually distinguishes them, and it needs no cooperation from the
+    // navigator: focus belongs in the frontmost branch that has anything focusable.
+    // May be null, which means "nothing covers the screen" rather than "give up".
+    QQuickItem *branch = topmostFocusBranch();
+
+    auto *focused = viewForTag(focusedTag_);
+    if (focused != nullptr && focused->isFocusable() &&
+        (branch == nullptr || isUnder(focused, branch))) {
+        // A viewer who moved the highlight keeps it, whatever else the app re-renders -
+        // this must not fight a list that appends rows or a button that changes its label.
+        return;
+    }
+
+    focusedTag_ = 0;
+    const Tag first = findFirstFocusable(branch);
+    if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
+        fprintf(stderr, "[focus] root children=%d branch=%gx%g first=%d\n",
+                rootItem_ != nullptr ? rootItem_->childItems().size() : -1,
+                branch != nullptr ? branch->width() : -1,
+                branch != nullptr ? branch->height() : -1, static_cast<int>(first));
+        for (const auto &[tag, view] : views_) {
+            if (view->isFocusable()) {
+                const QRectF r = absoluteRect(view);
+                fprintf(stderr, "[focus]   focusable %d at %g,%g %gx%g under=%d\n",
+                        static_cast<int>(tag), r.x(), r.y(), r.width(), r.height(),
+                        isUnder(view, branch) ? 1 : 0);
+            }
+        }
+    }
+    if (first != 0) {
+        focus(rememberedInsteadOf(first));
+    }
+}
+
 WebOSView *FocusManager::viewForTag(Tag tag) const {
     auto found = views_.find(tag);
     return found == views_.end() ? nullptr : found->second;
@@ -71,12 +163,15 @@ QRectF FocusManager::absoluteRect(const WebOSView *view) const {
     return QRectF(x, y, view->width(), view->height());
 }
 
-Tag FocusManager::findFirstFocusable() const {
+Tag FocusManager::findFirstFocusable(const QQuickItem *branch) const {
     // Topmost, then leftmost: reading order, which is where a viewer expects to start.
     Tag best = 0;
     QPointF bestOrigin;
     for (const auto &[tag, view] : views_) {
         if (!view->isFocusable()) {
+            continue;
+        }
+        if (branch != nullptr && !isUnder(view, branch)) {
             continue;
         }
         const QRectF rect = absoluteRect(view);
