@@ -40,6 +40,7 @@ honest ledger of which is which.
 | Focus that settles | a pushed screen is usable without an arrow key first |
 | `console` | in the TV's log, where a failure can be read |
 | Measured, not assumed | 228 ms to first frame, 60 fps, 34 MB |
+| `<Video>` | decoded onto the hardware plane, positioned by layout |
 | React Native's own C++ tests | 146 of them, run on the TV - see docs/PORTING.md |
 
 ```jsx
@@ -163,9 +164,8 @@ routes to a native container this platform does not have, and
 `react-native-safe-area-context`, whose insets on a television are genuinely zero. Both are
 in `js/`, and both say why.
 
-Still missing: video, which is the reason TV apps exist; the components an app assumes are
-there beyond `<View>`, `<Text>`, `<Image>`, `<ScrollView>` and `<TextInput>`; and any
-measurement of how fast this is. See [docs/PORTING.md](docs/PORTING.md).
+See [docs/PORTING.md](docs/PORTING.md) for what is measured, what is shimmed, and what is
+still open.
 
 ## License
 

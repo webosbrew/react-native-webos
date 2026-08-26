@@ -1179,52 +1179,47 @@ compositor.
 difference is LogBox, the HMR client, and the unminified source. 13 threads, most of them
 Qt's and the image loader's pool.
 
-## Video, and the one refusal in the way
+## Video, and the one line that was missing
 
-`<Video>` mounts, exports a window, loads a URI through `com.webos.media`, and the
-television decodes it onto the plane behind the app - inside the rectangle React laid out,
-with the UI composited around it. The item draws nothing; the pixels never enter Qt's scene
-graph.
+`<Video>` plays. The television decodes onto the plane behind the app, inside the rectangle
+React laid out, with the UI composited around it - and the item itself draws nothing, so the
+picture never enters Qt's scene graph.
 
-It stops on the first decoded picture, and the pipeline says why:
+What it needed, in the end, was one statement in `main`:
 
-    avc.impl setWindowId  "not set window id. windowType [400:NormalWindow]"
-    avc.impl tryConnect   "No render_status. [23]"
+```cpp
+app.setApplicationName(qgetenv("APPID"));
+```
 
-The connector will not take an exported window id from a surface it has classified as an
-ordinary window, so it never finishes connecting an output. **Ruled out so far**, each tried
-on hardware and each changing nothing: `option.autoConnect`; `_WEBOS_WINDOW_CLASS = "1"` on
-the shell surface, which is what SDL's webOS driver sets behind
-`SDL_HINT_WEBOS_WINDOW_CLASS`; re-issuing `play` after load completes, which is what
-webosbrew/samples had to do for ACB on webOS 4; and `setWindowId` as a luna method after
-load, which reaches `avc.proxy` and `avc.main` and is then refused by `avc.impl` for the
-same reason. Also ruled out since: `_WEBOS_WINDOW_TYPE` set to `_WEBOS_WINDOW_TYPE_CARD` on
-the shell surface, `QMediaPlayer` with `QVideoWindowControl`, `setWinId`, `setFullScreen`,
-Eos.Items' own `PunchThrough` item, `QDeclarativeVideoOutput` attached to the player, and a
-reboot in case six leaked pipelines had wedged the plane. They had not.
+Qt defaults the application name to the executable's - "rn-example", a string the television
+has never heard of - and the media pipeline reads it when it builds a video connector. It
+said so, clearly, hours before the penny dropped:
 
-### The reference plays, so this is a diff rather than a search
+    avc.video VideoConnector  {"msg":"appId[undefined]"}
+    avc.lsm   LSMConnector    {"msg":"windowId []"}
+    avc.proxy checkValidation {"msg":"ERROR invalid parameters. windowId[]"}
 
-webosbrew/sample-media-qmlvideo **works on this television**. Its own CMakeLists wants a Qt5
-with Quick and Multimedia, which is exactly what `qt5/` makes out of upstream headers and
-firmware symbols - so it builds against these stubs, packages with `webos_add_ipk`, and
-plays Big Buck Bunny fullscreen on a 65UP7560. Two changes were needed and neither is about
-video: load `main.qml` from beside the binary rather than from a Qt resource, and use a URL
-that still resolves, because the Google bucket every sample cites now answers 403.
+With no app id there is nothing to attribute a video window to, so nothing is punched
+through, and the picture is decoded into a plane nobody can see. Everything downstream of
+that - the empty windowId, the refusal to take one afterwards, `windowType
+[400:NormalWindow]` - was a consequence being read as the cause.
 
-That settles what the hand-written attempt could not: nothing about webOS 6.5.2 forbids
-this, and the remaining work is a comparison between two running apps.
+The lesson is worth more than the fix: **a pipeline that reaches the "play" state and
+reports a position is a pipeline that works, and a missing picture is then a compositing
+problem, not a playback one.** Every hour spent on load payloads after `mediaState: play`
+first appeared was an hour spent in the wrong half of the system. LG's own QtQuick sample
+sets the application name as its second statement, which is exactly the sort of line that
+looks like boilerplate and is not.
 
-What differs is the window. The sample's root is `WebOSWindow` from `Eos.Window`, which is
-**WebOSQuickWindow** - LG's own QQuickWindow subclass, in `libeoswindowplugin.so`. This port
-creates a plain QQuickWindow, and that is not the same thing. Its methods are where the
-answer is:
+### What was ruled out on the way
 
-    setWindowType(QString)        setWindowProperty(QString, QString)
-    setAppId(QString)             setKeyMask(QFlags<KeyMask>)
-    setLocationHint(...)          setDisplayAffinity(int)
-    setInputRegion(EosRegion *)   setKeepAlive(bool)
-    shellSurface()                updatePendingWindowProperties()
+Each of these was tried on hardware and changed nothing, which is worth recording so nobody
+repeats them: `option.autoConnect`; `_WEBOS_WINDOW_CLASS = "1"`, which is what SDL's webOS
+driver sets; `_WEBOS_WINDOW_TYPE = _WEBOS_WINDOW_TYPE_CARD`; re-issuing `play` after load
+completes; `setWindowId` and `setAppId` as luna methods after load - too late, the sink is
+built during load; `setWinId`; `setFullScreen`; Eos.Items' own `PunchThrough` item;
+`QDeclarativeVideoOutput` attached to the player; and a reboot, in case six leaked pipelines
+had wedged the plane. They had not.
 
 ### What did work, and how it was found
 

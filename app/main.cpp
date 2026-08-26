@@ -145,6 +145,21 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
 
+    // The application name is the app id, because that is where webOS looks for it.
+    //
+    // Qt defaults it to the executable's name, which for this port is "rn-example" - a
+    // string the television has never heard of. The media pipeline reads it when it builds
+    // a video connector and says so when it is wrong: `avc.video VideoConnector
+    // appId[undefined]`, after which nothing is punched through and the picture has nowhere
+    // to go. LG's own QtQuick video sample sets it as its second statement, which is the
+    // clue that it matters.
+    {
+        const QByteArray launchedAs = qgetenv("APPID");
+        app.setApplicationName(launchedAs.isEmpty()
+                                       ? QStringLiteral("org.webosbrew.rn.example")
+                                       : QString::fromUtf8(launchedAs));
+    }
+
     QQuickWindow window;
     // Transparent, and with an alpha channel to be transparent *in*. A video plane sits
     // behind this surface, and the compositor can only show it where the app has left a
