@@ -63,9 +63,11 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ImageLoader.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebSocketModule.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextInputComponent.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/VideoComponent.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/LunaService.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/DevServer.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSTextInputView.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSVideoView.cpp"
         # BaseTextInputProps is the cross-platform half of React Native's text input, and
         # its own target compiles the Android half beside it - so this one source is taken
         # directly rather than by linking rrc_textinput.

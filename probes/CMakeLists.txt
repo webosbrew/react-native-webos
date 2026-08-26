@@ -92,3 +92,9 @@ add_probe(p7-hermes-crash hermes-engine::hermesvm jsi)
 target_link_options(p7-hermes-crash PRIVATE -rdynamic)
 # Same reason: the terminate handler prints a backtrace, and -rdynamic keeps the names.
 target_link_options(p6-react-instance PRIVATE -rdynamic)
+
+# P8: video on the hardware plane. Qt and libhelpers only - the point is the compositor and
+# the media pipeline, so React Native is deliberately absent.
+add_probe(p8-video qt5-tv helpers pthread)
+target_include_directories(p8-video PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../qt5" "${CMAKE_CURRENT_SOURCE_DIR}/../platform")

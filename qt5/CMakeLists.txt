@@ -199,6 +199,14 @@ target_include_directories(qt5-headers SYSTEM INTERFACE
         # webos_shell.h, which is this directory's own
         "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(qt5-headers INTERFACE ${Qt5Core_DEFINITIONS} ${Qt5Gui_DEFINITIONS})
+# QT_NO_KEYWORDS, because Qt and React Native both want the word `emit`.
+#
+# Qt defines it as a macro that expands to nothing; ReactCommon's bridging/EventEmitter.h
+# declares `void emit(...)`, and a translation unit that includes Qt first fails to parse it
+# with an error pointing deep inside React Native. Nothing in this port uses emit, signals or
+# slots - there is not a Q_OBJECT in it, because none of these classes has a signal - so the
+# keywords cost nothing and their absence removes a trap from every file that mixes the two.
+target_compile_definitions(qt5-headers INTERFACE QT_NO_KEYWORDS)
 # Qt headers need position-independent code, and every Qt build compiles with it.
 # -pie is not optional here, it is the other half of typing the stub symbols %object.
 # In a position-dependent executable the linker answers a reference to library data with

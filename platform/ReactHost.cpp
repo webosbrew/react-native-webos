@@ -3,6 +3,7 @@
 #include "CoreModules.h"
 #include "DevServer.h"
 #include "TextInputComponent.h"
+#include "VideoComponent.h"
 #include "ExceptionsManager.h"
 #include "JSRuntimeFactory.h"
 #include "KeyInput.h"
@@ -195,6 +196,8 @@ ReactHost::ReactHost(QQuickItem *rootItem)
         providerRegistry->add(concreteComponentDescriptorProvider<ScrollViewComponentDescriptor>());
         providerRegistry->add(
                 concreteComponentDescriptorProvider<WebOSTextInputComponentDescriptor>());
+        providerRegistry->add(
+                concreteComponentDescriptorProvider<WebOSVideoComponentDescriptor>());
         // Dev-only, and mounted by AppContainer in every development bundle whether an app
         // asks for it or not - so leaving it out is not a choice about debugging tools, it
         // is a choice about whether a dev bundle renders at all.

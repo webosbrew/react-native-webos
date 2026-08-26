@@ -13,6 +13,7 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QSurfaceFormat>
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickWindow>
 
@@ -104,6 +105,10 @@ int main(int argc, char *argv[]) {
             QByteArray(argv[1]).contains("focusLog")) {
             qputenv("RN_WEBOS_FOCUS", "1");
         }
+        if (argc > 1 && argv[1] != nullptr &&
+            QByteArray(argv[1]).contains("componentLog")) {
+            qputenv("RN_WEBOS_COMPONENTS", "1");
+        }
         const QByteArray requested = qgetenv("RN_WEBOS_LOG");
         if (requested != "-") {
             std::string logPath = requested.isEmpty()
@@ -137,7 +142,15 @@ int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
 
     QQuickWindow window;
-    window.setColor(QColor(QStringLiteral("#101418")));
+    // Transparent, and with an alpha channel to be transparent *in*. A video plane sits
+    // behind this surface, and the compositor can only show it where the app has left a
+    // hole - punching through is a request about a region, but the pixels in that region
+    // still have to be see-through. An app that wants a background paints one, in its own
+    // root view, which is what every React Native app does anyway.
+    QSurfaceFormat surfaceFormat = QSurfaceFormat::defaultFormat();
+    surfaceFormat.setAlphaBufferSize(8);
+    window.setFormat(surfaceFormat);
+    window.setColor(QColor(Qt::transparent));
     window.resize(1920, 1080);
 
     // create() before the appId, and the appId before showing: the shell surface only
