@@ -1179,6 +1179,81 @@ compositor.
 difference is LogBox, the HMR client, and the unminified source. 13 threads, most of them
 Qt's and the image loader's pool.
 
+## Video, and the one refusal in the way
+
+`<Video>` mounts, exports a window, loads a URI through `com.webos.media`, and the
+television decodes it onto the plane behind the app - inside the rectangle React laid out,
+with the UI composited around it. The item draws nothing; the pixels never enter Qt's scene
+graph.
+
+It stops on the first decoded picture, and the pipeline says why:
+
+    avc.impl setWindowId  "not set window id. windowType [400:NormalWindow]"
+    avc.impl tryConnect   "No render_status. [23]"
+
+The connector will not take an exported window id from a surface it has classified as an
+ordinary window, so it never finishes connecting an output. **Ruled out so far**, each tried
+on hardware and each changing nothing: `option.autoConnect`; `_WEBOS_WINDOW_CLASS = "1"` on
+the shell surface, which is what SDL's webOS driver sets behind
+`SDL_HINT_WEBOS_WINDOW_CLASS`; re-issuing `play` after load completes, which is what
+webosbrew/samples had to do for ACB on webOS 4; and `setWindowId` as a luna method after
+load, which reaches `avc.proxy` and `avc.main` and is then refused by `avc.impl` for the
+same reason.
+
+### What did work, and how it was found
+
+**The route decides the payload.** There are two ways into this pipeline and they disagree
+about the payload's *type*. Feeding elementary streams through `StarfishMediaAPIs` - what
+webosbrew/samples' `media/smp` does - hands over a **string** that starfish parses itself,
+wrapped in a one-element `"args"` array. `com.webos.media` parses the payload **object**
+instead and builds starfish's message from it. Send a string here and the load succeeds, the
+pipeline reaches `play`, and the picture is decoded into no window at all, while starfish
+complains a long way from the app that `"There is no appId"`.
+
+**The keys came from the television.** `/usr/lib/qt5/plugins/mediaservice/libqtmultimedia_umedia.so`
+is LG's own Qt backend for this service, driving it through `WebOSExported` - the same
+approach - so its strings answer the questions: `option`, `appId`, `windowId`,
+`videoDisplayMode`, `mediaTransportType`, `avSink`. It even carries the message for the case
+this had to handle anyway: *"Window ID from LSM is not received yet! Will load media once
+available"*.
+
+The complete option schema is in starfish's own strings, and is worth knowing about:
+
+    option.appId  option.windowId  option.windowType  option.avSink
+    option.avSink.videoSink.type          main_video | sub_video
+    option.avSink.videoSink.scalingQuality  high | medium
+    option.avSink.videoSink.showPrerollFrame
+    option.audioActivate  option.autoConnect
+    option.subtitle.show | .uri | .languageCode
+    option.adaptiveStreaming
+
+**`avSink` is not optional.** Without it the connector reports `sinkInfo is empty` and never
+connects - which looks like a video that will not play rather than one that was never wired
+to an output.
+
+**`setWindowId` after load is too late.** The sink is built during load, when the video track
+is discovered; one made without a window stays without one.
+
+**And the surface has to be see-through.** This is the part worth stating clearly, because it
+is where the design decision is. Punching through is a *request about a region* - the app
+does not have to be transparent everywhere, which is what SDL's driver does and what a UI
+cannot afford. But the pixels in that region still need no alpha. So the window clears to
+transparent with an alpha buffer, and an app paints its own background in its root view,
+which is what a React Native app does anyway. Every other example was checked after the
+change and looks identical.
+
+### The plumbing
+
+`qt5/webos_foreign.h` binds `wl_webos_foreign` the way `webos_shell.h` binds the shell:
+mangled symbols, weak, checked before use, because none of this exists before webOS 5.
+`export_element` returns the object, so nothing has to guess `sizeof(WebOSExported)`.
+`getWindowId()` is declared returning `QString` so the compiler generates the hidden-pointer
+return the member function uses; the alternative, an out-parameter, puts the arguments in the
+wrong registers and corrupts the stack quietly.
+
+`probes/p8-video` is the standalone version - Qt and libhelpers, no React Native - which is
+how the export and the window id were proven before any of Fabric was involved.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers
