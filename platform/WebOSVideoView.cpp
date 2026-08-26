@@ -5,9 +5,9 @@
 #include <QtMultimedia/QVideoWindowControl>
 #include <QtQuick/QQuickWindow>
 
-#include "webos_shell.h"
-#include "webos_foreign.h"
-#include <QtGui/QRegion>
+#include <dlfcn.h>
+
+#include <cstring>
 
 #include <QtCore/QtGlobal>
 #include <cstdio>
@@ -22,12 +22,7 @@ WebOSVideoView::~WebOSVideoView() {
     if (player_ != nullptr) {
         player_->stop();
     }
-    if (imported_ != nullptr && ::webos::imported_destroy != nullptr) {
-        ::webos::imported_destroy(imported_);
-    }
-    if (exported_ != nullptr && ::webos::exported_destroy != nullptr) {
-        ::webos::exported_destroy(exported_);
-    }
+    // punchThrough_ is a child item; Qt deletes it with this one.
 }
 
 bool WebOSVideoView::ensurePlayer() {
@@ -58,6 +53,7 @@ bool WebOSVideoView::ensurePlayer() {
     }
 
     ensurePunchThrough();
+    ensureVideoOutput();
 
     // Which window the plane belongs to. The backend exports an element *from* a QWindow -
     // its log says "Window is not created yet!" when it cannot find one - and this is how it
@@ -128,37 +124,80 @@ bool WebOSVideoView::ensurePlayer() {
 }
 
 bool WebOSVideoView::ensurePunchThrough() {
-    if (exported_ != nullptr) {
-        return imported_ != nullptr;
+    if (punchThrough_ != nullptr) {
+        return true;
     }
-    if (!::webos::foreignSupported() || ::webos::foreign_import_element == nullptr ||
-        ::webos::imported_request_punch_through == nullptr || window() == nullptr) {
+
+    // LG's own item, borrowed rather than reimplemented.
+    //
+    // webosbrew/sample-media-qmlvideo says what a QtQuick app on a television actually has
+    // to do, and it is one line of QML: a `PunchThrough` from Eos.Items, sitting behind the
+    // video, "the key to display video". The class behind it is an ordinary QQuickItem with
+    // an updatePaintNode - it writes a hole into the app's own surface, the way a SurfaceView
+    // does on Android - so a renderer that already mounts QQuickItems can simply have one.
+    //
+    // dlopen rather than a link stub, because this is a QML plugin: it is not on any
+    // library search path, an app is not meant to link it, and a television without it
+    // should lose video rather than fail to start.
+    static void *items = dlopen("/usr/lib/qt5/qml/Eos/Items/libItems.so", RTLD_LAZY);
+    if (items == nullptr) {
+        fprintf(stderr, "[video] no Eos.Items: %s\n", dlerror());
         return false;
     }
-    void *platform = ::webos::platform_instance();
-    void *foreign = platform != nullptr ? ::webos::platform_foreign(platform) : nullptr;
-    if (foreign == nullptr) {
+    using PunchThroughCtor = void (*)(void *, QQuickItem *);
+    static auto construct = reinterpret_cast<PunchThroughCtor>(
+            dlsym(items, "_ZN12PunchThroughC1EP10QQuickItem"));
+    if (construct == nullptr) {
+        fprintf(stderr, "[video] Eos.Items has no PunchThrough\n");
         return false;
     }
-    exported_ = ::webos::foreign_export_element(foreign, window(), ::webos::ExportedVideoObject);
-    if (exported_ == nullptr) {
+
+    // Over-allocated on purpose. The class has no public definition, so its size is not
+    // knowable here; it is a QQuickItem with a handful of members, and a kilobyte is far
+    // more than any of that. The object is never copied and never freed - it lives as long
+    // as this view, which is what makes the trade safe rather than merely convenient.
+    void *memory = ::operator new(1024);
+    std::memset(memory, 0, 1024);
+    construct(memory, this);
+    punchThrough_ = static_cast<QQuickItem *>(memory);
+    // Behind the app's own pixels, as the sample places it: z of -1, filling this view.
+    punchThrough_->setZ(-1);
+    fprintf(stderr, "[video] punch-through item created\n");
+    return true;
+}
+
+bool WebOSVideoView::ensureVideoOutput() {
+    if (videoOutput_ != nullptr) {
+        return true;
+    }
+    // The other half of the sample: `VideoOutput { source: mediaplayer }`. It is
+    // QDeclarativeVideoOutput, a QQuickItem like any other, and giving it the player is what
+    // connects the picture - the window control reports a native size of -1x-1 without it,
+    // which is a control holding geometry for a stream nobody attached.
+    static void *quick = dlopen("libQt5MultimediaQuick.so.5", RTLD_LAZY);
+    if (quick == nullptr) {
+        fprintf(stderr, "[video] no QtMultimediaQuick: %s\n", dlerror());
         return false;
     }
-    QString windowId;
-    for (int attempt = 0; attempt < 100 && windowId.isEmpty(); ++attempt) {
-        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-        windowId = ::webos::exported_get_window_id(exported_);
-    }
-    if (windowId.isEmpty()) {
+    using OutputCtor = void (*)(void *, QQuickItem *);
+    using SetSource = void (*)(void *, QObject *);
+    auto construct = reinterpret_cast<OutputCtor>(
+            dlsym(quick, "_ZN23QDeclarativeVideoOutputC1EP10QQuickItem"));
+    auto setSource = reinterpret_cast<SetSource>(
+            dlsym(quick, "_ZN23QDeclarativeVideoOutput9setSourceEP7QObject"));
+    if (construct == nullptr || setSource == nullptr) {
+        fprintf(stderr, "[video] QDeclarativeVideoOutput not where expected\n");
         return false;
     }
-    imported_ = ::webos::foreign_import_element(foreign, windowId, ::webos::ExportedVideoObject);
-    if (imported_ != nullptr) {
-        ::webos::imported_request_punch_through(imported_, QString());
-    }
-    fprintf(stderr, "[video] punch-through %s via %s\n", imported_ != nullptr ? "on" : "off",
-            qPrintable(windowId));
-    return imported_ != nullptr;
+
+    // Over-allocated for the same reason as PunchThrough, and never copied.
+    void *memory = ::operator new(2048);
+    std::memset(memory, 0, 2048);
+    construct(memory, this);
+    videoOutput_ = static_cast<QQuickItem *>(memory);
+    setSource(memory, player_);
+    fprintf(stderr, "[video] video output attached\n");
+    return true;
 }
 
 void WebOSVideoView::applyPlaneGeometry() {
@@ -175,11 +214,14 @@ void WebOSVideoView::applyPlaneGeometry() {
         return;
     }
     windowControl_->setDisplayRect(destination);
-    // The hole follows the picture.
-    if (exported_ != nullptr && ::webos::exported_set_window != nullptr) {
-        ::webos::exported_set_window(exported_, QRegion(0, 0, destination.width(),
-                                                        destination.height()),
-                                     QRegion(destination));
+    // The hole follows the picture, in this item's own coordinates because it is a child.
+    if (punchThrough_ != nullptr) {
+        punchThrough_->setPosition(QPointF(0, 0));
+        punchThrough_->setSize(QSizeF(width(), height()));
+    }
+    if (videoOutput_ != nullptr) {
+        videoOutput_->setPosition(QPointF(0, 0));
+        videoOutput_->setSize(QSizeF(width(), height()));
     }
     const QRect readback = windowControl_->displayRect();
     const QSize native = windowControl_->nativeSize();

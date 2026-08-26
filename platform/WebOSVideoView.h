@@ -57,13 +57,15 @@ private:
     void applyPlaneGeometry();
     const WebOSVideoEventEmitter *emitter() const;
 
-    // The hole. QMediaPlayer's webOS backend exports its own element for the picture but
-    // never asks the compositor to punch through to it, so on a surface the app has painted
-    // the plane stays hidden. This is a second element, carrying no content, whose only job
-    // is to be punched through at the same rectangle.
+    // The hole. The video plane is behind the app's surface, so it is visible only where
+    // the app has written no pixels - and a React Native app writes pixels everywhere.
+    // Eos.Items' PunchThrough is what a QtQuick app on a television uses for this; see the
+    // implementation for why it is borrowed rather than reimplemented.
     bool ensurePunchThrough();
-    void *exported_{nullptr};
-    void *imported_{nullptr};
+    // `VideoOutput { source: mediaplayer }`, which is what actually attaches the picture.
+    bool ensureVideoOutput();
+    QQuickItem *punchThrough_{nullptr};
+    QQuickItem *videoOutput_{nullptr};
 
     QMediaPlayer *player_{nullptr};
     // Owned by the player's service, not by this. Null when the plugin in use has no window
