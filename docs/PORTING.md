@@ -778,15 +778,24 @@ luna://com.webos.applicationManager/getForegroundAppInfo   {"subscribe": true}
 which is what added subscriptions to the luna layer - `HContext::multiple = 1` is the
 entire difference between a call and a subscription.
 
-**Pressing Home does not background an app.** SAM keeps reporting the app as foreground
-while the launcher is displayed, because Home is an overlay rather than an app switch. What
-does background it is another app taking the screen, and that arrives promptly. Worth
-knowing before building a lifecycle test around the Home button, and worth knowing for what
-an app should do: a viewer at the launcher may be back in two seconds.
+**The key that backgrounds an app is META, not HOMEPAGE.** They are different buttons and
+only one of them is an app switch:
 
-**SAM reclaims a backgrounded app quickly.** Measured here: switching to the browser
-produced the `background` event and then the process was gone. An app on this platform
-should treat backgrounding as "you are about to be killed", not as a pause.
+| evdev | `ares-do` name | what it does here |
+|---|---|---|
+| 125 | `LEFTMETA` / `LAUNCHER` | backgrounds the app; SAM reports a new foreground app |
+| 172 | `HOMEPAGE` | shows the home screen; SAM still reports *this* app as foreground |
+
+The first version of this section said "pressing Home does not background an app", which
+was a conclusion drawn from pressing the wrong button. `HOMEPAGE` really does leave the app
+foreground as far as SAM is concerned; `LEFTMETA` really does background it, and the event
+arrives while the process is still alive.
+
+**SAM reclaims a backgrounded app almost immediately.** Measured: backgrounded with META
+and returned to 1.5 seconds later, and the process id had already changed. Switching to the
+browser was the same. An app on this platform should treat backgrounding as "you are about
+to be killed" rather than as a pause - there is no point saving state on the way back up,
+because there is no way back up.
 
 `Linking.openURL` asks the application manager to launch `com.webos.app.browser` with the
 address as a parameter - there is no `xdg-open` on a television, and no way for an app to
