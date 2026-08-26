@@ -1,5 +1,7 @@
 #include "WebOSImageView.h"
 
+#include "ImageLoader.h"
+
 #include <QtCore/QByteArray>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
@@ -12,48 +14,6 @@
 #include <cstdio>
 
 namespace facebook::react::webos {
-
-namespace {
-
-QImage loadImage(const std::string &uri) {
-    const QString source = QString::fromStdString(uri);
-
-    // Inline data, which is how a small asset ends up in a bundle with no files beside it.
-    if (source.startsWith(QLatin1String("data:"))) {
-        const int comma = source.indexOf(QLatin1Char(','));
-        if (comma < 0) {
-            return {};
-        }
-        const QByteArray payload =
-                QByteArray::fromBase64(source.mid(comma + 1).toLatin1());
-        QImage image;
-        image.loadFromData(payload);
-        return image;
-    }
-
-    QString path = source;
-    if (source.startsWith(QLatin1String("file://"))) {
-        path = QUrl(source).toLocalFile();
-    } else if (source.startsWith(QLatin1String("http://")) ||
-               source.startsWith(QLatin1String("https://"))) {
-        // Deliberately not fetched here: a network image has to be loaded off the thread
-        // that draws, and that is a piece of work this platform has not done yet.
-        fprintf(stderr, "[image] remote images are not supported yet: %s\n", uri.c_str());
-        return {};
-    }
-
-    if (QFileInfo(path).isRelative()) {
-        path = QDir(QCoreApplication::applicationDirPath()).filePath(path);
-    }
-
-    QImage image(path);
-    if (image.isNull()) {
-        fprintf(stderr, "[image] could not load %s\n", qPrintable(path));
-    }
-    return image;
-}
-
-}  // namespace
 
 WebOSImageView::WebOSImageView(QQuickItem *parent) : WebOSView(parent) {}
 
@@ -73,9 +33,24 @@ void WebOSImageView::applyImageProps(const ImageProps &props) {
     }
 
     uri_ = uri;
-    image_ = uri.empty() ? QImage() : loadImage(uri);
+    image_ = QImage();
     imageDirty_ = true;
     update();
+
+    // Asynchronous, and `this` is watched rather than captured: on a television a view is
+    // unmounted the moment its row scrolls away, which is often before its artwork has
+    // finished decoding.
+    ImageLoader::instance().load(QString::fromStdString(uri), this,
+                                 [this, uri](const QImage &image) {
+                                     // A later source may have been set while this one was
+                                     // in flight; the last one asked for is the one shown.
+                                     if (uri != uri_) {
+                                         return;
+                                     }
+                                     image_ = image;
+                                     imageDirty_ = true;
+                                     update();
+                                 });
 }
 
 void WebOSImageView::computeGeometry(QRectF &target, QRectF &source) const {

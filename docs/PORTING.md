@@ -622,15 +622,41 @@ ares-do -d <tv> exec 'RN_WEBOS_LOG=- jailer -t native_devmode -i org.webosbrew.r
 
 `RN_WEBOS_LOG=-` keeps stdout; a path sends it elsewhere.
 
+### Images, decoded somewhere else
+
+Decoding a JPEG takes tens of milliseconds and a television draws a frame in sixteen, so
+`platform/ImageLoader.cpp` decodes on a `QThreadPool` worker and delivers on the main
+thread, posting the result back as an event. Remote images are fetched here too, over a
+`QNetworkAccessManager` of their own rather than through the Networking module - that one
+belongs to XMLHttpRequest and reports progress into the JavaScript event system, which an
+`<Image>` has no use for.
+
+Decoded images are cached, up to 48 MB, least-recently-asked-for dropped first. A grid of
+artwork asks for the same picture repeatedly as focus moves through it, and a cache turns
+the second request into a function call; an unbounded one on a device with a few hundred
+megabytes free is a leak with a nicer name.
+
+Views are watched, not captured: `QPointer` decides whether the callback runs, because on a
+television a view is unmounted the moment its row scrolls away - often before its artwork
+has finished decoding.
+
+Two things this cost that are worth keeping:
+
+**`data_[0]` on a `QByteArray` does not link.** Qt 5.15's headers turn `operator[]` into
+something that calls `QtPrivate::DeprecatedRefClassBehavior::warn`, which a TV's 5.12 does
+not export - so the stub floor caught it at link time, which is exactly what it is for.
+`constData()` compiles to the same thing and links everywhere.
+
+**A Content-Type is not evidence.** `https://reactnative.dev/img/tiny_logo.png` answers
+`200 image/png` with an ICO in the body - the first four bytes are `00 00 01 00`. Qt was
+right to refuse it. The failure log prints the first four bytes for that reason: "could not
+decode" alone reads like a bug in the decoder.
+
 ## Not yet answered
 
 **Focus has no memory.** Moving into a group and back out starts from geometry every time,
 where a viewer expects the row they left to still be the row they return to. Nested focus
 scopes - a rail inside a page - are the same gap.
-
-**Images are decoded on the thread that draws.** `QImage` loads synchronously inside
-`applyProps`, so a large image stalls a frame, and a remote one is not loaded at all. Both
-want the same missing piece: decoding somewhere else.
 
 **Native modules beyond the C++ defaults.** `DefaultTurboModules` answers for performance,
 feature flags, microtasks and DOM; `ExceptionsManager` and the key channel are ours.

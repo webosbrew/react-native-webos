@@ -34,6 +34,7 @@ webos_add_ipk(
         APPID org.webosbrew.rn.example
         TITLE "React Native"
         COLOR "#00d8ff"
+        ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/../example/assets"
         BUNDLE_LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
         "${HERMES_BUILD_DIR}/lib/libhermesvm.so"
