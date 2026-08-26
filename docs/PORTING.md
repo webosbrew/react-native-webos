@@ -1198,7 +1198,33 @@ the shell surface, which is what SDL's webOS driver sets behind
 `SDL_HINT_WEBOS_WINDOW_CLASS`; re-issuing `play` after load completes, which is what
 webosbrew/samples had to do for ACB on webOS 4; and `setWindowId` as a luna method after
 load, which reaches `avc.proxy` and `avc.main` and is then refused by `avc.impl` for the
-same reason.
+same reason. Also ruled out since: `_WEBOS_WINDOW_TYPE` set to `_WEBOS_WINDOW_TYPE_CARD` on
+the shell surface, `QMediaPlayer` with `QVideoWindowControl`, `setWinId`, `setFullScreen`,
+Eos.Items' own `PunchThrough` item, `QDeclarativeVideoOutput` attached to the player, and a
+reboot in case six leaked pipelines had wedged the plane. They had not.
+
+### The reference plays, so this is a diff rather than a search
+
+webosbrew/sample-media-qmlvideo **works on this television**. Its own CMakeLists wants a Qt5
+with Quick and Multimedia, which is exactly what `qt5/` makes out of upstream headers and
+firmware symbols - so it builds against these stubs, packages with `webos_add_ipk`, and
+plays Big Buck Bunny fullscreen on a 65UP7560. Two changes were needed and neither is about
+video: load `main.qml` from beside the binary rather than from a Qt resource, and use a URL
+that still resolves, because the Google bucket every sample cites now answers 403.
+
+That settles what the hand-written attempt could not: nothing about webOS 6.5.2 forbids
+this, and the remaining work is a comparison between two running apps.
+
+What differs is the window. The sample's root is `WebOSWindow` from `Eos.Window`, which is
+**WebOSQuickWindow** - LG's own QQuickWindow subclass, in `libeoswindowplugin.so`. This port
+creates a plain QQuickWindow, and that is not the same thing. Its methods are where the
+answer is:
+
+    setWindowType(QString)        setWindowProperty(QString, QString)
+    setAppId(QString)             setKeyMask(QFlags<KeyMask>)
+    setLocationHint(...)          setDisplayAffinity(int)
+    setInputRegion(EosRegion *)   setKeepAlive(bool)
+    shellSurface()                updatePendingWindowProperties()
 
 ### What did work, and how it was found
 
