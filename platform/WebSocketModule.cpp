@@ -126,7 +126,12 @@ void WebSocketModule::connect(jsi::Runtime & /*runtime*/, const std::string &url
                               double socketID) {
     const int id = static_cast<int>(socketID);
     const QUrl target(QString::fromStdString(url));
-    const bool secure = target.scheme() == QLatin1String("wss");
+    // http and https as well as ws and wss: Fast Refresh opens `http://host/hot`, because
+    // metro's HMR client derives its socket URL from the dev server's own scheme and never
+    // rewrites it. Matching only "wss" would connect to an https dev server in plaintext.
+    const QString scheme = target.scheme();
+    const bool secure =
+            scheme == QLatin1String("wss") || scheme == QLatin1String("https");
     const int port = target.port(secure ? 443 : 80);
 
     auto connection = std::make_unique<Connection>();

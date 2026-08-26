@@ -20,6 +20,7 @@
 #include <cxxreact/JSBigString.h>
 #include <react/nativemodule/defaults/DefaultTurboModules.h>
 #include <react/renderer/componentregistry/ComponentDescriptorProviderRegistry.h>
+#include <react/renderer/components/FBReactNativeSpec/ComponentDescriptors.h>
 #include <react/renderer/components/root/RootComponentDescriptor.h>
 #include <react/renderer/components/image/ImageComponentDescriptor.h>
 #include <react/renderer/components/scrollview/ScrollViewComponentDescriptor.h>
@@ -122,8 +123,8 @@ ReactHost::ReactHost(QQuickItem *rootItem)
     toolbox.runtimeExecutor = runtimeExecutor_;
     toolbox.bridgelessBindingsExecutor = std::nullopt;
     toolbox.componentRegistryFactory =
-            [](const EventDispatcher::Weak &eventDispatcher,
-               const std::shared_ptr<const ContextContainer> &contextContainer)
+            [this](const EventDispatcher::Weak &eventDispatcher,
+                   const std::shared_ptr<const ContextContainer> &contextContainer)
             -> SharedComponentDescriptorRegistry {
         // What this platform can mount. Images and the rest join this list as the
         // components behind them are implemented.
@@ -131,7 +132,13 @@ ReactHost::ReactHost(QQuickItem *rootItem)
         // Text is three descriptors, not one: <Text> becomes a Paragraph, nested <Text>
         // becomes Text, and the string inside becomes RawText. Registering only Paragraph
         // gets an empty paragraph, because its children have nowhere to go.
-        auto providerRegistry = std::make_shared<ComponentDescriptorProviderRegistry>();
+        //
+        // Kept on the host rather than in this scope: the registry it returns holds a bare
+        // reference back to it, and asks it for any component that is not in the list
+        // below. A local would be destroyed here, and the first such component - LogBox's,
+        // in a dev bundle - would call through the wreckage.
+        componentProviders_ = std::make_shared<ComponentDescriptorProviderRegistry>();
+        auto &providerRegistry = componentProviders_;
         providerRegistry->add(concreteComponentDescriptorProvider<RootComponentDescriptor>());
         providerRegistry->add(concreteComponentDescriptorProvider<ViewComponentDescriptor>());
         providerRegistry->add(concreteComponentDescriptorProvider<ParagraphComponentDescriptor>());
@@ -141,8 +148,28 @@ ReactHost::ReactHost(QQuickItem *rootItem)
         providerRegistry->add(concreteComponentDescriptorProvider<ScrollViewComponentDescriptor>());
         providerRegistry->add(
                 concreteComponentDescriptorProvider<WebOSTextInputComponentDescriptor>());
-        return providerRegistry->createComponentDescriptorRegistry(
+        // Dev-only, and mounted by AppContainer in every development bundle whether an app
+        // asks for it or not - so leaving it out is not a choice about debugging tools, it
+        // is a choice about whether a dev bundle renders at all.
+        providerRegistry->add(
+                concreteComponentDescriptorProvider<DebuggingOverlayComponentDescriptor>());
+        // Fabric asks here before giving up on a component, so this is where a missing one
+        // can be named. Nothing is registered in response - the point is that the name
+        // reaches the log, because the alternative is a silent fallback and a screen with
+        // a hole in it that nothing explains.
+        providerRegistry->setComponentDescriptorProviderRequest([](ComponentName name) {
+            fprintf(stderr, "[fabric] no component descriptor for <%s>\n", name);
+        });
+
+        auto registry = providerRegistry->createComponentDescriptorRegistry(
                 {eventDispatcher, contextContainer, nullptr});
+
+        // What to do about a component this platform does not have. Without a fallback the
+        // registry throws, and one unknown component takes down the whole tree - which in a
+        // dev bundle means LogBox's internals decide whether the app renders at all. An
+        // UnimplementedView lays out as an empty box instead, so the rest of the screen
+        // survives and the gap is visible where it belongs.
+        return registry;
     };
     // Fabric batches events and flushes them on a beat, and the beat is the platform's to
     // give: request() only raises a flag, and induce() - which ReactHost::tick calls once a
@@ -192,6 +219,32 @@ void ReactHost::installBindings() {
         // Every host component React resolves passes through here. Answering true for
         // everything is honest only while the component registry above is the whole story.
         bindHasComponentProvider(runtime, [](const std::string & /*name*/) { return true; });
+
+        // Fast Refresh hands each changed module to this, and it exists nowhere else in a
+        // bridgeless app: JSIExecutor installs it, and JSIExecutor is the legacy bridge.
+        // metro-runtime falls back to a bare eval() when it is absent, which in Hermes
+        // evaluates in global scope - so a module factory cannot see the bindings it
+        // closes over, the injection fails, and metro asks for a full reload instead. The
+        // symptom is that editing a file restarts the app rather than patching it.
+        runtime.global().setProperty(
+                runtime, "globalEvalWithSourceUrl",
+                jsi::Function::createFromHostFunction(
+                        runtime, jsi::PropNameID::forAscii(runtime, "globalEvalWithSourceUrl"),
+                        2,
+                        [](jsi::Runtime &rt, const jsi::Value & /*thisVal*/,
+                           const jsi::Value *args, size_t count) -> jsi::Value {
+                            if (count < 1 || !args[0].isString()) {
+                                throw jsi::JSError(rt, "globalEvalWithSourceUrl: no source");
+                            }
+                            auto code = std::make_shared<const jsi::StringBuffer>(
+                                    args[0].getString(rt).utf8(rt));
+                            // The URL is what a stack trace names, so an error in a
+                            // refreshed module points at the file just edited.
+                            std::string url = (count > 1 && args[1].isString())
+                                                      ? args[1].getString(rt).utf8(rt)
+                                                      : "hmr";
+                            return rt.evaluateJavaScript(code, url);
+                        }));
 
         auto callInvoker =
                 std::make_shared<RuntimeSchedulerCallInvoker>(instance_->getRuntimeScheduler());
@@ -287,6 +340,11 @@ void ReactHost::reload() {
     // the next frame shows their edit.
     //
     // SAM relaunches the app; this process leaves without unwinding, as on close.
+    //
+    // Say so before going. A silent _exit is indistinguishable from a crash in the log,
+    // and Fast Refresh reaches here whenever it cannot patch a module - so an unannounced
+    // relaunch loop reads as "the app renders nothing" rather than as what it is.
+    fprintf(stderr, "[dev] reloading: restarting the process\n");
     LunaService::callWithoutRuntime("luna://com.webos.applicationManager/launch",
                                     R"({"id":")" + appId_ + R"("})");
     std::fflush(nullptr);

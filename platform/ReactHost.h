@@ -121,6 +121,12 @@ private:
     std::shared_ptr<const ContextContainer> contextContainer_;
     std::unique_ptr<MountingManager> mountingManager_;
     std::unique_ptr<MountingSchedulerDelegate> schedulerDelegate_;
+    // Held for its lifetime, not for its use: ComponentDescriptorRegistry keeps a bare
+    // reference to the provider registry that made it, and consults it whenever it is
+    // asked for a component it does not have. Letting this one die at the end of the
+    // factory leaves that reference dangling, and the first unregistered component calls
+    // through a destroyed std::function.
+    std::shared_ptr<ComponentDescriptorProviderRegistry> componentProviders_;
     std::shared_ptr<Scheduler> scheduler_;
     std::unique_ptr<SurfaceHandler> surfaceHandler_;
     std::unique_ptr<KeyInput> keyInput_;
