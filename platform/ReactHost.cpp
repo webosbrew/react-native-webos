@@ -1,6 +1,7 @@
 #include "ReactHost.h"
 
 #include "CoreModules.h"
+#include "DevServer.h"
 #include "TextInputComponent.h"
 #include "ExceptionsManager.h"
 #include "JSRuntimeFactory.h"
@@ -35,7 +36,10 @@
 
 #include <folly/json.h>
 
+#include <unistd.h>
+
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -231,6 +235,10 @@ void ReactHost::installBindings() {
                             if (name == SourceCode::kModuleName) {
                                 return std::make_shared<SourceCode>(callInvoker, *bundlePath);
                             }
+                            if (name == DevSettings::kModuleName) {
+                                return std::make_shared<DevSettings>(callInvoker,
+                                                                     [this]() { reload(); });
+                            }
                             if (name == AppState::kModuleName) {
                                 return std::make_shared<AppState>(callInvoker);
                             }
@@ -269,6 +277,20 @@ void ReactHost::emitDeviceEvent(const std::string &name, folly::dynamic payload)
     // events travel this way, which is also how they do on Android and Apple.
     instance_->callFunctionOnModule("RCTDeviceEventEmitter", "emit",
                                     folly::dynamic::array(name, std::move(payload)));
+}
+
+void ReactHost::reload() {
+    // Restarting the process is the honest way to reload here. Rebuilding a ReactInstance
+    // in place means tearing down a Hermes runtime that the scheduler, the mounting layer
+    // and every mounted view still reference - the same teardown that crashes on exit -
+    // and a developer pressing reload does not care which of the two happened, only that
+    // the next frame shows their edit.
+    //
+    // SAM relaunches the app; this process leaves without unwinding, as on close.
+    LunaService::callWithoutRuntime("luna://com.webos.applicationManager/launch",
+                                    R"({"id":")" + appId_ + R"("})");
+    std::fflush(nullptr);
+    _exit(0);
 }
 
 void ReactHost::setLaunchArguments(const std::string &json) {
@@ -430,8 +452,30 @@ bool ReactHost::loadBundle(const std::string &path) {
     std::ostringstream contents;
     contents << file.rdbuf();
 
-    *bundlePath_ = path;
+    *bundlePath_ = "file://" + path;
     instance_->loadScript(std::make_unique<JSBigStdString>(contents.str()), path);
+    return true;
+}
+
+bool ReactHost::loadBundleFromServer(const std::string &url) {
+    std::string error;
+    std::string source = fetchBundle(url, error);
+    if (source.empty()) {
+        fprintf(stderr, "[dev] %s: %s\n", url.c_str(), error.c_str());
+        return false;
+    }
+
+    // The URL, not a path: getDevServer() matches scriptURL against ^https?:// and that one
+    // test is what turns on Fast Refresh, the reload command and assets over the network.
+    *bundlePath_ = url;
+    fprintf(stderr, "[dev] loaded %zu bytes from %s\n", source.size(), url.c_str());
+    std::string host;
+    int port = 8081;
+    splitBundleUrl(url, host, port);
+    devServerHost_ = host;
+    devServerPort_ = port;
+
+    instance_->loadScript(std::make_unique<JSBigStdString>(std::move(source)), url);
     return true;
 }
 
@@ -451,6 +495,35 @@ void ReactHost::startSurface(const std::string &moduleName, double width, double
     scheduler_->registerSurface(*surfaceHandler_);
     surfaceHandler_->start();
     surfaceRunning_ = true;
+}
+
+void ReactHost::enableFastRefresh() {
+    if (devServerHost_.empty() || !fastRefreshRequested(launchParameters_)) {
+        return;
+    }
+
+    // Fast Refresh does not start itself. Nothing in React Native's JavaScript calls
+    // HMRClient.setup - it is registered as a callable module, and every platform is
+    // expected to call it after loading a bundle from a server, which Android and Apple do
+    // from their dev support classes. Without it the bundle loads, the app runs, and edits
+    // do nothing: no error, no connection, no clue.
+    //
+    // KNOWN BROKEN, which is why it is off unless asked for. Calling setup connects - the
+    // log line below is reached - and then the app renders nothing at all: no error, no JS
+    // exception, an alive process and a blank screen. Moving the call after the surface
+    // starts, which is where it belongs, did not change that.
+    //
+    // The likeliest suspect is this platform's own WebSocket, which HMR is the first
+    // demanding user of: the client sends before the socket is open and expects the frames
+    // to queue, and platform/WebSocketModule.cpp drops anything written before the
+    // handshake completes. Loading a bundle from Metro works without this, which is most
+    // of the benefit; refreshing it still costs a relaunch.
+    instance_->callFunctionOnModule("HMRClient", "setup",
+                                    folly::dynamic::array("webos", "index.bundle",
+                                                          devServerHost_, devServerPort_, true,
+                                                          "http"));
+    fprintf(stderr, "[dev] Fast Refresh enabled against %s:%d\n", devServerHost_.c_str(),
+            devServerPort_);
 }
 
 void ReactHost::stopSurface() {

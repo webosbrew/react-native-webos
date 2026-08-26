@@ -47,8 +47,15 @@ public:
     ReactHost(const ReactHost &) = delete;
     ReactHost &operator=(const ReactHost &) = delete;
 
-    // Reads and evaluates a Metro bundle. Returns false if the file cannot be read.
+    // Reads and evaluates a Metro bundle from a file. Returns false if it cannot be read.
     bool loadBundle(const std::string &path);
+
+    // The same, from a dev server. The URL becomes SourceCode's scriptURL, which is how
+    // React Native decides Fast Refresh and remote assets are available.
+    bool loadBundleFromServer(const std::string &url);
+
+    // Whatever SAM passed at launch, for deciding where the bundle comes from.
+    const folly::dynamic &launchParameters() const { return launchParameters_; }
 
     // The size every app sees through useWindowDimensions. Set before the bundle loads.
     void setScreenSize(QSize size) { screenSize_ = size; }
@@ -82,6 +89,10 @@ public:
     void startSurface(const std::string &moduleName, double width, double height);
     void stopSurface();
 
+    // Connects Fast Refresh, once there is a surface for it to refresh. Does nothing when
+    // the bundle came from a file.
+    void enableFastRefresh();
+
     size_t mountedViewCount() const;
 
 private:
@@ -94,6 +105,8 @@ private:
     void watchApplicationState();
     // Registers for SAM's native lifecycle, so returning to the app reuses this process.
     void registerWithLifeCycle();
+    // What DevSettings.reload() does: relaunch through SAM and leave.
+    void reload();
     // One frame of React's work: tasks that came due, then the microtasks their
     // continuations queue. Driven by a timer; see the constructor.
     void tick();
@@ -118,6 +131,8 @@ private:
     bool surfaceRunning_{false};
     QSize screenSize_{1920, 1080};
     std::string appId_{"org.webosbrew.rn.example"};
+    std::string devServerHost_;
+    int devServerPort_{8081};
     // Which method SAM expects for registration. It says so itself in the launch
     // arguments, and guessing costs an app the ability to be relaunched at all.
     int lifeCycleVersion_{1};

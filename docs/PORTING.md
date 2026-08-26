@@ -860,6 +860,64 @@ draw someone else's page. `canOpenURL` answers true only for http and https, bec
 answering true for everything would let an app believe it can open a scheme this platform
 has no handler for.
 
+## Loading the bundle from Metro
+
+`ares-do launch <appid> -p devServer=127.0.0.1:8081` makes the app fetch its bundle from
+Metro instead of the ipk, which is verified working: the app renders, LogBox shows dev
+warnings, and changing the JavaScript needs a relaunch rather than a rebuild-package-install
+cycle.
+
+Four things were needed, and three of them are the same shape as everything else on this
+platform - a module React Native only ships per platform:
+
+- **`DevSettings`**, asked for unconditionally under `__DEV__`. Its absence takes the app
+  down at startup with `getEnforcing` before anything renders. `reload()` relaunches through
+  SAM and leaves the process, because rebuilding a ReactInstance in place means tearing down
+  a Hermes runtime everything still references.
+- **`ReactDevToolsSettingsManager`**, which exists only as `.android.js` and `.ios.js`. This
+  one is worth knowing because it fails *only in development*: the production bundle builds,
+  the dev bundle does not resolve.
+- **A root `index.js`**, since Metro serves `/index.bundle` from the project root and this
+  repository's apps live in subdirectories.
+- **A Metro `blockList`** for `build/`, `hermes/` and `third-party/`. Not an optimisation:
+  `webos_add_ipk` deletes and recreates its staging directory on every package, Metro's
+  watcher follows it, and the dev server dies with `ENOENT` on a directory that was there a
+  moment ago.
+
+**No inline source maps.** They take the dev bundle from 4 MB to 14 MB, and Metro still
+serves the map separately at `/index.map` for anything that wants to symbolicate.
+
+### Reaching the dev server from the TV
+
+If the machine running Metro is a WSL2 VM, the television cannot open a connection to it -
+outbound works, inbound to the VM does not. Rather than a firewall rule on the Windows host,
+tunnel in the direction that does work:
+
+```sh
+ssh -N -R 8081:127.0.0.1:8081 root@<tv>
+ares-do -d <tv> launch <appid> -p devServer=127.0.0.1:8081
+```
+
+The TV then talks to its own `127.0.0.1:8081`, forwarded back over the SSH connection this
+machine opened.
+
+### Fast Refresh does not work yet
+
+`HMRClient.setup` has to be called by the platform - nothing in React Native's JavaScript
+calls it, it is registered as a callable module and Android and Apple call it from their dev
+support classes. Calling it connects, and then the app renders **nothing**: no error, no JS
+exception, an alive process and a blank screen. Moving the call after the surface starts,
+where it belongs, did not change it. It is therefore off unless asked for:
+`-p fastRefresh=true`.
+
+The likeliest suspect is this platform's own WebSocket, of which HMR is the first demanding
+consumer: the client sends before the socket is open and expects frames to queue, and
+`platform/WebSocketModule.cpp` drops anything written before the handshake completes.
+
+**Development-mode runs are also less stable than production ones** - an intermittent
+`signal 11` at startup that a release bundle has never shown, in a build with no symbols to
+name it. Both are open.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers

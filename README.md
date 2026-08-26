@@ -55,6 +55,13 @@ ares-do -d <tv> launch org.webosbrew.rn.example
 ares-do -d <tv> screenshot shot.png          # did it draw?
 ```
 
+Or serve the bundle from Metro, so a change needs a relaunch rather than a rebuild:
+
+```sh
+npx react-native start
+ares-do -d <tv> launch org.webosbrew.rn.example -p devServer=<host>:8081
+```
+
 Getting there meant fixing Hermes: v0.17 corrupts its own GC metadata on any 32-bit target,
 which surfaces as a jump to an address made of ASCII bytes.
 [patches/](patches/) has the one-line fix and the reasoning.

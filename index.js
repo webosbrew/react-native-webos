@@ -1,6 +1,4 @@
-// Placeholder entry point for the npm package.
-//
-// A finished out-of-tree platform exports its components and native modules from here -
-// the webOS equivalents of View, Text and friends. There is nothing to export yet; see
-// docs/PORTING.md.
-module.exports = {};
+// The entry point Metro serves as /index.bundle, which is the conventional place React
+// Native looks for one. It re-exports the example app so that a dev server started in this
+// directory needs no arguments; `bundleEntry` as a launch parameter selects another.
+import './example/index';

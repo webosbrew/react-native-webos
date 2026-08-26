@@ -25,11 +25,27 @@ const PLATFORM_MODULES = {
     // and leaves its native component undefined for anything that is not android or ios,
     // so the whole component is replaced rather than a module beneath it.
     'Libraries/Components/TextInput/TextInput': path.join(__dirname, 'js', 'TextInput.webos.js'),
+    // Development only, and therefore easy to miss: setUpReactDevTools imports this
+    // unconditionally under __DEV__, so a production bundle builds and a dev bundle does
+    // not resolve.
+    'src/private/devsupport/rndevtools/ReactDevToolsSettingsManager': path.join(
+        __dirname, 'js', 'ReactDevToolsSettingsManager.webos.js'),
 };
 
 const config = {
     resolver: {
         platforms: ['webos', 'native', 'android', 'ios'],
+
+        // Everything here is build output, and one of them is actively hostile to a file
+        // watcher: `build/app/staging-*` is created and deleted on every ipk, so Metro
+        // follows it, the directory vanishes, and the dev server dies with ENOENT. The
+        // others - a full Hermes checkout, the vendored third-party sources - are simply
+        // enormous and contain no JavaScript any bundle imports.
+        blockList: [
+            /\/build\/.*/,
+            /\/hermes\/.*/,
+            /\/third-party\/.*/,
+        ],
 
         resolveRequest(context, moduleName, platform) {
             if (platform === 'webos') {

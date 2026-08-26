@@ -16,9 +16,13 @@
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickWindow>
 
+#include "DevServer.h"
 #include "ReactHost.h"
 #include "webos_shell.h"
 
+#include <signal.h>
+#include <string.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -34,7 +38,47 @@ QString bundlePath(const QString &fileName) {
 
 }  // namespace
 
+namespace {
+
+// A crash on a television is a fault dialog and a gzipped core file nobody can read. This
+// prints what addr2line needs instead: the faulting address, the link register - which
+// names the caller when the pc is garbage - and where each library was loaded.
+void reportCrash(int signalNumber, siginfo_t *info, void *rawContext) {
+    auto *context = static_cast<ucontext_t *>(rawContext);
+    fprintf(stderr, "\nsignal %d at %p\n", signalNumber, info->si_addr);
+#if defined(__arm__)
+    fprintf(stderr, "  pc = 0x%lx\n  lr = 0x%lx\n  sp = 0x%lx\n",
+            static_cast<unsigned long>(context->uc_mcontext.arm_pc),
+            static_cast<unsigned long>(context->uc_mcontext.arm_lr),
+            static_cast<unsigned long>(context->uc_mcontext.arm_sp));
+#endif
+    if (FILE *maps = fopen("/proc/self/maps", "r")) {
+        char line[512];
+        while (fgets(line, sizeof(line), maps) != nullptr) {
+            if (strstr(line, "r-xp") != nullptr) {
+                fputs(line, stderr);
+            }
+        }
+        fclose(maps);
+    }
+    std::fflush(nullptr);
+    _exit(1);
+}
+
+void installCrashHandler() {
+    struct sigaction action {};
+    action.sa_sigaction = &reportCrash;
+    action.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &action, nullptr);
+    sigaction(SIGBUS, &action, nullptr);
+    sigaction(SIGILL, &action, nullptr);
+    sigaction(SIGABRT, &action, nullptr);
+}
+
+}  // namespace
+
 int main(int argc, char *argv[]) {
+    installCrashHandler();
     // SAM gives a native app no console: stdout and stderr go nowhere, and an app that
     // fails at startup does so silently. Everything printed - React Native's own glog
     // output included - goes to a file instead, which is the only way to see why.
@@ -104,10 +148,21 @@ int main(int argc, char *argv[]) {
         host.setLaunchArguments(argv[1]);
     }
 
+    // Metro first, when one was named; the packaged bundle otherwise. Falling back rather
+    // than failing matters: a television that shows nothing because a laptop was closed is
+    // a worse outcome than one running slightly stale code.
+    const std::string served =
+            facebook::react::webos::devServerBundleUrl(host.launchParameters());
     const QString bundle = bundlePath(QStringLiteral("bundle.webos.js"));
-    if (!host.loadBundle(bundle.toStdString())) {
-        fprintf(stderr, "cannot read %s\n", qPrintable(bundle));
-        return 1;
+
+    if (served.empty() || !host.loadBundleFromServer(served)) {
+        if (!served.empty()) {
+            fprintf(stderr, "[dev] falling back to the packaged bundle\n");
+        }
+        if (!host.loadBundle(bundle.toStdString())) {
+            fprintf(stderr, "cannot read %s\n", qPrintable(bundle));
+            return 1;
+        }
     }
 
     // What an app means by "active": it has the screen. On a television that is the
@@ -138,6 +193,7 @@ int main(int argc, char *argv[]) {
     // the message queue, and timers are Qt timers. What still needs asking for is the
     // microtask checkpoint React 19 renders inside, so that happens once a frame.
     host.startSurface("WebOSExample", 1920, 1080);
+    host.enableFastRefresh();
 
     const int status = app.exec();
 

@@ -57,7 +57,7 @@ function App() {
     return (
         <View style={{flex: 1, backgroundColor: '#0d1117', paddingLeft: 90, paddingTop: 60}}>
             <Text style={{fontSize: 42, color: '#ffffff', marginBottom: 10}}>
-                AppState and Linking
+                Edited live at 03:00
             </Text>
             <Text style={{fontSize: 26, color: '#41cd52', marginBottom: 6}}>
                 state: {String(state)}

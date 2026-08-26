@@ -112,4 +112,41 @@ private:
     Opener opener_;
 };
 
+// The developer menu's native half, and the reason a dev bundle needs it: React Native
+// asks for this module unconditionally under __DEV__, so without it the app loads a bundle
+// from Metro and then dies on getEnforcing before rendering anything.
+//
+// `reload` is the one that matters. Fast Refresh patches modules in place, but a change
+// Fast Refresh cannot apply - a new native module, an edited entry point - falls back to
+// asking for a reload, and a platform that ignores it leaves a developer staring at stale
+// code wondering why their edit did nothing.
+class DevSettings : public NativeDevSettingsCxxSpec<DevSettings> {
+public:
+    using Reloader = std::function<void()>;
+
+    DevSettings(std::shared_ptr<CallInvoker> jsInvoker, Reloader reload);
+
+    void reload(jsi::Runtime &runtime);
+    void reloadWithReason(jsi::Runtime &runtime, const std::string &reason);
+    void onFastRefresh(jsi::Runtime &runtime);
+
+    // The rest of the developer menu. A television has no menu to put them in, and each
+    // one needs a piece this platform has not built - a remote debugger connection, an
+    // element inspector overlay, a sampling profiler - so they are honest no-ops rather
+    // than absent, which would take the app down at startup.
+    void setHotLoadingEnabled(jsi::Runtime &runtime, bool enabled);
+    void setProfilingEnabled(jsi::Runtime &runtime, bool enabled);
+    void toggleElementInspector(jsi::Runtime &runtime);
+    void openDebugger(jsi::Runtime &runtime);
+    void addMenuItem(jsi::Runtime &runtime, const std::string &title);
+    // A television cannot be shaken.
+    void setIsShakeToShowDevMenuEnabled(jsi::Runtime &runtime, bool enabled);
+
+    void addListener(jsi::Runtime &runtime, const std::string &eventName);
+    void removeListeners(jsi::Runtime &runtime, double count);
+
+private:
+    Reloader reload_;
+};
+
 }  // namespace facebook::react::webos

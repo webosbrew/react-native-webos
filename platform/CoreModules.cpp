@@ -68,8 +68,11 @@ jsi::Object SourceCode::getConstants(jsi::Runtime &runtime) {
     // A file:// URL, not an http one: there is no Metro server behind a packaged app, and
     // AssetSourceResolver branches on exactly that - a file URL means assets sit beside
     // the bundle, which is where `--assets-dest` put them and where the ipk ships them.
+    // Already a URL by the time it gets here - file:// for a packaged bundle, http:// for
+    // one served by Metro - because React Native reads the scheme to decide whether a dev
+    // server is present.
     constants.setProperty(runtime, "scriptURL",
-                          jsi::String::createFromUtf8(runtime, "file://" + bundlePath_));
+                          jsi::String::createFromUtf8(runtime, bundlePath_));
     return constants;
 }
 
@@ -188,5 +191,40 @@ jsi::Value LinkingManager::openSettings(jsi::Runtime &runtime) {
 void LinkingManager::addListener(jsi::Runtime & /*runtime*/, const std::string & /*eventName*/) {}
 
 void LinkingManager::removeListeners(jsi::Runtime & /*runtime*/, double /*count*/) {}
+
+DevSettings::DevSettings(std::shared_ptr<CallInvoker> jsInvoker, Reloader reload)
+    : NativeDevSettingsCxxSpec<DevSettings>(std::move(jsInvoker)), reload_(std::move(reload)) {}
+
+void DevSettings::reload(jsi::Runtime & /*runtime*/) {
+    if (reload_) {
+        reload_();
+    }
+}
+
+void DevSettings::reloadWithReason(jsi::Runtime &runtime, const std::string &reason) {
+    fprintf(stderr, "[dev] reload: %s\n", reason.c_str());
+    reload(runtime);
+}
+
+void DevSettings::onFastRefresh(jsi::Runtime & /*runtime*/) {
+    // Metro telling the app a patch landed. Nothing to do here - the point of Fast Refresh
+    // is that the platform does not have to do anything.
+}
+
+void DevSettings::setHotLoadingEnabled(jsi::Runtime & /*runtime*/, bool /*enabled*/) {}
+
+void DevSettings::setProfilingEnabled(jsi::Runtime & /*runtime*/, bool /*enabled*/) {}
+
+void DevSettings::toggleElementInspector(jsi::Runtime & /*runtime*/) {}
+
+void DevSettings::openDebugger(jsi::Runtime & /*runtime*/) {}
+
+void DevSettings::addMenuItem(jsi::Runtime & /*runtime*/, const std::string & /*title*/) {}
+
+void DevSettings::setIsShakeToShowDevMenuEnabled(jsi::Runtime & /*runtime*/, bool /*enabled*/) {}
+
+void DevSettings::addListener(jsi::Runtime & /*runtime*/, const std::string & /*eventName*/) {}
+
+void DevSettings::removeListeners(jsi::Runtime & /*runtime*/, double /*count*/) {}
 
 }  // namespace facebook::react::webos
