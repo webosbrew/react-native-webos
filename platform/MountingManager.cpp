@@ -1,4 +1,5 @@
 #include "MountingManager.h"
+#include "Startup.h"
 
 #include "WebOSImageView.h"
 #include "WebOSScrollView.h"
@@ -154,6 +155,15 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                 break;
             }
         }
+    }
+
+    // The first frame a viewer could actually see - which is the number that decides
+    // whether an app feels like part of the television or like a web page. Reported once,
+    // because every transaction after this one is a re-render rather than a start-up.
+    if (!firstTransactionDone_) {
+        firstTransactionDone_ = true;
+        fprintf(stderr, "[startup] first mount at %.0f ms, %zu views\n",
+                millisecondsSinceStart(), views_.size());
     }
 
     // After the whole transaction, not during it: a screen arrives as a batch of mutations,

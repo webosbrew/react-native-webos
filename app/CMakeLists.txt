@@ -41,7 +41,17 @@ webos_add_ipk(
         # jsi is the one part of ReactCommon that is a shared library, because Hermes links
         # it too and two copies in one process is an ODR violation with a SIGBUS at the end.
         "$<TARGET_FILE:jsi>"
-        MEDIA "${CMAKE_CURRENT_SOURCE_DIR}/../example/bundle.webos.js")
+        MEDIA "${CMAKE_CURRENT_SOURCE_DIR}/../example/bundle.webos.js"
+        "${CMAKE_BINARY_DIR}/bundle/example/bundle.webos.hbc")
+
+# Bytecode beside the source bundle. app/main.cpp prefers the .hbc and falls back to the
+# .js, so a tree without hermesc still produces a working ipk - only a slower one.
+webos_compile_bundle(rn-example-bundle-hbc
+        "${CMAKE_CURRENT_SOURCE_DIR}/../example/bundle.webos.js"
+        "${CMAKE_BINARY_DIR}/bundle/example/bundle.webos.hbc")
+if (TARGET rn-example-bundle-hbc)
+    add_dependencies(rn-example-ipk rn-example-bundle-hbc)
+endif()
 
 
 # The same binary, packaged around React Native's own new-app screen - what `react-native

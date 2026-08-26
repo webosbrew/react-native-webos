@@ -48,6 +48,8 @@ private:
     QQuickItem *rootItem_;
     std::unordered_map<Tag, WebOSView *> views_;
     FocusManager focusManager_;
+    // Start-up is reported once; everything after is a re-render.
+    bool firstTransactionDone_{false};
 };
 
 }  // namespace facebook::react::webos

@@ -18,6 +18,7 @@
 
 #include "DevServer.h"
 #include "ReactHost.h"
+#include "Startup.h"
 #include "webos_shell.h"
 
 #include <signal.h>
@@ -78,6 +79,9 @@ void installCrashHandler() {
 }  // namespace
 
 int main(int argc, char *argv[]) {
+    // First statement: the clock everything below is reported against.
+    facebook::react::webos::processStart();
+
     installCrashHandler();
     // SAM gives a native app no console: stdout and stderr go nowhere, and an app that
     // fails at startup does so silently. Everything printed - React Native's own glog
@@ -168,7 +172,14 @@ int main(int argc, char *argv[]) {
     // a worse outcome than one running slightly stale code.
     const std::string served =
             facebook::react::webos::devServerBundleUrl(host.launchParameters());
-    const QString bundle = bundlePath(QStringLiteral("bundle.webos.js"));
+    // Bytecode when it is there, source otherwise. Hermes reads a .hbc by mapping it -
+    // there is nothing to parse - and on this television that is the difference between a
+    // first frame at 951 ms and one at 199 ms, measured with -p ... and [startup] below.
+    // The source bundle stays the fallback so that a build without hermesc still runs.
+    QString bundle = bundlePath(QStringLiteral("bundle.webos.hbc"));
+    if (!QFileInfo::exists(bundle)) {
+        bundle = bundlePath(QStringLiteral("bundle.webos.js"));
+    }
 
     if (served.empty() || !host.loadBundleFromServer(served)) {
         if (!served.empty()) {

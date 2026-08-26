@@ -11,6 +11,7 @@
 #include "WebSocketModule.h"
 #include "MountingManager.h"
 #include "QtEventLoop.h"
+#include "Startup.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QByteArray>
@@ -628,7 +629,18 @@ bool ReactHost::loadBundle(const std::string &path) {
     contents << file.rdbuf();
 
     *bundlePath_ = "file://" + path;
+    const double readAt = millisecondsSinceStart();
+    const size_t sizeKb = contents.str().size() / 1024;
+    fprintf(stderr, "[startup] bundle %zu KB read by %.0f ms\n", sizeKb, readAt);
+
     instance_->loadScript(std::make_unique<JSBigStdString>(contents.str()), path);
+    // loadScript queues the evaluation rather than performing it, so timing the call
+    // measures the queueing. This task runs on the same executor and therefore after the
+    // bundle has been evaluated, which is the number worth having.
+    runtimeExecutor_([sizeKb](jsi::Runtime & /*runtime*/) {
+        fprintf(stderr, "[startup] %zu KB evaluated by %.0f ms\n", sizeKb,
+                millisecondsSinceStart());
+    });
     return true;
 }
 
