@@ -1,23 +1,26 @@
 /*
  * A mounted <Video>, and the hardware plane behind it.
  *
- * This item draws nothing, and that is the design rather than an omission. Video on a
- * webOS television is decoded straight into a plane the compositor composites *behind* the
- * app's surface - the pixels never pass through Qt's scene graph, which is what makes 4K
- * playback cost the app nothing. What the item contributes is two things:
+ * This item draws nothing, and that is the design rather than an omission. Video on a webOS
+ * television is decoded straight into a plane the compositor composites *behind* the app's
+ * surface - the pixels never pass through Qt's scene graph, which is what makes 4K playback
+ * cost the app nothing. What the item contributes is a rectangle: where the plane goes, kept
+ * in step with wherever React's layout puts this view.
  *
- *   where     an exported window, positioned to match this item's rectangle on screen, so
- *             the plane follows layout like any other view
- *   a hole    a punch-through requested for that region, so the plane can be seen through
- *             a surface the app has otherwise painted on
+ * Behind it is QMediaPlayer, and the reason is worth stating. The television ships
+ * /usr/lib/qt5/plugins/mediaservice/libqtmultimedia_umedia.so - LG's own QMediaPlayer
+ * backend over com.webos.media, which drives the video plane through WebOSExported. Doing it
+ * by hand instead means writing that plugin again: exporting a window, waiting for LSM to
+ * assign an id, building a load payload the pipeline will accept, and satisfying an AV
+ * connector that refuses an exported window id from a surface it has classified as
+ * ordinary - which is exactly where the hand-written version stopped, one frame in.
  *
- * The second is what lets a React Native app show video at all. SDL's webOS driver clears
- * its entire surface to transparent, which works when the app *is* the screen; a UI cannot
- * do that, and does not have to - the hole is per-region and asked for.
+ * So the platform's job here is small: hand over a URL, hand over a rectangle, and turn
+ * QMediaPlayer's signals into React Native's events. The television does the rest, with the
+ * code LG wrote for it.
  *
- * Playback is com.webos.media, over the luna bus this platform already speaks. `type:
- * "media"` gets a full pipeline: demux, video decode, and audio, from a URI. There is no
- * elementary-stream work here and no GStreamer.
+ * Nothing is shipped for this. libQt5Multimedia is on every set from webOS 5 on; qt5/ links
+ * against a stub generated from a firmware dump, the same as QtQuick.
  */
 #pragma once
 
@@ -26,6 +29,9 @@
 
 #include <QtCore/QRect>
 #include <QtCore/QString>
+
+class QMediaPlayer;
+class QVideoWindowControl;
 
 namespace facebook::react::webos {
 
@@ -37,28 +43,32 @@ public:
     void applyVideoProps(const WebOSVideoProps &props);
 
 protected:
-    // No paint node: see the header comment. The base class draws the background and
-    // borders, which an app may well want around a video, and nothing else is added.
+    // No paint node: see above. The base class draws the background and borders, which an
+    // app may well want around a video, and nothing else is added.
     void geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     // Mounting creates a view and gives it props before parenting it, so the first time
-    // props arrive there is no window to export a plane from. This is when there is one.
+    // props arrive there is no window for the plane to belong to. This is when there is one.
     void itemChange(ItemChange change, const ItemChangeData &value) override;
 
 private:
-    // Asks the compositor for an exported window and remembers its id. Done once, before
-    // anything is loaded, because the id has to travel inside the load payload.
-    bool ensurePlane();
+    // Builds the player and finds the window control the webOS backend provides. Returns
+    // false on a television without the plugin, where there is no video to be had.
+    bool ensurePlayer();
     void applyPlaneGeometry();
-    void load(const QString &uri);
-    void unload();
-    void subscribeToPipeline();
-    void handlePipelineMessage(const std::string &json);
     const WebOSVideoEventEmitter *emitter() const;
 
+    // The hole. QMediaPlayer's webOS backend exports its own element for the picture but
+    // never asks the compositor to punch through to it, so on a surface the app has painted
+    // the plane stays hidden. This is a second element, carrying no content, whose only job
+    // is to be punched through at the same rectangle.
+    bool ensurePunchThrough();
     void *exported_{nullptr};
     void *imported_{nullptr};
-    QString windowId_;
-    std::string mediaId_;
+
+    QMediaPlayer *player_{nullptr};
+    // Owned by the player's service, not by this. Null when the plugin in use has no window
+    // control - a desktop Qt, say - which is how "no video on this platform" arrives.
+    QVideoWindowControl *windowControl_{nullptr};
 
     QString source_;
     bool paused_{false};
@@ -66,11 +76,6 @@ private:
     float volume_{1.0f};
     bool muted_{false};
     QString resizeMode_{QStringLiteral("contain")};
-
-    // The picture's own size, which is not known until the decoder reports it - and the
-    // reason the plane geometry has to be re-applied rather than set once.
-    QSize naturalSize_;
-    double duration_{0};
 };
 
 }  // namespace facebook::react::webos

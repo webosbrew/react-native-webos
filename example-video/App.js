@@ -54,6 +54,7 @@ export default function App() {
                 <Video
                     source={{uri: SOURCE}}
                     paused={paused}
+                    repeat
                     muted={muted}
                     resizeMode={mode}
                     style={{flex: 1}}

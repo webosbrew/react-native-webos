@@ -109,6 +109,10 @@ int main(int argc, char *argv[]) {
             QByteArray(argv[1]).contains("componentLog")) {
             qputenv("RN_WEBOS_COMPONENTS", "1");
         }
+        if (argc > 1 && argv[1] != nullptr &&
+            QByteArray(argv[1]).contains("videoFullscreen")) {
+            qputenv("RN_WEBOS_VIDEO_FULLSCREEN", "1");
+        }
         const QByteArray requested = qgetenv("RN_WEBOS_LOG");
         if (requested != "-") {
             std::string logPath = requested.isEmpty()
