@@ -36,6 +36,22 @@ const PLATFORM_MODULES = {
         __dirname, 'js', 'ReactDevToolsSettingsManager.webos.js'),
 };
 
+// Packages outside React Native that a platform has to answer for. Keyed by the exact
+// module name an app imports, because these are bare specifiers rather than paths inside
+// React Native, and matching them by suffix would catch every file in the package.
+const PLATFORM_PACKAGES = {
+    // react-navigation's JavaScript stack degrades to plain <View> when this is absent -
+    // views/Screens.js wraps the require in a try/catch. But Metro resolves imports while
+    // building the bundle, not while running it, and the package's Android- and
+    // Apple-only files fail to resolve for webos long before that catch could run.
+    'react-native-screens': path.join(__dirname, 'js', 'react-native-screens.webos.js'),
+    // @react-navigation/elements calls useSafeAreaInsets from its header, so a navigator
+    // does not mount without this. On a television the insets really are zero - see the
+    // shim, which explains why that is an answer rather than a stub.
+    'react-native-safe-area-context': path.join(
+        __dirname, 'js', 'react-native-safe-area-context.webos.js'),
+};
+
 const config = {
     resolver: {
         platforms: ['webos', 'native', 'android', 'ios'],
@@ -53,6 +69,11 @@ const config = {
 
         resolveRequest(context, moduleName, platform) {
             if (platform === 'webos') {
+                const replacement = PLATFORM_PACKAGES[moduleName];
+                if (replacement) {
+                    return {type: 'sourceFile', filePath: replacement};
+                }
+
                 const from = context.originModulePath || '';
                 for (const [suffix, replacement] of Object.entries(PLATFORM_MODULES)) {
                     const importedAsRelative =
