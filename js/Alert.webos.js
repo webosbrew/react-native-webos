@@ -1,0 +1,164 @@
+/**
+ * Alert for webOS.
+ *
+ * React Native's Alert is native on both platforms it supports, and its `alert` does
+ * literally nothing anywhere else: `Libraries/Alert/Alert.js` branches on `Platform.OS`,
+ * calls `Alert.prompt` for ios, `NativeDialogManagerAndroid` for android, and falls off the
+ * end otherwise. An app that reports a failure with `Alert.alert('Could not sign in', ...)`
+ * therefore reports nothing at all, and nothing in the log says so - which is the worst
+ * shape a gap can have.
+ *
+ * webOS has its own dialog, `luna://com.webos.notification/createAlert`, and it looks right
+ * because it is the one the television uses for its own questions. It is not used here, for
+ * one reason: the subscription answers with an alert id and never with the button pressed.
+ * A button's `onclick` is a luna URI, so hearing the answer would mean the app registering a
+ * service on the bus to be called back on - a second binary in the ipk, and a role file, to
+ * deliver one integer.
+ *
+ * So the dialog is React, mounted into every root by the wrapper js/setup.js installs. It
+ * costs an app nothing, it is focusable by the platform's own focus model - which is what
+ * makes it usable with a remote at all - and the callbacks are ordinary JavaScript.
+ */
+import * as React from 'react';
+import {Pressable, Text, View} from 'react-native';
+
+// Module state, because Alert.alert is imperative and can be called from anywhere - an
+// event handler, a promise rejection, a native event - with no component in sight.
+let show = null;
+const pending = [];
+
+export function registerAlertHost(setter) {
+    show = setter;
+    // Anything raised before the first root mounted. Rare, but an alert lost because it was
+    // early is exactly the kind of thing that gets blamed on the platform.
+    while (show && pending.length > 0) {
+        show(pending.shift());
+    }
+}
+
+function raise(config) {
+    if (show) {
+        show(config);
+    } else {
+        pending.push(config);
+    }
+}
+
+const Alert = {
+    alert(title, message, buttons, options) {
+        raise({
+            title,
+            message,
+            buttons: buttons && buttons.length > 0 ? buttons : [{text: 'OK'}],
+            options,
+        });
+    },
+
+    // iOS-only in React Native, and text entry in a dialog on a television means the
+    // on-screen keyboard over the top of a dialog over the top of an app. Refused rather
+    // than half-built: an app that needs a value should ask for it on a screen.
+    prompt(title, message, callbackOrButtons, type, defaultValue, keyboardType, options) {
+        console.warn(
+            'Alert.prompt is not implemented on webOS; use a <TextInput> on a screen.',
+        );
+        Alert.alert(title, message, Array.isArray(callbackOrButtons) ? callbackOrButtons : undefined, options);
+    },
+};
+
+function Button({button, onDone}) {
+    const [focused, setFocused] = React.useState(false);
+    const destructive = button.style === 'destructive';
+    return (
+        <Pressable
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onPress={() => {
+                onDone();
+                if (button.onPress) {
+                    button.onPress();
+                }
+            }}
+            style={{
+                minWidth: 200, height: 68, paddingLeft: 28, paddingRight: 28,
+                marginLeft: 12, borderRadius: 10, borderWidth: 2, justifyContent: 'center',
+                borderColor: focused ? '#ffffff' : '#30363d',
+                backgroundColor: focused ? '#1f6feb' : '#21262d',
+            }}>
+            <Text
+                style={{
+                    fontSize: 24, textAlign: 'center',
+                    color: destructive ? '#f85149' : '#ffffff',
+                }}>
+                {button.text ?? 'OK'}
+            </Text>
+        </Pressable>
+    );
+}
+
+/**
+ * Mounted once per root by the wrapper in js/setup.js. Renders nothing until something is
+ * raised, so an app that never calls Alert pays for one null render.
+ */
+export function AlertHost() {
+    const [current, setCurrent] = React.useState(null);
+
+    React.useEffect(() => {
+        registerAlertHost(setCurrent);
+        return () => registerAlertHost(null);
+    }, []);
+
+    if (current == null) {
+        return null;
+    }
+
+    const dismiss = () => setCurrent(null);
+
+    return (
+        // Positioned over everything and covering the whole screen: the platform's focus
+        // model confines focus to the frontmost view that covers the television, which is
+        // what stops the remote reaching the app behind this while it is up.
+        //
+        // collapsable={false} is what makes that work rather than an optimisation to skip.
+        // React Native flattens a view that only groups its children, so without it this
+        // scrim is removed and the dialog's buttons become siblings of the app's - there is
+        // no scope left to confine focus to, and the remote keeps reaching the screen
+        // underneath while a dialog covers it.
+        <View
+            collapsable={false}
+            style={{
+                position: 'absolute', left: 0, top: 0, right: 0, bottom: 0,
+                backgroundColor: 'rgba(1, 4, 9, 0.72)',
+                alignItems: 'center', justifyContent: 'center',
+            }}>
+            <View
+                style={{
+                    minWidth: 760, maxWidth: 1200, paddingLeft: 44, paddingRight: 44,
+                    paddingTop: 36, paddingBottom: 32,
+                    borderRadius: 16, borderWidth: 1, borderColor: '#30363d',
+                    backgroundColor: '#161b22',
+                }}>
+                {current.title ? (
+                    <Text style={{fontSize: 34, color: '#ffffff', marginBottom: 12}}>
+                        {current.title}
+                    </Text>
+                ) : null}
+                {current.message ? (
+                    <Text style={{fontSize: 24, color: '#c9d1d9', marginBottom: 28}}>
+                        {current.message}
+                    </Text>
+                ) : null}
+                <View style={{flexDirection: 'row', justifyContent: 'flex-end'}}>
+                    {current.buttons.map((button, index) => (
+                        <Button
+                            key={`${button.text ?? 'OK'}-${index}`}
+                            button={button}
+                            onDone={dismiss}
+                        />
+                    ))}
+                </View>
+            </View>
+        </View>
+    );
+}
+
+export default Alert;

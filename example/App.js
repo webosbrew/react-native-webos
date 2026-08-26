@@ -3,7 +3,7 @@
 // has no component to re-render there - and metro reloads the whole app instead. Keeping
 // the entry point to one line is what makes an edit here arrive without a restart.
 import React, {useEffect, useRef, useState} from 'react';
-import {Animated, AppState, BackHandler, Easing, Linking, Pressable, Text, View} from 'react-native';
+import {Alert, Animated, AppState, BackHandler, Easing, Linking, Pressable, Text, View} from 'react-native';
 
 function Button({label, onPress}) {
     const [focused, setFocused] = useState(false);
@@ -138,6 +138,17 @@ function App() {
                     depthRef.current += 1;
                     setDepth(depthRef.current);
                 }}
+            />
+            <Button
+                label="Ask something"
+                onPress={() =>
+                    Alert.alert('Delete this recording?',
+                                'It will not be possible to watch it again.', [
+                                    {text: 'Cancel'},
+                                    {text: 'Delete', style: 'destructive',
+                                     onPress: () => setLinkResult('deleted')},
+                                ])
+                }
             />
             <Button label="Open reactnative.dev in the browser" onPress={open} />
             <Text style={{fontSize: 22, color: '#8b949e'}}>{linkResult}</Text>

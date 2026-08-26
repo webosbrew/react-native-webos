@@ -118,6 +118,19 @@ void FocusManager::settleFocusAfterTransaction() {
     QQuickItem *branch = topmostFocusBranch();
 
     auto *focused = viewForTag(focusedTag_);
+    if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
+        fprintf(stderr, "[focus] transaction: root children=%d branch=%gx%g focused=%d\n",
+                rootItem_ != nullptr ? rootItem_->childItems().size() : -1,
+                branch != nullptr ? branch->width() : -1,
+                branch != nullptr ? branch->height() : -1,
+                static_cast<int>(focusedTag_));
+        if (rootItem_ != nullptr) {
+            for (auto *child : rootItem_->childItems()) {
+                fprintf(stderr, "[focus]   child %gx%g at %g,%g visible=%d\n", child->width(),
+                        child->height(), child->x(), child->y(), child->isVisible() ? 1 : 0);
+            }
+        }
+    }
     if (focused != nullptr && focused->isFocusable() &&
         (branch == nullptr || isUnder(focused, branch))) {
         // A viewer who moved the highlight keeps it, whatever else the app re-renders -
@@ -125,7 +138,9 @@ void FocusManager::settleFocusAfterTransaction() {
         return;
     }
 
-    focusedTag_ = 0;
+    // Not cleared first: focus() is what tells the view losing focus that it has, and
+    // clearing this beforehand leaves it with no one to blur. The visible symptom is two
+    // controls wearing a focus ring at once - the one behind a dialog, and the one in it.
     const Tag first = findFirstFocusable(branch);
     if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
         fprintf(stderr, "[focus] root children=%d branch=%gx%g first=%d\n",

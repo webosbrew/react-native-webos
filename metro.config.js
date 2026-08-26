@@ -25,6 +25,11 @@ const PLATFORM_MODULES = {
     // and leaves its native component undefined for anything that is not android or ios,
     // so the whole component is replaced rather than a module beneath it.
     'Libraries/Components/TextInput/TextInput': path.join(__dirname, 'js', 'TextInput.webos.js'),
+    // Alert.alert does nothing at all off iOS and Android - Alert.js branches on
+    // Platform.OS and falls off the end - so an app reporting a failure reports it to
+    // nobody, silently. js/Alert.webos.js says why the dialog is React rather than the
+    // television's own.
+    'Libraries/Alert/Alert': path.join(__dirname, 'js', 'Alert.webos.js'),
     // Neither has a cross-platform native view: ReactCommon carries an androidswitch and
     // an iosswitch and nothing else, and ActivityIndicator covers UIActivityIndicatorView
     // and Android's ProgressBar. Both are drawn here out of <View> and <Animated.View>,
