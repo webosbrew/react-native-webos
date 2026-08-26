@@ -8,6 +8,6 @@
   "icon": "icon.png",
   "iconColor": "@IPK_COLOR@",
   "noSplashOnLaunch": true,
-  "nativeLifeCycleInterfaceVersion": 2,
+  "nativeLifeCycleInterfaceVersion": @IPK_LIFECYCLE_VERSION@,
   "bgColor": "@IPK_COLOR@"
 }

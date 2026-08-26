@@ -25,7 +25,8 @@
 set(WEBOS_PACKAGE_MODULE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
 function(webos_add_ipk)
-    cmake_parse_arguments(IPK "" "TARGET;APPID;TITLE;VERSION;ICON;COLOR;WEBOS_VERSIONS;ASSETS"
+    cmake_parse_arguments(IPK ""
+            "TARGET;APPID;TITLE;VERSION;ICON;COLOR;WEBOS_VERSIONS;ASSETS;LIFECYCLE_VERSION"
             "BUNDLE_LIBS;MEDIA" ${ARGN})
 
     if (NOT IPK_TARGET OR NOT IPK_APPID OR NOT IPK_TITLE)
@@ -44,6 +45,13 @@ function(webos_add_ipk)
     endif ()
     if (NOT IPK_COLOR)
         set(IPK_COLOR "#1f6feb")
+    endif ()
+    # webOS' native lifecycle interface. Version 2 lets SAM pause an app and bring it back
+    # rather than killing and relaunching it, which for React Native is the difference
+    # between resuming and re-evaluating the whole bundle. Version 1 exists because some
+    # apps need it - the platform reads whichever is declared and adapts.
+    if (NOT IPK_LIFECYCLE_VERSION)
+        set(IPK_LIFECYCLE_VERSION 2)
     endif ()
 
     set(_stage "${CMAKE_CURRENT_BINARY_DIR}/staging-${IPK_TARGET}")

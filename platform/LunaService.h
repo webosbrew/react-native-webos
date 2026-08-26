@@ -38,7 +38,9 @@ class LunaService : public QObject, public TurboModule {
 public:
     static constexpr std::string_view kModuleName = "LunaService";
 
-    explicit LunaService(std::shared_ptr<CallInvoker> jsInvoker);
+    // interfaceVersion is what the app declared in appinfo.json, read back from webOS
+    // rather than assumed - an app that must run under version 1 can ask and adapt.
+    LunaService(std::shared_ptr<CallInvoker> jsInvoker, int interfaceVersion);
     ~LunaService() override;
 
     facebook::jsi::Value get(facebook::jsi::Runtime &runtime,
@@ -48,6 +50,12 @@ public:
     // browser, say. No runtime is involved, so this is safe to call from anywhere the main
     // thread runs.
     static void callWithoutRuntime(const std::string &uri, const std::string &payload);
+
+    // A blocking call, for the few questions that must be answered before anything else
+    // can proceed - the app's own lifecycle interface version, above all. Returns the raw
+    // JSON reply, or an empty string if the call failed or timed out.
+    static std::string callSync(const std::string &uri, const std::string &payload,
+                                int timeoutMs = 2000);
 
     // A standing subscription, for the platform's own use. webOS reports app lifecycle this
     // way and there is no other way to hear it: pressing Home hands the surface to another
@@ -67,9 +75,10 @@ protected:
     bool event(QEvent *event) override;
 
 private:
-
     void call(jsi::Runtime &runtime, const std::string &uri, const std::string &payload,
               jsi::Function resolve, jsi::Function reject);
+
+    int interfaceVersion_{1};
 };
 
 }  // namespace facebook::react::webos

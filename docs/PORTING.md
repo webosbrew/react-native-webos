@@ -784,41 +784,75 @@ only one is an app switch: `LEFTMETA` (125, the launcher) backgrounds the app, w
 lifecycle test built on HOMEPAGE proves nothing and looks like a bug in the app.
 
 **An app must register for SAM's lifecycle, or it is killed and restarted on every
-return.** This is the part worth getting right, and it took two wrong conclusions to find.
+return.** This is the part worth getting right, and it took three wrong conclusions to
+find.
 
-By default SAM has no way to tell a running native app to come forward, so it launches a
+Unregistered, SAM has no way to tell a running native app to come forward, so it launches a
 fresh process - which for React Native means paying the whole startup cost again, bundle
-evaluation included, and losing every piece of state the app held. Two things fix it:
+evaluation included, and losing every piece of state the app held. **Registering is what
+fixes that, and either interface version will do it**: measured on both, the process is
+reused and the pid is unchanged across background and return.
 
-```json
-"nativeLifeCycleInterfaceVersion": 2
+**The version is the app's choice, and the platform reads it rather than deciding it.**
+Some apps must use version 1. `appinfo.json` declares it, and webOS will say what an app
+declared:
+
+```
+luna://com.webos.applicationManager/getAppInfo   {"id": "<appId>"}
+   -> appInfo.nativeLifeCycleInterfaceVersion   (absent means 1)
 ```
 
-in `appinfo.json`, and registering with the method SAM asks for. It says which one in the
-launch arguments it passes as **argv[1]**:
+That query is the right source, and SAM's launch arguments are not. SAM does name the
+method in the JSON it passes as argv[1], but only when SAM is what started the app - run it
+any other way and it would register with the wrong interface and hear nothing for the rest
+of its life. `SDL-webOS` solved this first and asks `getAppInfo`; so does this.
 
-```json
-{"event":"launch","appId":"...","interfaceVersion":2,"interfaceMethod":"registerApp",...}
+The two interfaces differ in three ways, and a platform has to handle both:
+
+| | version 1 | version 2 |
+|---|---|---|
+| register with | `registerNativeApp` | `registerApp` |
+| event field | `message` | `event` |
+| events | `registered`, `relaunch` | `registered`, `relaunch`, `pause`, `close` |
+
+Registering with the wrong method is refused - `"wrong_version_interface_on_register"` in
+`/var/log/messages` - and then nothing arrives and the restarts continue silently. Reading
+only one of the two field names is the same failure with no log line at all.
+
+Version 1 has no `pause`, which is why `AppState` is driven by the `getForegroundAppInfo`
+subscription rather than by lifecycle events: that works under both, and an app under
+version 1 still learns it lost the screen.
+
+An app can ask which interface it is running under, because the two behave differently:
+
+```js
+NativeModules.LunaService.nativeLifeCycleInterfaceVersion   // 1 or 2
 ```
 
-Version 2 is `registerApp`; version 1 is `registerNativeApp`. Registering with the wrong one
-is refused - `"reason":"wrong_version_interface_on_register"` in `/var/log/messages` - and
-then nothing arrives and the app is silently restarted forever. Subscribing to
-`luna://com.webos.applicationManager/registerApp` delivers `relaunch`, `pause` and `close`.
+`webos_add_ipk(... LIFECYCLE_VERSION 1)` packages an app under the older one. Both are
+exercised here rather than assumed: `rn-example` runs under 2 and `rn-official` under 1.
 
-With that in place the process is reused: same pid across background and return, measured.
+**Who the app is comes from the environment.** SAM sets `APPID` for every app it launches,
+and that is the only source that is right for whichever binary is running - two apps built
+from one `main.cpp` with a hard-coded id means one of them asking webOS about the other,
+and getting the other's lifecycle interface back. That happened here.
 
-**On relaunch the app must show its own window.** Nothing else will: it was paused, not
-restarted, so the surface stays hidden and the viewer looks at the home screen while a
-perfectly healthy process reports itself active. `showFullScreen()`, `raise()` and
-`requestActivate()` on the relaunch event.
+**On relaunch the app must show its own window.** Nothing else will: under version 2 it was
+paused rather than restarted, so the surface stays hidden and the viewer looks at the home
+screen while a perfectly healthy process reports itself active. `showFullScreen()`,
+`raise()` and `requestActivate()` on the relaunch event.
 
 **Leave without unwinding.** `app.exec()` returns cleanly and then the destructors crash -
 a ReactInstance holding a Hermes runtime that C++ still references, a Qt scene graph, a
 thread pool, in an order nothing agrees on. On webOS that is not invisible: it is a fault
 dialog in front of a viewer who just closed an app. `_exit()` after the loop, which is how
-Android and iOS end a React Native process too - the OS kills it rather than the app
-unwinding. Verified: no fault report on close.
+Android and iOS end a React Native process too. Verified: no fault report on close.
+
+**libhelpers passes the `HContext`, not the userdata.** Its callbacks are declared
+`(LSHandle*, LSMessage*, HContext*)` and the owner is read from `context->userdata`.
+Casting that third argument straight to the owning struct appears to work whenever
+`HContext` happens to be the struct's first member - which it was here, twice, until a
+third callee stored something else in `userdata` and the same cast crashed at startup.
 
 `Linking.openURL` asks the application manager to launch `com.webos.app.browser` with the
 address as a parameter - there is no `xdg-open` on a television, and no way for an app to

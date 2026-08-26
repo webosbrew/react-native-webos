@@ -12,6 +12,7 @@
 #include "QtEventLoop.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QByteArray>
 #include "WebOSEventBeat.h"
 
 #include <NativeComponentRegistryBinding.h>
@@ -162,6 +163,15 @@ ReactHost::ReactHost(QQuickItem *rootItem)
     QObject::connect(frameTimer, &QTimer::timeout, messageQueueThread_.get(), [this]() { tick(); });
     frameTimer->start();
 
+    // Who this app is. SAM puts it in the environment of every app it launches, which is
+    // the only source that is right for whichever binary happens to be running - a
+    // hard-coded id means one app asking webOS about another, and getting another app's
+    // lifecycle interface back.
+    const QByteArray launchedAppId = qgetenv("APPID");
+    if (!launchedAppId.isEmpty()) {
+        appId_ = launchedAppId.toStdString();
+    }
+
     installBindings();
     watchApplicationState();
     registerWithLifeCycle();
@@ -201,7 +211,8 @@ void ReactHost::installBindings() {
                                 return std::make_shared<Appearance>(callInvoker);
                             }
                             if (name == LunaService::kModuleName) {
-                                return std::make_shared<LunaService>(callInvoker);
+                                return std::make_shared<LunaService>(callInvoker,
+                                                                     lifeCycleVersion_);
                             }
                             if (name == Networking::kModuleName) {
                                 return std::make_shared<Networking>(
@@ -266,10 +277,7 @@ void ReactHost::setLaunchArguments(const std::string &json) {
     }
     try {
         const auto arguments = folly::parseJson(json);
-        if (const auto *method = arguments.get_ptr("interfaceMethod");
-            method != nullptr && method->isString()) {
-            lifeCycleMethod_ = method->getString();
-        }
+        // The launch parameters, which is where a deep link arrives.
         if (const auto *parameters = arguments.get_ptr("parameters");
             parameters != nullptr && parameters->isObject()) {
             launchParameters_ = *parameters;
@@ -279,51 +287,72 @@ void ReactHost::setLaunchArguments(const std::string &json) {
     }
 }
 
+int ReactHost::lifeCycleInterfaceVersion() const {
+    return lifeCycleVersion_;
+}
+
 void ReactHost::registerWithLifeCycle() {
-    // SAM's native lifecycle, version 2. Without this an app is *killed and restarted*
-    // every time the viewer comes back to it: SAM's version 1 policy has no way to tell a
-    // running native app to come forward, so it launches a fresh process. With it, SAM
-    // sends events to the running app instead - which is the difference between returning
-    // to an app in a few milliseconds and paying the whole startup cost again, React
-    // Native's bundle evaluation included.
+    // Ask webOS what this app declared, rather than assuming. SAM does name the method in
+    // the launch arguments, but only when SAM is what started the app - and an app run any
+    // other way would then register with the wrong interface and hear nothing for the rest
+    // of its life. The app's own manifest is the authority, and asking for it is one call.
     //
-    // The other half is `"nativeLifeCycleInterfaceVersion": 2` in appinfo.json; SAM refuses
-    // the registration if the two disagree.
-    // The method depends on the interface version, and SAM says which one it expects in
-    // the launch arguments rather than leaving it to be guessed: version 2 is `registerApp`
-    // and version 1 is `registerNativeApp`. Registering with the wrong one is refused with
-    // "wrong_version_interface_on_register", after which the app is simply never told
-    // anything and is killed and restarted on every return.
+    // This follows SDL-webOS, which solved the same problem first.
+    const std::string appInfo = LunaService::callSync(
+            "luna://com.webos.applicationManager/getAppInfo", R"({"id":")" + appId_ + R"("})");
+    lifeCycleVersion_ = 1;
+    try {
+        if (!appInfo.empty()) {
+            const auto reply = folly::parseJson(appInfo);
+            if (const auto *info = reply.get_ptr("appInfo")) {
+                if (const auto *version = info->get_ptr("nativeLifeCycleInterfaceVersion");
+                    version != nullptr && version->isInt()) {
+                    lifeCycleVersion_ = static_cast<int>(version->getInt());
+                }
+            }
+        }
+    } catch (const std::exception &failure) {
+        fprintf(stderr, "[lifecycle] getAppInfo not understood: %s\n", failure.what());
+    }
+
+    // Absent means 1. An app that says nothing gets the old behaviour, which is the one
+    // thing that must not change under it.
+    const bool version2 = lifeCycleVersion_ == 2;
+    const std::string uri = version2
+                            ? "luna://com.webos.applicationManager/registerApp"
+                            : "luna://com.webos.applicationManager/registerNativeApp";
+    fprintf(stderr, "[lifecycle] interface version %d, registering with %s\n", lifeCycleVersion_,
+            version2 ? "registerApp" : "registerNativeApp");
+
     LunaService::subscribe(
-            "luna://com.webos.applicationManager/" + lifeCycleMethod_, R"({"subscribe":true})",
-            messageQueueThread_.get(), [this](const std::string &json) {
+            uri, R"({"id":")" + appId_ + R"("})", messageQueueThread_.get(),
+            [this, version2](const std::string &json) {
                 try {
                     const auto reply = folly::parseJson(json);
-                    const auto *event = reply.get_ptr("event");
-                    if (event == nullptr || !event->isString()) {
+                    // The two interfaces do not even name the field the same way: version 1
+                    // reports `message`, version 2 reports `event`. Reading only one of
+                    // them is a platform that silently ignores half the world's apps.
+                    const auto *field = reply.get_ptr(version2 ? "event" : "message");
+                    if (field == nullptr || !field->isString()) {
                         return;
                     }
-                    const std::string name = event->getString();
-                    // Kept: these four events are the whole of an app's life on webOS, and
-                    // the log is the only place they are visible.
+                    const std::string name = field->getString();
                     fprintf(stderr, "[lifecycle] %s\n", name.c_str());
+
                     if (name == "relaunch") {
-                        // The viewer came back. Under this interface the app was paused
-                        // rather than killed, so nothing raises the window but the app.
+                        // Under either version the app must raise its own window; under
+                        // version 1 it was restarted, under version 2 merely paused.
                         if (onRelaunch_) {
                             onRelaunch_();
                         }
-                        // Parameters ride along, which is how a deep link reaches an app
-                        // that was already running.
                         setApplicationActive(true);
                         if (const auto *parameters = reply.get_ptr("parameters")) {
                             emitDeviceEvent("webosRelaunch", *parameters);
                         }
                     } else if (name == "pause") {
+                        // Version 2 only. Version 1 has no pause: the app is killed.
                         setApplicationActive(false);
                     } else if (name == "close") {
-                        // SAM is asking, not telling; an app that ignores this is killed
-                        // shortly afterwards anyway.
                         emitDeviceEvent("webosClose", folly::dynamic::object());
                         QCoreApplication::quit();
                     }
@@ -369,10 +398,9 @@ bool ReactHost::openUrl(const std::string &url) {
     if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
         return false;
     }
-    auto luna = std::make_shared<LunaService>(nullptr);
     // Fire and forget: Linking.openURL resolves when the request was made, not when the
     // browser finished starting, which is also what the other platforms promise.
-    luna->callWithoutRuntime("luna://com.webos.applicationManager/launch",
+    LunaService::callWithoutRuntime("luna://com.webos.applicationManager/launch",
                              "{\"id\":\"com.webos.app.browser\",\"params\":{\"target\":\"" +
                                      url + "\"}}");
     return true;

@@ -6,7 +6,10 @@
 
 #include <webos-helpers/libhelpers.h>
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
 #include <utility>
 
 namespace facebook::react::webos {
@@ -25,8 +28,14 @@ namespace {
 
 // Runs on whichever thread libhelpers carries replies on, so it may not touch the runtime;
 // it copies the payload and hands the rest to the main thread.
-bool onReply(LSHandle * /*handle*/, LSMessage *message, void *userdata) {
-    auto *pending = static_cast<LunaService::PendingCall *>(userdata);
+// libhelpers passes the HContext, not the userdata, as the third argument - its own
+// callbacks are declared (LSHandle*, LSMessage*, HContext*). Casting that pointer straight
+// to the owning struct only works while HContext happens to be its first member, which is
+// the sort of thing that works until someone reorders a field. Read `userdata` from the
+// context, which is what it is for.
+bool onReply(LSHandle * /*handle*/, LSMessage *message, void *rawContext) {
+    auto *context = static_cast<HContext *>(rawContext);
+    auto *pending = static_cast<LunaService::PendingCall *>(context->userdata);
     const char *payload = HLunaServiceMessage(message);
     std::string body = payload != nullptr ? payload : "{}";
 
@@ -76,8 +85,9 @@ struct Subscription {
     std::function<void(const std::string &)> onMessage;
 };
 
-bool onSubscriptionMessage(LSHandle * /*handle*/, LSMessage *message, void *userdata) {
-    auto *subscription = static_cast<Subscription *>(userdata);
+bool onSubscriptionMessage(LSHandle * /*handle*/, LSMessage *message, void *rawContext) {
+    auto *context = static_cast<HContext *>(rawContext);
+    auto *subscription = static_cast<Subscription *>(context->userdata);
     const char *payload = HLunaServiceMessage(message);
     std::string body = payload != nullptr ? payload : "{}";
 
@@ -90,6 +100,49 @@ bool onSubscriptionMessage(LSHandle * /*handle*/, LSMessage *message, void *user
 }
 
 }  // namespace
+
+std::string LunaService::callSync(const std::string &uri, const std::string &payload,
+                                 int timeoutMs) {
+    // libhelpers answers on its own thread, so this waits on a condition variable rather
+    // than spinning the Qt event loop - which may not be running yet when this is called.
+    struct SyncCall {
+        HContext context{};
+        std::mutex mutex;
+        std::condition_variable ready;
+        std::string reply;
+        bool answered{false};
+    };
+    auto call = std::make_shared<SyncCall>();
+
+    call->context.callback = [](LSHandle *, LSMessage *message, void *rawContext) -> bool {
+        auto *context = static_cast<HContext *>(rawContext);
+        auto *shared = static_cast<std::shared_ptr<SyncCall> *>(context->userdata);
+        const char *payload = HLunaServiceMessage(message);
+        {
+            std::lock_guard<std::mutex> lock((*shared)->mutex);
+            (*shared)->reply = payload != nullptr ? payload : "";
+            (*shared)->answered = true;
+        }
+        (*shared)->ready.notify_all();
+        return true;
+    };
+    // Held by the callback, released when this returns - the call is one-shot, so the
+    // pointer cannot outlive the wait below.
+    auto *holder = new std::shared_ptr<SyncCall>(call);
+    call->context.userdata = holder;
+    call->context.multiple = 0;
+    call->context.pub = 1;
+
+    if (HLunaServiceCall(uri.c_str(), payload.c_str(), &call->context) < 0) {
+        delete holder;
+        return {};
+    }
+
+    std::unique_lock<std::mutex> lock(call->mutex);
+    call->ready.wait_for(lock, std::chrono::milliseconds(timeoutMs),
+                         [&call]() { return call->answered; });
+    return call->reply;
+}
 
 void LunaService::subscribe(const std::string &uri, const std::string &payload, QObject *owner,
                             std::function<void(const std::string &json)> onMessage) {
@@ -108,8 +161,9 @@ void LunaService::subscribe(const std::string &uri, const std::string &payload, 
     }
 }
 
-LunaService::LunaService(std::shared_ptr<CallInvoker> jsInvoker)
-    : TurboModule(std::string(kModuleName), std::move(jsInvoker)) {}
+LunaService::LunaService(std::shared_ptr<CallInvoker> jsInvoker, int interfaceVersion)
+    : TurboModule(std::string(kModuleName), std::move(jsInvoker)),
+      interfaceVersion_(interfaceVersion) {}
 
 LunaService::~LunaService() = default;
 
@@ -138,7 +192,16 @@ void LunaService::call(jsi::Runtime &runtime, const std::string &uri, const std:
 }
 
 jsi::Value LunaService::get(jsi::Runtime &runtime, const jsi::PropNameID &name) {
-    if (name.utf8(runtime) != "call") {
+    const std::string property = name.utf8(runtime);
+
+    // Not a method: an app can ask which lifecycle interface it is running under, because
+    // the two behave differently and an app may need to know. Under version 1 it is
+    // restarted on every return; under version 2 it is paused and resumed.
+    if (property == "nativeLifeCycleInterfaceVersion") {
+        return jsi::Value(interfaceVersion_);
+    }
+
+    if (property != "call") {
         return jsi::Value::undefined();
     }
 

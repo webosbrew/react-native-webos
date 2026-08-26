@@ -56,6 +56,10 @@ public:
     // What luna registers this app as, which is what the bus checks calls against.
     void setAppId(std::string appId) { appId_ = std::move(appId); }
 
+    // Which lifecycle interface this app declared - 1 or 2. Apps differ, and some must
+    // use 1, so the platform reads it rather than deciding it.
+    int lifeCycleInterfaceVersion() const;
+
     // SAM hands a native app its launch arguments as argv[1], a JSON object carrying the
     // lifecycle interface to register with and whatever parameters the launch came with -
     // a deep link, most usefully. Set this before loading a bundle.
@@ -116,7 +120,7 @@ private:
     std::string appId_{"org.webosbrew.rn.example"};
     // Which method SAM expects for registration. It says so itself in the launch
     // arguments, and guessing costs an app the ability to be relaunched at all.
-    std::string lifeCycleMethod_{"registerApp"};
+    int lifeCycleVersion_{1};
     folly::dynamic launchParameters_ = folly::dynamic::object();
     // Shared rather than held by value: the TurboModule provider is installed before any
     // bundle is loaded, and SourceCode is asked for the path long afterwards.

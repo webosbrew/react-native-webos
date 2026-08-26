@@ -90,7 +90,11 @@ int main(int argc, char *argv[]) {
     // exists after the platform window does, and SAM expires an app whose surface has no
     // appId after 30 seconds - "fullscreen app, but expired" in /var/log/messages.
     window.create();
-    webos::setAppId(&window, QStringLiteral("org.webosbrew.rn.example"));
+    // The same id SAM launched this binary under; the surface and the service bus must
+    // agree, and hard-coding one of them makes a second app in the same tree wrong.
+    const QByteArray appId = qgetenv("APPID");
+    webos::setAppId(&window, appId.isEmpty() ? QStringLiteral("org.webosbrew.rn.example")
+                                             : QString::fromUtf8(appId));
     webos::setKeyMask(&window, webos::KeyMaskDefault);
 
     facebook::react::webos::ReactHost host(window.contentItem());
