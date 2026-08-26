@@ -235,6 +235,11 @@ QImage WebOSView::paintBackground() const {
             SharedColor color;
         };
         const Edge edges[4] = {
+                // Known limitation, found by RNTester's ActivityIndicator example: these
+                // are axis-aligned rectangles, so a border with per-side colours or widths
+                // loses its radius. A ring with a transparent top - which is how a spinner
+                // is drawn - comes out square. Doing it properly means four arc wedges cut
+                // from the rounded path rather than four rectangles.
                 {{0, 0, bounds.width(), widths.top}, borderMetrics_.borderColors.top},
                 {{0, bounds.height() - widths.bottom, bounds.width(), widths.bottom},
                  borderMetrics_.borderColors.bottom},

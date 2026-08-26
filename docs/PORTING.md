@@ -1288,6 +1288,57 @@ wrong registers and corrupts the stack quietly.
 `probes/p8-video` is the standalone version - Qt and libhelpers, no React Native - which is
 how the export and the window id were proven before any of Fabric was involved.
 
+## RNTester, React Native's own gallery
+
+`example-rntester/` runs **RNTester** - the app React Native's own team uses to exercise
+everything it ships, and the closest thing the project has to a conformance suite for the
+JavaScript side. It is not published to npm, so it comes from a sparse checkout of the
+monorepo at the version this port pins:
+
+```sh
+git clone --depth 1 --branch v0.86.3 --filter=blob:none --sparse \
+    https://github.com/facebook/react-native.git rn-src
+cd rn-src && git sparse-checkout set packages/rn-tester
+scripts/make-rntester-list.py <path to rn-src>
+```
+
+Three things were needed, none of them adaptations of the examples themselves:
+
+**An example list.** RNTester ships `RNTesterList.android.js` and `RNTesterList.ios.js` and
+nothing else, so a third platform has to say which examples apply to it.
+`scripts/make-rntester-list.py` generates one from the **intersection** of those two: an
+example both Android and Apple run depends on React Native rather than on either platform,
+which makes it a fair thing to hold this port to. It then drops two kinds that the
+intersection still lets through - examples whose only implementations are `.android.js` and
+`.ios.js` (TextExample, TextInputExample), and examples that demonstrate a custom native
+component by reaching into rn-tester's own native packages. That leaves **22 components and
+40 APIs**.
+
+**Metro pointed outside the tree.** `watchFolders` for the checkout, and `nodeModulesPaths`
+so that sources outside this project find its dependencies rather than looking beside
+themselves.
+
+**An entry point**, because upstream registers `RNTesterApp` and this platform starts
+`WebOSExample`.
+
+It runs: the component list, the search field, the Components/Playground/APIs tabs, and
+examples that open when the remote's OK is pressed. First mount at 3.7 s with 60 views,
+against 228 ms for the example app - RNTester is a much larger tree, and this is a
+development bundle.
+
+### What it found immediately
+
+**`Image.getSize` and `Image.prefetch` were still rejecting**, long after the ImageLoader
+TurboModule that implements them existed. They were stubbed early, the module arrived later,
+and nothing connected the two. Fixed - which is a good argument for running somebody else's
+test suite rather than one's own.
+
+**Border radius is lost when a border is not uniform.** `WebOSView` paints a non-uniform
+border - different colours or widths per side - as four axis-aligned rectangles, which
+discards the corner radii. RNTester's ActivityIndicator example draws exactly that: a ring
+with `borderTopColor: transparent`, which comes out as a square with a gap in it. Doing it
+properly means four arc wedges cut from the rounded path. Open.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers

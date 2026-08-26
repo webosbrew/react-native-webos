@@ -17,6 +17,7 @@ import * as React from 'react';
 
 import ImageViewNativeComponent from 'react-native/Libraries/Image/ImageViewNativeComponent';
 import resolveAssetSource from 'react-native/Libraries/Image/resolveAssetSource';
+import NativeImageLoader from 'react-native/src/private/specs_DEPRECATED/modules/NativeImageLoaderAndroid';
 import StyleSheet from 'react-native/Libraries/StyleSheet/StyleSheet';
 import flattenStyle from 'react-native/Libraries/StyleSheet/flattenStyle';
 
@@ -57,11 +58,32 @@ const Image = React.forwardRef((props, forwardedRef) => {
 Image.displayName = 'Image';
 Image.resolveAssetSource = resolveAssetSource;
 
-// Both of these ask the platform to fetch and decode an image before it is displayed, off
-// the thread that draws. That machinery does not exist yet, so they reject rather than
-// quietly never settling.
-Image.getSize = () => Promise.reject(new Error('Image.getSize is not implemented on webOS'));
-Image.prefetch = () => Promise.reject(new Error('Image.prefetch is not implemented on webOS'));
-Image.queryCache = () => Promise.resolve({});
+// These ask the platform to fetch and decode an image without displaying it, off the thread
+// that draws - which is what platform/ImageLoader.cpp already does for <Image> itself. The
+// ImageLoader TurboModule is the same decoder behind a promise; getSize resolves with the
+// dimensions the decoder found, and prefetch warms the same cache a later <Image> reads.
+//
+// RNTester found these still rejecting long after the module existed, which is a good
+// argument for running somebody else's test suite.
+Image.getSize = (uri, success, failure) => {
+    const size = NativeImageLoader.getSize(uri);
+    if (success) {
+        size.then(({width, height}) => success(width, height), failure);
+        return undefined;
+    }
+    return size;
+};
+
+Image.getSizeWithHeaders = (uri, headers, success, failure) => {
+    const size = NativeImageLoader.getSizeWithHeaders(uri, headers);
+    if (success) {
+        size.then(({width, height}) => success(width, height), failure);
+        return undefined;
+    }
+    return size;
+};
+
+Image.prefetch = uri => NativeImageLoader.prefetchImage(uri, 0);
+Image.queryCache = uris => NativeImageLoader.queryCache(uris);
 
 export default Image;

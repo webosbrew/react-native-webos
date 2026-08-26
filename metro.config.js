@@ -66,8 +66,15 @@ const PLATFORM_PACKAGES = {
 };
 
 const config = {
+    // RNTester lives in React Native's monorepo rather than on npm, so its sources sit
+    // outside this tree and Metro has to be told they exist.
+    watchFolders: ['/tmp/claude-1000/-home-mariotaku-Projects-webosbrew-samples/e1d39ab2-a053-434c-9ecf-8a640f90441c/scratchpad/rn-src/packages/rn-tester'],
     resolver: {
         platforms: ['webos', 'native', 'android', 'ios'],
+
+        // Sources outside this tree - RNTester's, above - look for their dependencies
+        // beside themselves and find nothing. This says where the project's are.
+        nodeModulesPaths: [path.join(__dirname, 'node_modules')],
 
         // Everything here is build output, and one of them is actively hostile to a file
         // watcher: `build/app/staging-*` is created and deleted on every ipk, so Metro
