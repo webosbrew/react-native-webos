@@ -4,11 +4,13 @@ React Native as an [out-of-tree platform](https://reactnative.dev/docs/out-of-tr
 for LG webOS TVs: Hermes and Fabric cross-compiled for the armv7 userland those TVs run,
 with no Android underneath.
 
-**Status: a TV app you can drive with the remote.** JSX, bundled by Metro, running through
+**Status: React Native's own new-app screen runs.** JSX, bundled by Metro, running through
 Hermes and React 19, mounted as QQuickItems on a 65UP7560 (webOS 6.5.2), with text measured
 and drawn by Qt, and arrow keys moving focus between `<Pressable>`s that fire `onPress` -
-none of which the app's JSX knows is happening on a television. What exists is `<View>`,
-`<Text>`, focus and press. What does not: images, scrolling, real focus handling,
+none of which the app's JSX knows is happening on a television. The test of that is not a sample written to
+flatter it but `@react-native/new-app-screen` - what `react-native init` generates -
+rendering unmodified, images and scrolling included, navigable by remote. What exists is
+`<View>`, `<Text>`, `<Image>`, `<ScrollView>`, focus and press. What does not: images, scrolling, real focus handling,
 and every native module beyond the C++ defaults. [docs/PORTING.md](docs/PORTING.md) is the
 honest ledger of which is which.
 
@@ -24,6 +26,7 @@ honest ledger of which is which.
 | Mounted, on a screen | views as QQuickItems, painting through Qt's scene graph |
 | Text | measured with QTextLayout, drawn through the scene graph |
 | Remote control | arrows move focus, OK presses - `<Pressable>` works unchanged |
+| The official screen | `@react-native/new-app-screen`, unmodified, driven by a remote |
 
 ```jsx
 <View style={{flex: 1, backgroundColor: '#101418'}}>
@@ -82,7 +85,9 @@ direction, and a TV's own Qt keeps working against it (measured, not assumed).
 ## Layout
 
 ```
-app/            main.cpp            the example app, packaged as an ipk
+app/            main.cpp            the app shell, packaged as two ipks
+example/                            a TV list - focus, press, text
+example-official/                   React Native's own new-app screen, as a test
 qt5/            CMakeLists.txt      the TV's own Qt: upstream headers, firmware symbols
 cmake/          react-native.cmake  where RN is, and its two helper modules
                 third-party.cmake   folly and friends, using RN's own recipes
@@ -115,8 +120,8 @@ painting through the scene graph from C++. Qt is on every webOS TV - LSM is itse
 Quick compositor - so the renderer costs nothing to ship, while Skia would have added 15 MB
 to a package that is 4.8 MB today.
 
-Next: `<Image>` and `<ScrollView>`, focus that remembers where it was inside a group, and
-the native modules a real app expects.
+Next: `fetch` and `<TextInput>`, focus that remembers where it was inside a group, and the
+native modules a real app expects - `Linking`, `AppState`, and webOS' own luna-service.
 
 ## What this is not
 

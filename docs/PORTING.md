@@ -483,17 +483,63 @@ evdev codes - but only for the keys the shell surface's key mask admits, which i
 `app/main.cpp` sets it. The filter does **not** accept the events: swallowing Back would
 leave no way out of the app.
 
+## Verified: React Native's own new-app screen
+
+`@react-native/new-app-screen` is what `react-native init` generates. It is packaged here
+as a second app, `org.webosbrew.rn.official`, not as a sample but as a test: a platform can
+always pass a demo written to flatter it, and this one was written by somebody else.
+
+It renders - React logo from a bundled asset, version, Hermes engine string, the whole
+Learn & Explore grid - and arrow keys move focus across that grid. Four things it needed:
+
+**`<Image>` does not exist cross-platform.** `Libraries/Image/Image.js` is a one-line
+`import Image from './Image'`, resolved by haste extension to `.android` or `.ios`; on a
+platform with neither it resolves to itself and exports `undefined`. React reports that
+many frames later as *"Element type is invalid ... but got: undefined"*, naming nothing.
+`js/Image.webos.js` is written from the shared pieces - `ImageViewNativeComponent` is
+itself cross-platform, and the C++ reads exactly two props, `source` and `resizeMode`.
+
+**`SourceCode`**, because `resolveAssetSource` resolves `require('./logo.png')` against the
+bundle's own URL. A `file://` URL is what tells `AssetSourceResolver` that assets sit
+beside the bundle - which is where `--assets-dest` puts them and where the ipk ships them.
+Without the module, `getEnforcing` throws while a module is still being evaluated, and what
+surfaces is `"WebOSExample" has not been registered`.
+
+**`DeviceInfo` and `Appearance`**, for `useWindowDimensions` and `useColorScheme`: two
+ordinary hooks that go straight to a native module. And `StatusBarManager`, which does
+nothing on a television but has to exist, because `getEnforcing` throws rather than
+degrades. A television reports 1920x1080 at scale 1 - lying about scale would make every
+layout in every app wrong by the same factor.
+
+**`<ScrollView>`, which on a TV is not a gesture.** There is no touch screen, so nothing is
+dragged: the viewer moves focus and the container scrolls only as far as it must to keep
+the focused thing visible. No velocity, no deceleration, no bounce. Fabric parents a scroll
+view's children to the scroll view itself, and Qt has no scrolling item in its public API,
+so they go into a content item the platform moves - which is what
+`WebOSView::contentParent()` exists for.
+
+One thing about the screen's own links, since it looks like a bug and is not: pressing a
+card calls `openURLInBrowser`, which `fetch`es the dev server. A packaged app has no dev
+server, so nothing happens and nothing is logged - the rejection is unhandled. The press
+itself works, which a `TouchableHighlight` inside a `ScrollView` logging its own `onPress`
+confirms.
+
 ## Not yet answered
 
 **Focus has no memory.** Moving into a group and back out starts from geometry every time,
 where a viewer expects the row they left to still be the row they return to. Nested focus
 scopes - a rail inside a page - are the same gap.
 
-**Images.** No `<Image>`: it needs an ImageManager, a decoder and a cache, and on a TV the
-interesting part is that the decode should not happen on the thread that draws.
+**Images are decoded on the thread that draws.** `QImage` loads synchronously inside
+`applyProps`, so a large image stalls a frame, and a remote one is not loaded at all. Both
+want the same missing piece: decoding somewhere else.
 
-**Scrolling.** `<ScrollView>` and `<FlatList>` are how any real TV UI shows more rows than
-fit, and neither exists.
+**`fetch` and the rest of the network.** No `Networking` module, so `fetch`, `XMLHttpRequest`
+and `WebSocket` are absent - which is also why the official screen's links do nothing.
+
+**`<FlatList>` is untested.** It is JavaScript over `<ScrollView>`, so it may already work,
+but virtualisation depends on `onScroll` and `onLayout` arriving, and this platform sends
+neither yet.
 
 **Native modules beyond the C++ defaults.** `DefaultTurboModules` answers for performance,
 feature flags, microtasks and DOM; `ExceptionsManager` and the key channel are ours.
