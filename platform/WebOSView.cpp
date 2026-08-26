@@ -42,6 +42,25 @@ bool anyBorderRadius(const BorderRadii &radii) {
            radii.bottomLeft.vertical > 0 || radii.bottomRight.vertical > 0;
 }
 
+// The hole a border leaves: the rectangle inside it, with each corner's radius reduced by
+// the border that runs along it. A corner whose radius is smaller than its border collapses
+// to a right angle, which is what a browser draws too.
+BorderRadii innerRadii(const BorderRadii &radii, const BorderWidths &widths) {
+    auto shrink = [](float radius, float width) {
+        return std::max(0.0f, radius - width);
+    };
+    BorderRadii inner{};
+    inner.topLeft = {shrink(radii.topLeft.horizontal, widths.left),
+                     shrink(radii.topLeft.vertical, widths.top)};
+    inner.topRight = {shrink(radii.topRight.horizontal, widths.right),
+                      shrink(radii.topRight.vertical, widths.top)};
+    inner.bottomRight = {shrink(radii.bottomRight.horizontal, widths.right),
+                         shrink(radii.bottomRight.vertical, widths.bottom)};
+    inner.bottomLeft = {shrink(radii.bottomLeft.horizontal, widths.left),
+                        shrink(radii.bottomLeft.vertical, widths.bottom)};
+    return inner;
+}
+
 // React Native's radii are elliptical - a horizontal and a vertical radius per corner -
 // and QPainterPath draws exactly that, so no approximation is needed.
 QPainterPath roundedPath(const QRectF &rect, const BorderRadii &radii) {
@@ -228,29 +247,51 @@ QImage WebOSView::paintBackground() const {
             painter.drawPath(roundedPath(bounds.adjusted(inset, inset, -inset, -inset), radii));
         }
     } else {
-        // Mixed borders: rectangles per edge. Corners of differing colours meet square
-        // rather than mitred, which is what the web does for a solid border anyway.
-        struct Edge {
-            QRectF rect;
+        // Mixed borders: a ring, cut into four.
+        //
+        // The ring is the rounded outline minus the rounded hole inside it, so the radii
+        // survive. Each side is then that ring intersected with a trapezium running from
+        // two outer corners to the two inner ones, which both divides the ring where the
+        // colours change and mitres the corners where they meet - the same construction a
+        // browser uses.
+        //
+        // Rectangles per edge would be simpler and were what this did until RNTester's
+        // ActivityIndicator example showed what it costs: that example draws a ring with
+        // `borderTopColor: transparent` to make a spinner, and rectangles turned it into a
+        // square with a gap in it.
+        const QRectF inner = bounds.adjusted(widths.left, widths.top, -widths.right,
+                                             -widths.bottom);
+        QPainterPath ring = roundedPath(bounds, radii);
+        if (inner.isValid()) {
+            ring = ring.subtracted(roundedPath(inner, innerRadii(radii, widths)));
+        }
+
+        struct Side {
+            QPolygonF wedge;
             SharedColor color;
         };
-        const Edge edges[4] = {
-                // Known limitation, found by RNTester's ActivityIndicator example: these
-                // are axis-aligned rectangles, so a border with per-side colours or widths
-                // loses its radius. A ring with a transparent top - which is how a spinner
-                // is drawn - comes out square. Doing it properly means four arc wedges cut
-                // from the rounded path rather than four rectangles.
-                {{0, 0, bounds.width(), widths.top}, borderMetrics_.borderColors.top},
-                {{0, bounds.height() - widths.bottom, bounds.width(), widths.bottom},
+        const Side sides[4] = {
+                {QPolygonF({bounds.topLeft(), bounds.topRight(), inner.topRight(),
+                            inner.topLeft()}),
+                 borderMetrics_.borderColors.top},
+                {QPolygonF({bounds.topRight(), bounds.bottomRight(), inner.bottomRight(),
+                            inner.topRight()}),
+                 borderMetrics_.borderColors.right},
+                {QPolygonF({bounds.bottomRight(), bounds.bottomLeft(), inner.bottomLeft(),
+                            inner.bottomRight()}),
                  borderMetrics_.borderColors.bottom},
-                {{0, 0, widths.left, bounds.height()}, borderMetrics_.borderColors.left},
-                {{bounds.width() - widths.right, 0, widths.right, bounds.height()},
-                 borderMetrics_.borderColors.right}};
-        for (const auto &edge : edges) {
-            const QColor color = toQColor(edge.color);
-            if (edge.rect.width() > 0 && edge.rect.height() > 0 && color.alpha() > 0) {
-                painter.fillRect(edge.rect, color);
+                {QPolygonF({bounds.bottomLeft(), bounds.topLeft(), inner.topLeft(),
+                            inner.bottomLeft()}),
+                 borderMetrics_.borderColors.left}};
+
+        for (const auto &side : sides) {
+            const QColor color = toQColor(side.color);
+            if (color.alpha() == 0) {
+                continue;
             }
+            QPainterPath wedge;
+            wedge.addPolygon(side.wedge);
+            painter.fillPath(ring.intersected(wedge), color);
         }
     }
 

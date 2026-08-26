@@ -1333,11 +1333,17 @@ TurboModule that implements them existed. They were stubbed early, the module ar
 and nothing connected the two. Fixed - which is a good argument for running somebody else's
 test suite rather than one's own.
 
-**Border radius is lost when a border is not uniform.** `WebOSView` paints a non-uniform
-border - different colours or widths per side - as four axis-aligned rectangles, which
-discards the corner radii. RNTester's ActivityIndicator example draws exactly that: a ring
-with `borderTopColor: transparent`, which comes out as a square with a gap in it. Doing it
-properly means four arc wedges cut from the rounded path. Open.
+**Border radius was lost when a border was not uniform**, and is not any more. `WebOSView`
+painted a border with different colours or widths per side as four axis-aligned rectangles,
+which discards the corner radii - so RNTester's ActivityIndicator, which draws a spinner as
+a ring with `borderTopColor: transparent`, came out as a square with a gap in it.
+
+It is now a ring cut into four: the rounded outline minus the rounded hole inside it, so the
+radii survive, intersected with a trapezium per side running from two outer corners to the
+two inner ones. That both divides the ring where the colours change and mitres the corners
+where they meet, which is the construction a browser uses. The hole's corners shrink by the
+width of the border along each one, and collapse to a right angle when the border is wider
+than the radius - also as a browser does.
 
 ## Not yet answered
 
