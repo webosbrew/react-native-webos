@@ -5,6 +5,7 @@
 #include "JSRuntimeFactory.h"
 #include "KeyInput.h"
 #include "Networking.h"
+#include "WebSocketModule.h"
 #include "MountingManager.h"
 #include "QtEventLoop.h"
 #include "WebOSEventBeat.h"
@@ -191,6 +192,13 @@ void ReactHost::installBindings() {
                             }
                             if (name == Networking::kModuleName) {
                                 return std::make_shared<Networking>(
+                                        callInvoker,
+                                        [this](const std::string &event, folly::dynamic payload) {
+                                            emitDeviceEvent(event, std::move(payload));
+                                        });
+                            }
+                            if (name == WebSocketModule::kModuleName) {
+                                return std::make_shared<WebSocketModule>(
                                         callInvoker,
                                         [this](const std::string &event, folly::dynamic payload) {
                                             emitDeviceEvent(event, std::move(payload));

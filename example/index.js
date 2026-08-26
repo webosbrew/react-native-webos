@@ -1,23 +1,25 @@
 // A television app, written the way any React Native app is written.
 //
-// Two rails, the shape every TV interface has. What is worth watching here is focus
-// memory: leave a rail at its fifth tile, go to the other rail, come back, and the fifth
-// tile is still where focus lands. See platform/FocusManager.h.
+// WebSocket: RFC 6455 spoken over QSslSocket, because a TV has libQt5Network but no
+// libQt5WebSockets. See platform/WebSocketModule.h.
 // The platform's own setup has to run before React Native's components are evaluated.
 import '../js/setup';
 
-import React, {useState} from 'react';
-import {AppRegistry, Pressable, ScrollView, Text, View} from 'react-native';
+import React, {useRef, useState} from 'react';
+import {AppRegistry, Pressable, Text, View} from 'react-native';
 
-function Tile({label}) {
+const ECHO = 'wss://echo.websocket.org';
+
+function Button({label, onPress}) {
     const [focused, setFocused] = useState(false);
     return (
         <Pressable
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
+            onPress={onPress}
             style={{
-                width: 260, height: 150, marginRight: 24, padding: 20,
-                borderRadius: 16, borderWidth: 2,
+                width: 380, height: 78, marginRight: 24, paddingLeft: 26, paddingTop: 20,
+                borderRadius: 12, borderWidth: 2,
                 borderColor: focused ? '#41cd52' : '#30363d',
                 backgroundColor: focused ? '#152b1a' : '#161b22',
             }}>
@@ -26,27 +28,49 @@ function Tile({label}) {
     );
 }
 
-function Rail({title, prefix}) {
-    return (
-        <View style={{marginBottom: 40}}>
-            <Text style={{fontSize: 28, color: '#8b949e', marginBottom: 14}}>{title}</Text>
-            <ScrollView horizontal style={{width: 1700, height: 170}}>
-                {Array.from({length: 12}, (unused, index) => (
-                    <Tile key={index} label={`${prefix} ${index + 1}`} />
-                ))}
-            </ScrollView>
-        </View>
-    );
-}
-
 function App() {
+    const [lines, setLines] = useState([]);
+    const socketRef = useRef(null);
+    const countRef = useRef(0);
+
+    const log = text => setLines(previous => [...previous.slice(-7), text]);
+
+    function open() {
+        log('connecting to ' + ECHO);
+        const socket = new WebSocket(ECHO);
+        socketRef.current = socket;
+        socket.onopen = () => log('open');
+        socket.onmessage = event => log('received: ' + String(event.data).slice(0, 80));
+        socket.onerror = event => log('error: ' + String(event.message));
+        socket.onclose = event => log('closed: ' + event.code + ' ' + (event.reason || ''));
+    }
+
+    function send() {
+        const socket = socketRef.current;
+        if (!socket || socket.readyState !== 1) {
+            log('not open (readyState ' + (socket ? socket.readyState : 'none') + ')');
+            return;
+        }
+        const message = 'hello from webOS #' + ++countRef.current;
+        socket.send(message);
+        log('sent: ' + message);
+    }
+
     return (
         <View style={{flex: 1, backgroundColor: '#0d1117', paddingLeft: 90, paddingTop: 60}}>
-            <Text style={{fontSize: 42, color: '#ffffff', marginBottom: 30}}>
-                Rails, with focus memory
-            </Text>
-            <Rail title="Continue watching" prefix="Show" />
-            <Rail title="Recommended" prefix="Film" />
+            <Text style={{fontSize: 42, color: '#ffffff', marginBottom: 24}}>WebSocket</Text>
+
+            <View style={{flexDirection: 'row', marginBottom: 30}}>
+                <Button label="Connect" onPress={open} />
+                <Button label="Send a message" onPress={send} />
+                <Button label="Close" onPress={() => socketRef.current && socketRef.current.close()} />
+            </View>
+
+            {lines.map((line, index) => (
+                <Text key={index} style={{fontSize: 22, color: '#8b949e', marginBottom: 6}}>
+                    {line}
+                </Text>
+            ))}
         </View>
     );
 }

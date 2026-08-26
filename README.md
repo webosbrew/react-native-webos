@@ -28,6 +28,7 @@ honest ledger of which is which.
 | Remote control | arrows move focus, OK presses - `<Pressable>` works unchanged |
 | The official screen | `@react-native/new-app-screen`, unmodified, driven by a remote |
 | `fetch` | http and https, over the TV's own Qt network stack |
+| `WebSocket` | RFC 6455 over QSslSocket, because a TV has no Qt WebSockets |
 
 ```jsx
 <View style={{flex: 1, backgroundColor: '#101418'}}>
@@ -105,6 +106,8 @@ platform/       ReactHost           a React instance wired to a Qt window
                 TextSupport         AttributedString -> QTextLayout, shared by both
                 KeyInput            the remote, as named keys
                 Networking          fetch and XMLHttpRequest, over QNetworkAccessManager
+                WebSocketModule     RFC 6455, spoken over a socket
+                ImageLoader         decoding off the thread that draws
                 FocusManager        which view the remote points at
                 MountingManager     mutations -> the item tree
                 QtEventLoop.h       Qt's event loop as RN's message queue and timers
@@ -122,8 +125,8 @@ painting through the scene graph from C++. Qt is on every webOS TV - LSM is itse
 Quick compositor - so the renderer costs nothing to ship, while Skia would have added 15 MB
 to a package that is 4.8 MB today.
 
-Next: `<TextInput>`, WebSocket, focus that remembers where it was inside a group, and the
-native modules a real app expects - `Linking`, `AppState`, and webOS' own luna-service.
+Next: `<TextInput>` and the on-screen keyboard, and the native modules a real app expects -
+`Linking`, `AppState`, and webOS' own luna-service.
 
 ## What this is not
 

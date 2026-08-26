@@ -613,8 +613,20 @@ JavaScript side then base64-decodes whatever arrives. Sending text produces
 `Invalid string. Length must be a multiple of 4`, thrown from inside base64-js, several
 layers from anything that mentions the network.
 
-Not done: `WebSocket`, uploads other than a string body, incremental delivery (the whole
-response arrives as one event), and cookies.
+**`WebSocket`, spoken directly over a socket.** No release has `libQt5WebSockets` - the
+firmware dumps say so - and the C `libwebsockets` that is there comes without headers. What
+every TV does have is `QSslSocket`, which is a `QTcpSocket` that also speaks TLS, and
+RFC 6455 on top of that is a handshake and a frame codec: about three hundred lines, and
+smaller than the problem of shipping a library.
+
+Two details the specification is emphatic about and servers enforce: client frames **must**
+be masked, and the `Sec-WebSocket-Accept` the server returns has to be checked - it is what
+distinguishes a WebSocket server from anything else that answered on that port. Verified
+against `wss://echo.websocket.org`: connect, two messages echoed back, clean close with
+code 1000.
+
+Not done: uploads other than a string body, incremental delivery (the whole response
+arrives as one event), and cookies.
 
 ### Running the binary yourself
 
@@ -649,10 +661,12 @@ has finished decoding.
 
 Two things this cost that are worth keeping:
 
-**`data_[0]` on a `QByteArray` does not link.** Qt 5.15's headers turn `operator[]` into
-something that calls `QtPrivate::DeprecatedRefClassBehavior::warn`, which a TV's 5.12 does
-not export - so the stub floor caught it at link time, which is exactly what it is for.
-`constData()` compiles to the same thing and links everywhere.
+**`data[0]` on a mutable `QByteArray` does not link.** Qt 5.15's headers turn `operator[]`
+into a `QByteRef` whose deprecation warning calls
+`QtPrivate::DeprecatedRefClassBehavior::warn`, which a TV's 5.12 does not export - so the
+stub floor catches it at link time, which is exactly what it is for. `constData()` for
+reading and `data()` for writing compile to the same thing and link everywhere. This comes
+up wherever bytes are touched by index; the WebSocket frame masking hit it too.
 
 **A Content-Type is not evidence.** `https://reactnative.dev/img/tiny_logo.png` answers
 `200 image/png` with an ICO in the body - the first four bytes are `00 00 01 00`. Qt was
