@@ -673,6 +673,48 @@ up wherever bytes are touched by index; the WebSocket frame masking hit it too.
 right to refuse it. The failure log prints the first four bytes for that reason: "could not
 decode" alone reads like a bug in the decoder.
 
+## Text entry, and LG's keyboard
+
+`<TextInput>` works, and typing on it filters a list. What made it possible was one
+environment variable:
+
+```cpp
+qputenv("QT_IM_MODULE", "wayland");
+```
+
+LG's on-screen keyboard is **MaliitServer**, which speaks the wayland text-input protocol,
+and Qt reaches it through the platform input context plugin the TV ships at
+`/usr/lib/plugins/platforminputcontexts`. Without `QT_IM_MODULE` naming that plugin, Qt
+loads no input context at all and `QInputMethod::show()` is a **silent no-op** - the call
+returns, nothing appears, nothing is logged, and `isVisible()` answers false. With it, an
+item that has `ItemAcceptsInputMethod` and active focus raises the keyboard.
+
+`isVisible()` still answers false immediately after `show()`; the keyboard arrives a moment
+later. It is a request, not a command.
+
+**The keyboard follows focus**, not a tap. A television has nothing to tap with, so an
+input raises the keyboard the moment the remote lands on it - a deliberate difference from
+a phone, and what makes a search field usable with five keys.
+
+React Native has no cross-platform text input to build on: the renderer side is
+`components/textinput/platform/{android,ios}` and `TextInput.js` branches on `Platform.OS`,
+leaving its native component `undefined` for anything else. So webOS declares its own
+component, `WebOSTextInput`, rather than borrowing Android's - which would bring a props
+class full of things a television does not have and a shadow node that talks to Java. What
+*is* borrowed is `BaseTextInputProps`, which sits in the shared part of that directory and
+is genuinely cross-platform.
+
+Not done: selection and caret movement (the caret sits at the end), `secureTextEntry`
+(it is a per-platform prop, not a shared one), multiline, and the imperative
+`focus()`/`blur()` methods.
+
+### An oddity worth knowing: injected digits are not the digits
+
+Keys injected with `ares-do key 9` arrive in Qt as `Qt::Key_8`, and `key 1` arrives as
+`Qt::Key_Escape`. Arrows, OK and Back are unaffected, which is why nothing before this
+noticed. Whether the skew is in the injection service or in the TV's keymap is not
+established - but a test flow that types digits should verify what actually arrived.
+
 ## Not yet answered
 
 **Native modules beyond the C++ defaults.** `DefaultTurboModules` answers for performance,

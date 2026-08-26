@@ -1,6 +1,7 @@
 #include "FocusManager.h"
 
 #include "WebOSScrollView.h"
+#include "WebOSTextInputView.h"
 #include "WebOSView.h"
 
 #include <react/renderer/components/view/TouchEventEmitter.h>
@@ -199,7 +200,11 @@ void FocusManager::focus(Tag tag) {
     }
 
     if (auto *previous = viewForTag(focusedTag_)) {
-        previous->setFocused(false);
+        if (auto *input = dynamic_cast<WebOSTextInputView *>(previous)) {
+            input->setFocused(false);
+        } else {
+            previous->setFocused(false);
+        }
         if (const auto &emitter = previous->eventEmitter()) {
             emitter->onBlur();
         }
@@ -208,7 +213,11 @@ void FocusManager::focus(Tag tag) {
     focusedTag_ = tag;
 
     if (auto *next = viewForTag(tag)) {
-        next->setFocused(true);
+        if (auto *input = dynamic_cast<WebOSTextInputView *>(next)) {
+            input->setFocused(true);
+        } else {
+            next->setFocused(true);
+        }
         rememberFocus(tag);
         revealInAncestors(next);
         if (const auto &emitter = next->eventEmitter()) {

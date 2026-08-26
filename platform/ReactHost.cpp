@@ -1,6 +1,7 @@
 #include "ReactHost.h"
 
 #include "CoreModules.h"
+#include "TextInputComponent.h"
 #include "ExceptionsManager.h"
 #include "JSRuntimeFactory.h"
 #include "KeyInput.h"
@@ -128,6 +129,8 @@ ReactHost::ReactHost(QQuickItem *rootItem)
         providerRegistry->add(concreteComponentDescriptorProvider<RawTextComponentDescriptor>());
         providerRegistry->add(concreteComponentDescriptorProvider<ImageComponentDescriptor>());
         providerRegistry->add(concreteComponentDescriptorProvider<ScrollViewComponentDescriptor>());
+        providerRegistry->add(
+                concreteComponentDescriptorProvider<WebOSTextInputComponentDescriptor>());
         return providerRegistry->createComponentDescriptorRegistry(
                 {eventDispatcher, contextContainer, nullptr});
     };

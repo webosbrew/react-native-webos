@@ -74,6 +74,12 @@ int main(int argc, char *argv[]) {
     // Without this Qt looks for a plugin the TV does not have and exits.
     qputenv("QT_QPA_PLATFORM", "wayland");
 
+    // The on-screen keyboard. LG's is MaliitServer, which speaks the wayland text-input
+    // protocol, and Qt reaches it through the platform input context plugin the TV ships
+    // at /usr/lib/plugins/platforminputcontexts. Without QT_IM_MODULE naming it, Qt loads
+    // no input context at all and QInputMethod::show() is a silent no-op.
+    qputenv("QT_IM_MODULE", "wayland");
+
     QGuiApplication app(argc, argv);
 
     QQuickWindow window;

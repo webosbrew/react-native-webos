@@ -21,6 +21,10 @@ const PLATFORM_MODULES = {
     'Libraries/Image/Image': path.join(__dirname, 'js', 'Image.webos.js'),
     // And again for the networking layer, which XMLHttpRequest - and so fetch - calls.
     'Libraries/Network/RCTNetworking': path.join(__dirname, 'js', 'RCTNetworking.webos.js'),
+    // TextInput is not a self-import like the others - it branches on Platform.OS inside
+    // and leaves its native component undefined for anything that is not android or ios,
+    // so the whole component is replaced rather than a module beneath it.
+    'Libraries/Components/TextInput/TextInput': path.join(__dirname, 'js', 'TextInput.webos.js'),
 };
 
 const config = {

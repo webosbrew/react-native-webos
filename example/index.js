@@ -1,75 +1,63 @@
 // A television app, written the way any React Native app is written.
 //
-// WebSocket: RFC 6455 spoken over QSslSocket, because a TV has libQt5Network but no
-// libQt5WebSockets. See platform/WebSocketModule.h.
+// Search, which is what <TextInput> is for on a TV. The on-screen keyboard is LG's own,
+// raised by focus rather than by a tap - see platform/WebOSTextInputView.h.
 // The platform's own setup has to run before React Native's components are evaluated.
 import '../js/setup';
 
-import React, {useRef, useState} from 'react';
-import {AppRegistry, Pressable, Text, View} from 'react-native';
+import React, {useMemo, useState} from 'react';
+import {AppRegistry, Pressable, Text, TextInput, View} from 'react-native';
 
-const ECHO = 'wss://echo.websocket.org';
+const CATALOGUE = ['Arrival', 'Blade Runner', 'Children of Men', 'Dune', 'Ex Machina',
+                   'Gattaca', 'Interstellar', 'Moon', 'Primer', 'Solaris', 'Stalker',
+                   'The Fountain', 'Under the Skin'];
 
-function Button({label, onPress}) {
+function Row({title}) {
     const [focused, setFocused] = useState(false);
     return (
         <Pressable
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            onPress={onPress}
             style={{
-                width: 380, height: 78, marginRight: 24, paddingLeft: 26, paddingTop: 20,
-                borderRadius: 12, borderWidth: 2,
+                width: 620, height: 70, marginBottom: 12, paddingLeft: 24, paddingTop: 18,
+                borderRadius: 10, borderWidth: 2,
                 borderColor: focused ? '#41cd52' : '#30363d',
                 backgroundColor: focused ? '#152b1a' : '#161b22',
             }}>
-            <Text style={{fontSize: 26, color: focused ? '#41cd52' : '#c9d1d9'}}>{label}</Text>
+            <Text style={{fontSize: 26, color: focused ? '#41cd52' : '#c9d1d9'}}>{title}</Text>
         </Pressable>
     );
 }
 
 function App() {
-    const [lines, setLines] = useState([]);
-    const socketRef = useRef(null);
-    const countRef = useRef(0);
-
-    const log = text => setLines(previous => [...previous.slice(-7), text]);
-
-    function open() {
-        log('connecting to ' + ECHO);
-        const socket = new WebSocket(ECHO);
-        socketRef.current = socket;
-        socket.onopen = () => log('open');
-        socket.onmessage = event => log('received: ' + String(event.data).slice(0, 80));
-        socket.onerror = event => log('error: ' + String(event.message));
-        socket.onclose = event => log('closed: ' + event.code + ' ' + (event.reason || ''));
-    }
-
-    function send() {
-        const socket = socketRef.current;
-        if (!socket || socket.readyState !== 1) {
-            log('not open (readyState ' + (socket ? socket.readyState : 'none') + ')');
-            return;
-        }
-        const message = 'hello from webOS #' + ++countRef.current;
-        socket.send(message);
-        log('sent: ' + message);
-    }
+    const [query, setQuery] = useState('');
+    const results = useMemo(
+        () => CATALOGUE.filter(title => title.toLowerCase().includes(query.toLowerCase())),
+        [query],
+    );
 
     return (
         <View style={{flex: 1, backgroundColor: '#0d1117', paddingLeft: 90, paddingTop: 60}}>
-            <Text style={{fontSize: 42, color: '#ffffff', marginBottom: 24}}>WebSocket</Text>
+            <Text style={{fontSize: 42, color: '#ffffff', marginBottom: 20}}>Search</Text>
 
-            <View style={{flexDirection: 'row', marginBottom: 30}}>
-                <Button label="Connect" onPress={open} />
-                <Button label="Send a message" onPress={send} />
-                <Button label="Close" onPress={() => socketRef.current && socketRef.current.close()} />
-            </View>
+            <TextInput
+                value={query}
+                onChangeText={setQuery}
+                placeholder="Type with the remote"
+                style={{
+                    width: 620, height: 76, marginBottom: 28, paddingLeft: 20,
+                    fontSize: 30, color: '#ffffff',
+                    borderRadius: 10, borderWidth: 2, borderColor: '#30363d',
+                    backgroundColor: '#161b22',
+                }}
+            />
 
-            {lines.map((line, index) => (
-                <Text key={index} style={{fontSize: 22, color: '#8b949e', marginBottom: 6}}>
-                    {line}
-                </Text>
+            <Text style={{fontSize: 22, color: '#8b949e', marginBottom: 18}}>
+                {results.length} of {CATALOGUE.length} · query: {query || '(empty)'}
+            </Text>
+
+            {results.slice(0, 6).map(title => (
+                <Row key={title} title={title} />
             ))}
         </View>
     );
