@@ -273,6 +273,71 @@ overflows either. Two conclusions worth keeping:
   `armeabi-v7a` in `reactNativeArchitectures()`, so the same corruption is reachable on
   32-bit Android.
 
+## The Hermes pin, and the compiler nobody should build
+
+React Native 0.86 records **two** Hermes versions, and which one this port follows decides
+whether anyone downstream has to build a compiler.
+
+| | | |
+|---|---|---|
+| `sdks/.hermesversion` | `hermes-v0.17.0` | bytecode 96 |
+| `sdks/.hermesv1version` | `hermes-v250829098.0.17` | bytecode 98 |
+
+The second is the exact version of the **`hermes-compiler` npm package React Native depends
+on**, which ships `hermesc` prebuilt for linux64, macOS and win64. Hermes checks the
+bytecode version on load and refuses a mismatch, so building the VM from the first pin
+means that prebuilt compiler is useless here - the television says so plainly:
+
+```
+Non-JS exception: Compiling JS failed:
+Wrong bytecode version. Expected 96 but got 98
+```
+
+and every consumer of this platform would need a `hermesc` built for their own host. Built
+from the second pin, the prebuilt one is not merely compatible: the locally built `hermesc`
+at that tag and the npm binary produce **byte-identical** bytecode for the same bundle.
+`cmake/hermes.cmake` therefore defaults `HERMESC` to the npm binary and keeps the local
+build only as a fallback for a host npm has no binary for. This is the same division
+react-native-tvos makes - it forks the engine and takes the compiler from npm.
+
+Two things came with the newer tag, neither of them free:
+
+**It carries Static Hermes.** `-DSTATIC_HERMES -DHERMES_USE_BOOST_CONTEXT=1`, and with it a
+vendored `boost::context` whose stack switching is hand-written assembly per architecture.
+Nothing in this project had ever compiled a `.S` file, and `cmake/webos-clang-toolchain.cmake`
+set a target triple for C and C++ but never declared ASM at all - so the ARM sources were
+handed a host assembler, which fails on the first line of the file:
+
+```
+make_arm_aapcs_elf_gas.S:46:1: error: unknown directive
+.syntax unified
+```
+
+`CMAKE_ASM_COMPILER`, `CMAKE_ASM_COMPILER_TARGET` and `CMAKE_ASM_FLAGS_INIT` fix it, and
+would have been needed by anything else that ever brought assembly with it.
+
+**The 32-bit metadata patch had to be rebased.** Upstream raised `kMaxNumFields` from 8 to
+10 on its own account. 10 may well be enough for a 32-bit target - the analysis above says
+kinds needing 8 on 64-bit need 9 here - but the failure is silent memory corruption rather
+than an assert, so the patch now reads `sizeof(void *) == 8 ? 10 : 12` and leaves the
+64-bit value alone.
+
+### What it costs and what it buys
+
+Measured on the same 65UP7560, same session, three launches each, median:
+
+| | v0.17.0 (HBC 96) | v250829098.0.17 (HBC 98) |
+|---|---|---|
+| first mounted frame | 179 ms | **164 ms** |
+| bundle, bytecode | 1.25 MiB | **1.16 MiB** |
+| `libhermesvm.so`, stripped | 3.01 MiB | **3.91 MiB** |
+| frame rate | 60 fps | 60 fps |
+| resident memory | - | 29 MB |
+
+So about 900 KiB more engine for 90 KiB less bytecode and 15 ms off the first frame. The
+size trade is the wrong way round on its own; what pays for it is that no compiler has to
+be built, shipped, or matched to a host architecture ever again.
+
 ## Verified: React Native renders, on the television
 
 `p6-react-instance` joins the two halves - a `ReactInstance` holding Hermes, with
@@ -1163,11 +1228,22 @@ composited - a tick timer set to 16 ms proves only that a timer was set.
 
 | | |
 |---|---|
-| ipk | 5.9 MB |
-| binary | 6.7 MB (unstripped) |
+| ipk | 4.6 MB |
+| installed | 11.0 MB |
+| binary | 3.9 MB |
 | libhermesvm.so | 3.9 MB |
-| bundle, source | 830 KB |
-| bundle, bytecode | 1.24 MB |
+| libstdc++.so.6 | 1.6 MB |
+| libjsi.so | 400 KB |
+| bundle, bytecode | 1.16 MB |
+
+Everything shipped is **stripped on the way into the ipk** rather than at link time, so
+build/ keeps the symbols and debug info that addr2line needs for a crash report - see
+cmake/StripStaged.cmake. Unstripped, the same tree is 17.4 MB installed and 6.4 MB
+packaged, which is to say that debug info was more than a third of what used to ship.
+
+The source bundle is no longer packaged beside its own bytecode. The application reads the
+.hbc whenever it is there, so the .js was 834 KB that was never read; it is still packaged
+when no hermesc produced bytecode, which is the fallback rather than a choice.
 
 For comparison, the reason Qt was chosen over Skia: Skia would have added about 15 MB to
 that ipk, and every webOS television already has Qt because LSM is itself a Qt Quick
@@ -1293,14 +1369,18 @@ how the export and the window id were proven before any of Fabric was involved.
 `example-rntester/` runs **RNTester** - the app React Native's own team uses to exercise
 everything it ships, and the closest thing the project has to a conformance suite for the
 JavaScript side. It is not published to npm, so it comes from a sparse checkout of the
-monorepo at the version this port pins:
+monorepo at the version this port pins. Put it **beside this repo** - that is where the
+build looks for it - or anywhere else and set `RN_TESTER_PATH`:
 
 ```sh
-git clone --depth 1 --branch v0.86.3 --filter=blob:none --sparse \
+cd .. && git clone --depth 1 --branch v0.86.3 --filter=blob:none --sparse \
     https://github.com/facebook/react-native.git rn-src
 cd rn-src && git sparse-checkout set packages/rn-tester
-scripts/make-rntester-list.py <path to rn-src>
+cd ../react-native-webos && scripts/make-rntester-list.py ../rn-src
 ```
+
+No checkout is needed for anything else in this repo. If one is missing, only
+`example-rntester` fails, and it fails saying so.
 
 Three things were needed, none of them adaptations of the examples themselves:
 
@@ -1316,7 +1396,8 @@ component by reaching into rn-tester's own native packages. That leaves **22 com
 
 **Metro pointed outside the tree.** `watchFolders` for the checkout, and `nodeModulesPaths`
 so that sources outside this project find its dependencies rather than looking beside
-themselves.
+themselves. `example-rntester` imports it as `rn-tester/...`, a name `extraNodeModules` binds
+to whatever directory the checkout is in, so no file in this repo holds one machine's layout.
 
 **An entry point**, because upstream registers `RNTesterApp` and this platform starts
 `WebOSExample`.

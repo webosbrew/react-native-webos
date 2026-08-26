@@ -1,17 +1,23 @@
 {
   "name": "react-native-webos",
-  "version": "0.0.1",
-  "description": "React Native for LG webOS TVs - an out-of-tree platform built on the TV's own hardware, with Hermes and Fabric cross-compiled for armv7",
+  "version": "0.86.3-0",
+  "description": "React Native for LG webOS TVs - an out-of-tree platform built on the TV's own Qt, with Hermes and Fabric cross-compiled for armv7",
   "license": "Apache-2.0",
   "private": true,
-  "main": "index.js",
   "files": [
-    "index.js",
+    "js",
+    "metro-config.js",
     "react-native.config.js",
+    "CMakeLists.txt",
     "cmake",
+    "app",
+    "platform",
     "compat",
-    "cpp",
-    "scripts"
+    "qt5",
+    "patches",
+    "scripts",
+    "assets/icon.png",
+    "docs/PORTING.md"
   ],
   "scripts": {
     "third-party": "bash scripts/fetch-third-party.sh",
@@ -37,5 +43,25 @@
     "react-native-gesture-handler": "^3.2.1",
     "react-native-safe-area-context": "^5.9.1",
     "react-native-screens": "^4.27.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/webosbrew/react-native-webos.git"
+  },
+  "bugs": {
+    "url": "https://github.com/webosbrew/react-native-webos/issues"
+  },
+  "homepage": "https://github.com/webosbrew/react-native-webos#readme",
+  "keywords": [
+    "react-native",
+    "webos",
+    "lg",
+    "tv",
+    "out-of-tree-platform",
+    "hermes",
+    "qt"
+  ],
+  "engines": {
+    "node": ">=20"
   }
 }

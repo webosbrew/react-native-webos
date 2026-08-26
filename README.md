@@ -109,12 +109,52 @@ ares-do -d <tv> exec 'cd /media/developer/temp/rnw && ./p4'
 without it the app does not start at all. Shipping the newer one is safe in the other
 direction, and a TV's own Qt keeps working against it (measured, not assumed).
 
+## Using it in an app
+
+The JavaScript half of the platform is a normal dependency. An app needs two files:
+
+```js
+// metro.config.js
+const {getDefaultConfig} = require('@react-native/metro-config');
+const {withWebOS} = require('react-native-webos/metro-config');
+
+module.exports = withWebOS(getDefaultConfig(__dirname));
+```
+
+`withWebOS` adds `webos` to Metro's platform list and answers for the per-platform modules
+React Native imports by relative path - `Platform`, `Image`, `RCTNetworking`, `TextInput`,
+`Alert`, `BackHandler` and the rest - plus the two packages that are shimmed rather than
+ported. An existing `resolveRequest` is kept and called for anything it does not answer.
+
+The app registers under `WebOSExample`, which is the name the shell starts:
+
+```js
+// index.js
+import 'react-native-webos/js/setup';
+import {AppRegistry} from 'react-native';
+import App from './App';
+
+AppRegistry.registerComponent('WebOSExample', () => App);
+```
+
+Bytecode is compiled by the `hermesc` that `react-native` already depends on through the
+`hermes-compiler` package - prebuilt for linux64, macOS and win64 - so nothing about
+Hermes has to be built to ship an app. See docs/PORTING.md, "The Hermes pin".
+
+**What is not there yet.** The native runtime still has to be built from this repository:
+there is no published prebuilt `rn-app` binary and no `react-native package-webos` command,
+so an app cannot yet be packaged without the buildroot NDK. Those two things are what
+stand between this and a dependency someone can simply install; the shape they should take
+is described in docs/PORTING.md.
+
 ## Layout
 
 ```
 app/            main.cpp            the app shell, packaged as two ipks
 example/                            a TV list - focus, press, text
 example-official/                   React Native's own new-app screen, as a test
+example-rntester/                   React Native's own gallery, 22 components + 40 APIs
+metro-config.js                     the platform's Metro resolution, for apps to use
 qt5/            CMakeLists.txt      the TV's own Qt: upstream headers, firmware symbols
 cmake/          react-native.cmake  where RN is, and its two helper modules
                 third-party.cmake   folly and friends, using RN's own recipes
@@ -151,9 +191,10 @@ Views are mounted as **QQuickItems**, and there is no QML engine involved: Fabri
 over a tree of shadow views with layout already resolved, and each becomes a `QQuickItem`
 painting through the scene graph from C++. Qt is on every webOS TV - LSM is itself a Qt
 Quick compositor - so the renderer costs nothing to ship, while Skia would have added 15 MB
-to a package that is 4.8 MB today.
+to a package that is 4.6 MB today.
 
-Next: video, the remaining components, and measurements.
+Video decodes onto the hardware plane, positioned by React layout. What is left is
+written down in docs/PORTING.md, honestly and in order of what it would buy.
 
 ## What this is not
 
