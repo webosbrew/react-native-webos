@@ -14,3 +14,6 @@ example/bundle.webos.js
 example-official/bundle.webos.js
 example-official/assets/
 example/assets/
+
+# Autobahn writes an HTML report per run.
+tests/websocket/reports/
