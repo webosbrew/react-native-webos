@@ -1361,8 +1361,9 @@ mangled symbols, weak, checked before use, because none of this exists before we
 return the member function uses; the alternative, an out-parameter, puts the arguments in the
 wrong registers and corrupts the stack quietly.
 
-`probes/p8-video` is the standalone version - Qt and libhelpers, no React Native - which is
-how the export and the window id were proven before any of Fabric was involved.
+The export and the window id were proven before any of Fabric was involved, by a standalone
+probe - Qt and libhelpers, no React Native. That probe was removed once the real thing
+worked, so this paragraph is the record of it and `probes/` is not.
 
 ## RNTester, React Native's own gallery
 
