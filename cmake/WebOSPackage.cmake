@@ -90,6 +90,25 @@ function(webos_add_ipk)
                 COMMAND "${CMAKE_COMMAND}" -E copy_directory "${IPK_ASSETS}" "${_stage}/")
     endif ()
 
+    # A .hbc and the .js it was compiled from are the same program, and the application
+    # reads the .hbc whenever it is there - so packaging both ships the bundle twice, and
+    # the copy that is never read is not the small one. The .js stays when no bytecode was
+    # produced, which is the no-hermesc fallback rather than a choice.
+    foreach (_media IN LISTS IPK_MEDIA)
+        if (_media MATCHES "\\.hbc$")
+            get_filename_component(_hbc_name "${_media}" NAME)
+            string(REGEX REPLACE "\\.hbc$" ".js" _shadowed "${_hbc_name}")
+            foreach (_other IN LISTS IPK_MEDIA)
+                get_filename_component(_other_name "${_other}" NAME)
+                if (_other_name STREQUAL _shadowed)
+                    list(REMOVE_ITEM IPK_MEDIA "${_other}")
+                    message(STATUS
+                            "${IPK_APPID}: packaging ${_hbc_name}, not ${_other_name}")
+                endif ()
+            endforeach ()
+        endif ()
+    endforeach ()
+
     if (IPK_MEDIA)
         list(APPEND _stage_cmds
                 COMMAND "${CMAKE_COMMAND}" "-DMEDIA_FILES=${IPK_MEDIA}"
@@ -98,6 +117,13 @@ function(webos_add_ipk)
             list(APPEND _stage_cmds COMMAND "${CMAKE_COMMAND}" -E copy "${_media}" "${_stage}/")
         endforeach ()
     endif ()
+
+    # Last, so that anything staged above is covered. Debug info and symbol tables are
+    # most of what an unstripped ipk weighs - see cmake/StripStaged.cmake for why this is
+    # a packaging step and not a link flag.
+    list(APPEND _stage_cmds
+            COMMAND "${CMAKE_COMMAND}" "-DSTRIP=${CMAKE_STRIP}" "-DSTAGE=${_stage}"
+            "-DMAIN=${IPK_MAIN}" -P "${WEBOS_PACKAGE_MODULE_DIR}/StripStaged.cmake")
 
     set(_ipk "${_dist}/${IPK_APPID}_${IPK_VERSION}_arm.ipk")
 

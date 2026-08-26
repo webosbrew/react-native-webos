@@ -44,8 +44,10 @@ webos_add_ipk(
         MEDIA "${CMAKE_CURRENT_SOURCE_DIR}/../example/bundle.webos.js"
         "${CMAKE_BINARY_DIR}/bundle/example/bundle.webos.hbc")
 
-# Bytecode beside the source bundle. app/main.cpp prefers the .hbc and falls back to the
-# .js, so a tree without hermesc still produces a working ipk - only a slower one.
+# Bytecode from the source bundle. app/main.cpp prefers the .hbc and falls back to the
+# .js, so a tree without hermesc still produces a working ipk - only a slower one. Both
+# are listed as MEDIA; webos_add_ipk packages only the .hbc when it exists, because the
+# .js beside it would be 834 KB the application never reads.
 webos_compile_bundle(rn-example-bundle-hbc
         "${CMAKE_CURRENT_SOURCE_DIR}/../example/bundle.webos.js"
         "${CMAKE_BINARY_DIR}/bundle/example/bundle.webos.hbc")
