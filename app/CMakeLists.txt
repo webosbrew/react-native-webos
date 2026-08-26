@@ -41,3 +41,33 @@ webos_add_ipk(
         # it too and two copies in one process is an ODR violation with a SIGBUS at the end.
         "$<TARGET_FILE:jsi>"
         MEDIA "${CMAKE_CURRENT_SOURCE_DIR}/../example/bundle.webos.js")
+
+
+# The same binary, packaged around React Native's own new-app screen - what `react-native
+# init` generates. It is a test of the platform rather than a sample: if the screen React
+# Native ships renders and can be driven with a remote, the port is honest about what it
+# supports. Its assets are a directory tree, because <Image> resolves them by path.
+add_executable(rn-official main.cpp)
+
+target_link_libraries(rn-official PRIVATE
+        react_webos_qt
+        react_webos_platform
+        ${RN_WEBOS_LIBS}
+        qt5-tv)
+
+set_target_properties(rn-official PROPERTIES
+        SKIP_BUILD_RPATH TRUE
+        BUILD_WITH_INSTALL_RPATH TRUE
+        INSTALL_RPATH "$ORIGIN/lib")
+
+webos_add_ipk(
+        TARGET rn-official
+        APPID org.webosbrew.rn.official
+        TITLE "React Native (official screen)"
+        COLOR "#087ea4"
+        ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/../example-official/assets"
+        BUNDLE_LIBS
+        "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
+        "${HERMES_BUILD_DIR}/lib/libhermesvm.so"
+        "$<TARGET_FILE:jsi>"
+        MEDIA "${CMAKE_CURRENT_SOURCE_DIR}/../example-official/bundle.webos.js")

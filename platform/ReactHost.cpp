@@ -1,5 +1,6 @@
 #include "ReactHost.h"
 
+#include "CoreModules.h"
 #include "ExceptionsManager.h"
 #include "JSRuntimeFactory.h"
 #include "KeyInput.h"
@@ -12,6 +13,8 @@
 #include <react/nativemodule/defaults/DefaultTurboModules.h>
 #include <react/renderer/componentregistry/ComponentDescriptorProviderRegistry.h>
 #include <react/renderer/components/root/RootComponentDescriptor.h>
+#include <react/renderer/components/image/ImageComponentDescriptor.h>
+#include <react/renderer/components/scrollview/ScrollViewComponentDescriptor.h>
 #include <react/renderer/components/text/ParagraphComponentDescriptor.h>
 #include <react/renderer/components/text/RawTextComponentDescriptor.h>
 #include <react/renderer/components/text/TextComponentDescriptor.h>
@@ -121,6 +124,8 @@ ReactHost::ReactHost(QQuickItem *rootItem)
         providerRegistry->add(concreteComponentDescriptorProvider<ParagraphComponentDescriptor>());
         providerRegistry->add(concreteComponentDescriptorProvider<TextComponentDescriptor>());
         providerRegistry->add(concreteComponentDescriptorProvider<RawTextComponentDescriptor>());
+        providerRegistry->add(concreteComponentDescriptorProvider<ImageComponentDescriptor>());
+        providerRegistry->add(concreteComponentDescriptorProvider<ScrollViewComponentDescriptor>());
         return providerRegistry->createComponentDescriptorRegistry(
                 {eventDispatcher, contextContainer, nullptr});
     };
@@ -164,16 +169,30 @@ void ReactHost::installBindings() {
 
         auto callInvoker =
                 std::make_shared<RuntimeSchedulerCallInvoker>(instance_->getRuntimeScheduler());
+        const QSize screenSize = screenSize_;
+        auto bundlePath = bundlePath_;
         TurboModuleBinding::install(
                 runtime,
                 TurboModuleProviderFunctionTypeWithRuntime(
-                        [callInvoker](jsi::Runtime & /*runtime*/,
+                        [callInvoker, screenSize, bundlePath](jsi::Runtime & /*runtime*/,
                                       const std::string &name) -> std::shared_ptr<TurboModule> {
                             // Without ExceptionsManager, getEnforcing throws while
                             // reporting some other error, and the error that mattered is
                             // never printed.
                             if (name == ExceptionsManager::kModuleName) {
                                 return std::make_shared<ExceptionsManager>(callInvoker);
+                            }
+                            if (name == DeviceInfo::kModuleName) {
+                                return std::make_shared<DeviceInfo>(callInvoker, screenSize);
+                            }
+                            if (name == Appearance::kModuleName) {
+                                return std::make_shared<Appearance>(callInvoker);
+                            }
+                            if (name == SourceCode::kModuleName) {
+                                return std::make_shared<SourceCode>(callInvoker, *bundlePath);
+                            }
+                            if (name == StatusBarManager::kModuleName) {
+                                return std::make_shared<StatusBarManager>(callInvoker);
                             }
                             return DefaultTurboModules::getTurboModule(name, callInvoker);
                         }));
@@ -221,6 +240,7 @@ bool ReactHost::loadBundle(const std::string &path) {
     std::ostringstream contents;
     contents << file.rdbuf();
 
+    *bundlePath_ = path;
     instance_->loadScript(std::make_unique<JSBigStdString>(contents.str()), path);
     return true;
 }

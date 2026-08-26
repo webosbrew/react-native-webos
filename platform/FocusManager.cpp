@@ -1,5 +1,6 @@
 #include "FocusManager.h"
 
+#include "WebOSScrollView.h"
 #include "WebOSView.h"
 
 #include <react/renderer/components/view/TouchEventEmitter.h>
@@ -145,9 +146,29 @@ void FocusManager::focus(Tag tag) {
 
     if (auto *next = viewForTag(tag)) {
         next->setFocused(true);
+        revealInAncestors(next);
         if (const auto &emitter = next->eventEmitter()) {
             emitter->onFocus();
         }
+    }
+}
+
+void FocusManager::revealInAncestors(WebOSView *view) {
+    // Every scroll view between here and the root gets a chance to move, innermost first,
+    // because scrolling an inner one changes where the outer one sees this rectangle.
+    QQuickItem *child = view;
+    for (QQuickItem *ancestor = view->parentItem(); ancestor != nullptr;
+         ancestor = ancestor->parentItem()) {
+        auto *scrollView = dynamic_cast<WebOSScrollView *>(ancestor);
+        if (scrollView == nullptr) {
+            continue;
+        }
+        // mapRectToItem rather than arithmetic on x/y: the content item sits between the
+        // focused view and the scroll view, and it is the thing that has been moved.
+        const QRectF rect = child->mapRectToItem(scrollView,
+                                                 QRectF(0, 0, child->width(), child->height()));
+        scrollView->revealRect(rect);
+        child = scrollView;
     }
 }
 

@@ -10,6 +10,7 @@
  * wayland-egl, the window must be told its appId before it is shown, and a key mask has to
  * be set or the remote's arrow keys never arrive.
  */
+#include <QtCore/QFileInfo>
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 #include <QtQuick/QQuickItem>
@@ -22,6 +23,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 namespace {
 
@@ -36,8 +38,19 @@ int main(int argc, char *argv[]) {
     // SAM gives a native app no console: stdout and stderr go nowhere, and an app that
     // fails at startup does so silently. Everything printed - React Native's own glog
     // output included - goes to a file instead, which is the only way to see why.
-    if (std::freopen("/tmp/rn-example.log", "w", stdout) != nullptr) {
-        dup2(fileno(stdout), fileno(stderr));
+    // Named after the binary: two React Native apps installed at once would otherwise
+    // truncate each other's log, and the one you are debugging is never the one that wrote
+    // what you are reading.
+    {
+        std::string logPath = "/tmp/";
+        logPath += (argc > 0 && argv[0] != nullptr) ? QFileInfo(QString::fromUtf8(argv[0]))
+                                                              .fileName()
+                                                              .toStdString()
+                                                    : std::string("rn-app");
+        logPath += ".log";
+        if (std::freopen(logPath.c_str(), "w", stdout) != nullptr) {
+            dup2(fileno(stdout), fileno(stderr));
+        }
     }
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);

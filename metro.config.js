@@ -15,6 +15,10 @@ const PLATFORM_MODULES = {
     'Libraries/Utilities/Platform': path.join(__dirname, 'js', 'Platform.webos.js'),
     'Libraries/NativeComponent/BaseViewConfig': path.join(
         __dirname, 'js', 'BaseViewConfig.webos.js'),
+    // Same shape again: Image.js is `import Image from './Image'`, and without a
+    // .webos.js beside it that resolves to itself. The export is then undefined, which
+    // React reports much later as "Element type is invalid ... but got: undefined".
+    'Libraries/Image/Image': path.join(__dirname, 'js', 'Image.webos.js'),
 };
 
 const config = {

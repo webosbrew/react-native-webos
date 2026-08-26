@@ -35,6 +35,10 @@ public:
     void setEventEmitter(SharedViewEventEmitter eventEmitter);
     const SharedViewEventEmitter &eventEmitter() const { return eventEmitter_; }
 
+    // Where mounted children are parented. Normally the view itself; a scroll view
+    // overrides this so that its children land in something it can move.
+    virtual QQuickItem *contentParent() { return this; }
+
     // Focusable when the app marked it accessible; see FocusManager.h for why that is the
     // prop this platform reads.
     bool isFocusable() const { return focusable_; }

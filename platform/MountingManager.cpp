@@ -1,5 +1,7 @@
 #include "MountingManager.h"
 
+#include "WebOSImageView.h"
+#include "WebOSScrollView.h"
 #include "WebOSTextView.h"
 #include "WebOSView.h"
 
@@ -8,6 +10,7 @@
 #include <cstring>
 
 #include <react/renderer/components/text/ParagraphState.h>
+#include <react/renderer/components/image/ImageProps.h>
 #include <react/renderer/components/view/ViewEventEmitter.h>
 #include <react/renderer/components/view/ViewProps.h>
 #include <react/renderer/core/ConcreteState.h>
@@ -18,9 +21,9 @@ namespace {
 
 // Paragraph is the component <Text> becomes; everything else this platform can mount is a
 // box. componentName is a `const char *` compared by value, not by pointer.
-bool isParagraph(const ShadowView &shadowView) {
+bool isComponent(const ShadowView &shadowView, const char *name) {
     return shadowView.componentName != nullptr &&
-           std::strcmp(shadowView.componentName, "Paragraph") == 0;
+           std::strcmp(shadowView.componentName, name) == 0;
 }
 
 }  // namespace
@@ -28,7 +31,16 @@ bool isParagraph(const ShadowView &shadowView) {
 MountingManager::MountingManager(QQuickItem *rootItem) : rootItem_(rootItem) {}
 
 WebOSView *MountingManager::makeView(const ShadowView &shadowView) {
-    return isParagraph(shadowView) ? new WebOSTextView() : new WebOSView();
+    if (isComponent(shadowView, "Paragraph")) {
+        return new WebOSTextView();
+    }
+    if (isComponent(shadowView, "Image")) {
+        return new WebOSImageView();
+    }
+    if (isComponent(shadowView, "ScrollView")) {
+        return new WebOSScrollView();
+    }
+    return new WebOSView();
 }
 
 void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView) {
@@ -39,6 +51,12 @@ void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView)
             std::static_pointer_cast<const ViewEventEmitter>(shadowView.eventEmitter));
     if (const auto *props = dynamic_cast<const ViewProps *>(shadowView.props.get())) {
         view->applyProps(*props);
+    }
+
+    if (auto *imageView = dynamic_cast<WebOSImageView *>(view)) {
+        if (const auto *props = dynamic_cast<const ImageProps *>(shadowView.props.get())) {
+            imageView->applyImageProps(*props);
+        }
     }
 
     // The text itself is not a prop - it is the paragraph's state, because Fabric computes
@@ -81,8 +99,9 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                 // has no WebOSView of its own - its children hang off the item this
                 // manager was given, which is the window's contentItem.
                 auto *parentView = viewForTag(mutation.parentTag);
-                auto *parent = parentView != nullptr ? static_cast<QQuickItem *>(parentView)
-                                                     : rootItem_;
+                // contentParent(), not the view itself: a scroll view puts its children
+                // into an item it can move, and everything else answers with itself.
+                auto *parent = parentView != nullptr ? parentView->contentParent() : rootItem_;
                 if (parent == nullptr) {
                     break;
                 }

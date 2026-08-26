@@ -25,7 +25,7 @@
 set(WEBOS_PACKAGE_MODULE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
 function(webos_add_ipk)
-    cmake_parse_arguments(IPK "" "TARGET;APPID;TITLE;VERSION;ICON;COLOR;WEBOS_VERSIONS"
+    cmake_parse_arguments(IPK "" "TARGET;APPID;TITLE;VERSION;ICON;COLOR;WEBOS_VERSIONS;ASSETS"
             "BUNDLE_LIBS;MEDIA" ${ARGN})
 
     if (NOT IPK_TARGET OR NOT IPK_APPID OR NOT IPK_TITLE)
@@ -73,6 +73,14 @@ function(webos_add_ipk)
         list(APPEND _stage_cmds
                 COMMAND "${CMAKE_COMMAND}" -E copy "${_lib}" "${_stage}/lib/")
     endforeach ()
+
+    # `react-native bundle --assets-dest` writes a directory tree, and the paths inside the
+    # bundle are relative to it, so it has to land in the application directory with its
+    # shape intact rather than be flattened alongside the binary.
+    if (IPK_ASSETS)
+        list(APPEND _stage_cmds
+                COMMAND "${CMAKE_COMMAND}" -E copy_directory "${IPK_ASSETS}" "${_stage}/")
+    endif ()
 
     if (IPK_MEDIA)
         list(APPEND _stage_cmds

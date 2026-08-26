@@ -56,6 +56,9 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextSupport.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/KeyInput.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/FocusManager.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/CoreModules.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSImageView.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSScrollView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/MountingManager.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ReactHost.cpp")
 
@@ -75,6 +78,8 @@ target_link_libraries(react_webos_qt
         react_renderer_graphics
         rrc_view
         rrc_root
+        rrc_image
+        react_renderer_imagemanager
         react_nativemodule_core
         react_nativemodule_defaults
         react_utils
@@ -96,7 +101,7 @@ target_compile_reactnative_options(react_webos_qt PRIVATE)
 # object files do not, so everything compiles, links, and fails with undefined references
 # to the very sources that were built.
 set(RN_WEBOS_LIBS
-        rrc_root rrc_view rrc_text rrc_scrollview rrc_legacyviewmanagerinterop
+        rrc_root rrc_view rrc_text rrc_scrollview rrc_image rrc_legacyviewmanagerinterop
         react_renderer_core react_renderer_graphics react_renderer_debug
         react_renderer_attributedstring react_renderer_mounting
         react_renderer_componentregistry react_renderer_telemetry

@@ -11,3 +11,5 @@ example/probe*.js
 
 # Metro output - built by `npx react-native bundle`, not source.
 example/bundle.webos.js
+example-official/bundle.webos.js
+example-official/assets/

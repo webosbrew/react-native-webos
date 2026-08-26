@@ -16,6 +16,8 @@
 #include <react/renderer/runtimescheduler/RuntimeScheduler.h>
 #include <react/utils/ContextContainer.h>
 
+#include <QtCore/QSize>
+
 #include <memory>
 #include <string>
 #include <vector>
@@ -43,6 +45,9 @@ public:
 
     // Reads and evaluates a Metro bundle. Returns false if the file cannot be read.
     bool loadBundle(const std::string &path);
+
+    // The size every app sees through useWindowDimensions. Set before the bundle loads.
+    void setScreenSize(QSize size) { screenSize_ = size; }
 
     // Sends the window's remote-control keys to JavaScript, where an app listens with
     // DeviceEventEmitter.addListener('webosKey', ...).
@@ -78,6 +83,10 @@ private:
     // as long as the Scheduler does, which is as long as this object does.
     std::shared_ptr<std::vector<WebOSEventBeat *>> eventBeats_;
     bool surfaceRunning_{false};
+    QSize screenSize_{1920, 1080};
+    // Shared rather than held by value: the TurboModule provider is installed before any
+    // bundle is loaded, and SourceCode is asked for the path long afterwards.
+    std::shared_ptr<std::string> bundlePath_{std::make_shared<std::string>()};
 };
 
 }  // namespace facebook::react::webos
