@@ -213,6 +213,23 @@ int main(int argc, char *argv[]) {
 
     host.attachKeyInput(&window);
 
+    // What the scene graph actually managed, rather than what was asked of it.
+    // QQuickWindow::frameSwapped fires once per composited frame, so counting it over a
+    // second is the honest frame rate - a tick timer set to 16 ms proves only that a timer
+    // was set. `-p fpsLog=1` at launch turns it on.
+    if (argc > 1 && argv[1] != nullptr && QByteArray(argv[1]).contains("fpsLog")) {
+        auto *frames = new int(0);
+        QObject::connect(&window, &QQuickWindow::frameSwapped, &window,
+                         [frames]() { ++*frames; });
+        auto *report = new QTimer(&window);
+        report->setInterval(1000);
+        QObject::connect(report, &QTimer::timeout, &window, [frames]() {
+            fprintf(stderr, "[fps] %d\n", *frames);
+            *frames = 0;
+        });
+        report->start();
+    }
+
     window.showFullScreen();
 
     // React's work arrives on the event loop by itself - the RuntimeScheduler posts through

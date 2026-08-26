@@ -39,6 +39,7 @@ honest ledger of which is which.
 | **react-navigation** | unmodified, navigated by remote |
 | Focus that settles | a pushed screen is usable without an arrow key first |
 | `console` | in the TV's log, where a failure can be read |
+| Measured, not assumed | 228 ms to first frame, 60 fps, 34 MB |
 | React Native's own C++ tests | 146 of them, run on the TV - see docs/PORTING.md |
 
 ```jsx

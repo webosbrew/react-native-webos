@@ -1127,6 +1127,58 @@ registry gives up on a component, so a missing one now announces itself -
 
 rather than arriving as a blank screen.
 
+## Measured, on a 65UP7560
+
+Numbers rather than adjectives. The app reports them itself - `platform/Startup.h` starts a
+clock as `main`'s first statement - because timing a launch from outside measures the
+launcher as much as the app.
+
+### Start-up
+
+|                      | source bundle | bytecode |
+|----------------------|---------------|----------|
+| read from disk       | 79 ms         | 77 ms    |
+| evaluated            | 418 ms        | 95 ms    |
+| first mounted frame  | 951 ms        | 228 ms   |
+| resident memory      | 35 MB         | 34 MB    |
+
+Parsing 830 KB of JavaScript is about 340 ms of a television's launch, and all of it goes
+away: Hermes maps a `.hbc` and runs it. The bytecode is bigger on disk - 1.24 MB against
+830 KB - which is a trade an app shipped in an ipk should always take, and `.hbc` is what
+the build packages now.
+
+"Evaluated" is measured by scheduling a task on the runtime executor immediately after
+`loadScript`, not by timing the call: `loadScript` queues the evaluation, so timing it
+measures the queueing. The first version of this table said 74 ms and was wrong.
+
+### Frame rate
+
+`-p fpsLog=1` counts `QQuickWindow::frameSwapped`, which is frames the scene graph actually
+composited - a tick timer set to 16 ms proves only that a timer was set.
+
+- **60 fps** steady with two `Animated` loops running, one on each driver.
+- **60 fps** scrolling React Native's own new-app screen with the remote.
+
+### Size
+
+| | |
+|---|---|
+| ipk | 5.9 MB |
+| binary | 6.7 MB (unstripped) |
+| libhermesvm.so | 3.9 MB |
+| bundle, source | 830 KB |
+| bundle, bytecode | 1.24 MB |
+
+For comparison, the reason Qt was chosen over Skia: Skia would have added about 15 MB to
+that ipk, and every webOS television already has Qt because LSM is itself a Qt Quick
+compositor.
+
+### Memory
+
+35 MB resident for the example in a release build, 78 MB with a development bundle - the
+difference is LogBox, the HMR client, and the unminified source. 13 threads, most of them
+Qt's and the image loader's pool.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers
