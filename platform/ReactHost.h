@@ -16,6 +16,10 @@
 #include <react/renderer/runtimescheduler/RuntimeScheduler.h>
 #include <react/utils/ContextContainer.h>
 
+#include <folly/dynamic.h>
+
+#include <functional>
+
 #include <QtCore/QSize>
 
 #include <memory>
@@ -52,9 +56,18 @@ public:
     // What luna registers this app as, which is what the bus checks calls against.
     void setAppId(std::string appId) { appId_ = std::move(appId); }
 
+    // SAM hands a native app its launch arguments as argv[1], a JSON object carrying the
+    // lifecycle interface to register with and whatever parameters the launch came with -
+    // a deep link, most usefully. Set this before loading a bundle.
+    void setLaunchArguments(const std::string &json);
+
     // The window tells the host when it gains or loses the screen; the host tells
     // JavaScript, which is what an app listens to before pausing a video or a poll.
     void setApplicationActive(bool active);
+
+    // Called when SAM tells the app to come forward again. Under lifecycle version 2 the
+    // app is not restarted, so nothing shows the window unless it does so itself.
+    void setRelaunchHandler(std::function<void()> handler) { onRelaunch_ = std::move(handler); }
 
     // Sends the window's remote-control keys to JavaScript, where an app listens with
     // DeviceEventEmitter.addListener('webosKey', ...).
@@ -75,6 +88,8 @@ private:
     static bool openUrl(const std::string &url);
     // Subscribes to webOS' own notion of which app is in front.
     void watchApplicationState();
+    // Registers for SAM's native lifecycle, so returning to the app reuses this process.
+    void registerWithLifeCycle();
     // One frame of React's work: tasks that came due, then the microtasks their
     // continuations queue. Driven by a timer; see the constructor.
     void tick();
@@ -92,12 +107,17 @@ private:
     std::shared_ptr<Scheduler> scheduler_;
     std::unique_ptr<SurfaceHandler> surfaceHandler_;
     std::unique_ptr<KeyInput> keyInput_;
+    std::function<void()> onRelaunch_;
     // Not owning: the event queues Fabric built from the factory own these, and they live
     // as long as the Scheduler does, which is as long as this object does.
     std::shared_ptr<std::vector<WebOSEventBeat *>> eventBeats_;
     bool surfaceRunning_{false};
     QSize screenSize_{1920, 1080};
     std::string appId_{"org.webosbrew.rn.example"};
+    // Which method SAM expects for registration. It says so itself in the launch
+    // arguments, and guessing costs an app the ability to be relaunched at all.
+    std::string lifeCycleMethod_{"registerApp"};
+    folly::dynamic launchParameters_ = folly::dynamic::object();
     // Shared rather than held by value: the TurboModule provider is installed before any
     // bundle is loaded, and SourceCode is asked for the path long afterwards.
     std::shared_ptr<std::string> bundlePath_{std::make_shared<std::string>()};

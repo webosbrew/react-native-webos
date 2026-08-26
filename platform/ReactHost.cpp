@@ -10,6 +10,8 @@
 #include "WebSocketModule.h"
 #include "MountingManager.h"
 #include "QtEventLoop.h"
+
+#include <QtCore/QCoreApplication>
 #include "WebOSEventBeat.h"
 
 #include <NativeComponentRegistryBinding.h>
@@ -162,6 +164,7 @@ ReactHost::ReactHost(QQuickItem *rootItem)
 
     installBindings();
     watchApplicationState();
+    registerWithLifeCycle();
 }
 
 ReactHost::~ReactHost() {
@@ -255,6 +258,79 @@ void ReactHost::emitDeviceEvent(const std::string &name, folly::dynamic payload)
     // events travel this way, which is also how they do on Android and Apple.
     instance_->callFunctionOnModule("RCTDeviceEventEmitter", "emit",
                                     folly::dynamic::array(name, std::move(payload)));
+}
+
+void ReactHost::setLaunchArguments(const std::string &json) {
+    if (json.empty()) {
+        return;
+    }
+    try {
+        const auto arguments = folly::parseJson(json);
+        if (const auto *method = arguments.get_ptr("interfaceMethod");
+            method != nullptr && method->isString()) {
+            lifeCycleMethod_ = method->getString();
+        }
+        if (const auto *parameters = arguments.get_ptr("parameters");
+            parameters != nullptr && parameters->isObject()) {
+            launchParameters_ = *parameters;
+        }
+    } catch (const std::exception &failure) {
+        fprintf(stderr, "[lifecycle] launch arguments not understood: %s\n", failure.what());
+    }
+}
+
+void ReactHost::registerWithLifeCycle() {
+    // SAM's native lifecycle, version 2. Without this an app is *killed and restarted*
+    // every time the viewer comes back to it: SAM's version 1 policy has no way to tell a
+    // running native app to come forward, so it launches a fresh process. With it, SAM
+    // sends events to the running app instead - which is the difference between returning
+    // to an app in a few milliseconds and paying the whole startup cost again, React
+    // Native's bundle evaluation included.
+    //
+    // The other half is `"nativeLifeCycleInterfaceVersion": 2` in appinfo.json; SAM refuses
+    // the registration if the two disagree.
+    // The method depends on the interface version, and SAM says which one it expects in
+    // the launch arguments rather than leaving it to be guessed: version 2 is `registerApp`
+    // and version 1 is `registerNativeApp`. Registering with the wrong one is refused with
+    // "wrong_version_interface_on_register", after which the app is simply never told
+    // anything and is killed and restarted on every return.
+    LunaService::subscribe(
+            "luna://com.webos.applicationManager/" + lifeCycleMethod_, R"({"subscribe":true})",
+            messageQueueThread_.get(), [this](const std::string &json) {
+                try {
+                    const auto reply = folly::parseJson(json);
+                    const auto *event = reply.get_ptr("event");
+                    if (event == nullptr || !event->isString()) {
+                        return;
+                    }
+                    const std::string name = event->getString();
+                    // Kept: these four events are the whole of an app's life on webOS, and
+                    // the log is the only place they are visible.
+                    fprintf(stderr, "[lifecycle] %s\n", name.c_str());
+                    if (name == "relaunch") {
+                        // The viewer came back. Under this interface the app was paused
+                        // rather than killed, so nothing raises the window but the app.
+                        if (onRelaunch_) {
+                            onRelaunch_();
+                        }
+                        // Parameters ride along, which is how a deep link reaches an app
+                        // that was already running.
+                        setApplicationActive(true);
+                        if (const auto *parameters = reply.get_ptr("parameters")) {
+                            emitDeviceEvent("webosRelaunch", *parameters);
+                        }
+                    } else if (name == "pause") {
+                        setApplicationActive(false);
+                    } else if (name == "close") {
+                        // SAM is asking, not telling; an app that ignores this is killed
+                        // shortly afterwards anyway.
+                        emitDeviceEvent("webosClose", folly::dynamic::object());
+                        QCoreApplication::quit();
+                    }
+                } catch (const std::exception &failure) {
+                    fprintf(stderr, "[lifecycle] reply not understood: %s\n", failure.what());
+                }
+            });
 }
 
 void ReactHost::watchApplicationState() {

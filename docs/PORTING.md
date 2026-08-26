@@ -779,23 +779,46 @@ which is what added subscriptions to the luna layer - `HContext::multiple = 1` i
 entire difference between a call and a subscription.
 
 **The key that backgrounds an app is META, not HOMEPAGE.** They are different buttons and
-only one of them is an app switch:
+only one is an app switch: `LEFTMETA` (125, the launcher) backgrounds the app, while
+`HOMEPAGE` (172) shows the home screen with SAM still reporting this app as foreground. A
+lifecycle test built on HOMEPAGE proves nothing and looks like a bug in the app.
 
-| evdev | `ares-do` name | what it does here |
-|---|---|---|
-| 125 | `LEFTMETA` / `LAUNCHER` | backgrounds the app; SAM reports a new foreground app |
-| 172 | `HOMEPAGE` | shows the home screen; SAM still reports *this* app as foreground |
+**An app must register for SAM's lifecycle, or it is killed and restarted on every
+return.** This is the part worth getting right, and it took two wrong conclusions to find.
 
-The first version of this section said "pressing Home does not background an app", which
-was a conclusion drawn from pressing the wrong button. `HOMEPAGE` really does leave the app
-foreground as far as SAM is concerned; `LEFTMETA` really does background it, and the event
-arrives while the process is still alive.
+By default SAM has no way to tell a running native app to come forward, so it launches a
+fresh process - which for React Native means paying the whole startup cost again, bundle
+evaluation included, and losing every piece of state the app held. Two things fix it:
 
-**SAM reclaims a backgrounded app almost immediately.** Measured: backgrounded with META
-and returned to 1.5 seconds later, and the process id had already changed. Switching to the
-browser was the same. An app on this platform should treat backgrounding as "you are about
-to be killed" rather than as a pause - there is no point saving state on the way back up,
-because there is no way back up.
+```json
+"nativeLifeCycleInterfaceVersion": 2
+```
+
+in `appinfo.json`, and registering with the method SAM asks for. It says which one in the
+launch arguments it passes as **argv[1]**:
+
+```json
+{"event":"launch","appId":"...","interfaceVersion":2,"interfaceMethod":"registerApp",...}
+```
+
+Version 2 is `registerApp`; version 1 is `registerNativeApp`. Registering with the wrong one
+is refused - `"reason":"wrong_version_interface_on_register"` in `/var/log/messages` - and
+then nothing arrives and the app is silently restarted forever. Subscribing to
+`luna://com.webos.applicationManager/registerApp` delivers `relaunch`, `pause` and `close`.
+
+With that in place the process is reused: same pid across background and return, measured.
+
+**On relaunch the app must show its own window.** Nothing else will: it was paused, not
+restarted, so the surface stays hidden and the viewer looks at the home screen while a
+perfectly healthy process reports itself active. `showFullScreen()`, `raise()` and
+`requestActivate()` on the relaunch event.
+
+**Leave without unwinding.** `app.exec()` returns cleanly and then the destructors crash -
+a ReactInstance holding a Hermes runtime that C++ still references, a Qt scene graph, a
+thread pool, in an order nothing agrees on. On webOS that is not invisible: it is a fault
+dialog in front of a viewer who just closed an app. `_exit()` after the loop, which is how
+Android and iOS end a React Native process too - the OS kills it rather than the app
+unwinding. Verified: no fault report on close.
 
 `Linking.openURL` asks the application manager to launch `com.webos.app.browser` with the
 address as a parameter - there is no `xdg-open` on a television, and no way for an app to

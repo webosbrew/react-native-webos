@@ -94,6 +94,11 @@ int main(int argc, char *argv[]) {
     webos::setKeyMask(&window, webos::KeyMaskDefault);
 
     facebook::react::webos::ReactHost host(window.contentItem());
+    // argv[1] is SAM's launch payload for a native app: which lifecycle interface to
+    // register with, and any parameters the launch carried.
+    if (argc > 1 && argv[1] != nullptr) {
+        host.setLaunchArguments(argv[1]);
+    }
 
     const QString bundle = bundlePath(QStringLiteral("bundle.webos.js"));
     if (!host.loadBundle(bundle.toStdString())) {
@@ -112,6 +117,15 @@ int main(int argc, char *argv[]) {
                                                    visibility != QWindow::Minimized);
                      });
 
+    // Coming back from a pause. SAM does not restart an app registered for lifecycle
+    // version 2, so the window has to be shown again by the app itself - without this the
+    // process is alive and answering, and the viewer is looking at the home screen.
+    host.setRelaunchHandler([&window]() {
+        window.showFullScreen();
+        window.raise();
+        window.requestActivate();
+    });
+
     host.attachKeyInput(&window);
 
     window.showFullScreen();
@@ -121,5 +135,17 @@ int main(int argc, char *argv[]) {
     // microtask checkpoint React 19 renders inside, so that happens once a frame.
     host.startSurface("WebOSExample", 1920, 1080);
 
-    return app.exec();
+    const int status = app.exec();
+
+    // Leave without unwinding. The event loop returns cleanly, and then the destructors
+    // run: a ReactInstance holding a Hermes runtime that still has references from C++,
+    // a Qt scene graph, an image loader with a thread pool. Tearing that down in an order
+    // nothing agrees on crashes - and on webOS a crash on exit is not invisible, it is a
+    // fault dialog in front of a viewer who just closed an app.
+    //
+    // Nothing here needs to be flushed to disk, and the kernel reclaims memory, sockets
+    // and file descriptors regardless. Android and iOS end a React Native process the same
+    // way: the OS kills it rather than the app unwinding.
+    std::fflush(nullptr);
+    _exit(status);
 }
