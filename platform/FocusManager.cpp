@@ -1,5 +1,7 @@
 #include "FocusManager.h"
 
+#include <chrono>
+
 #include "WebOSScrollView.h"
 #include "WebOSTextInputView.h"
 #include "WebOSView.h"
@@ -267,15 +269,30 @@ void FocusManager::activate() {
     touch.pagePoint = {static_cast<Float>(rect.center().x()),
                        static_cast<Float>(rect.center().y())};
     touch.screenPoint = touch.pagePoint;
-    touch.timestamp = 0;
+    // React's touch history is keyed on this, and two events sharing a timestamp of zero
+    // are indistinguishable to anything measuring a tap's duration.
+    touch.timestamp = static_cast<Float>(
+            std::chrono::duration_cast<std::chrono::duration<double>>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
 
-    TouchEvent event{};
-    event.touches = {touch};
-    event.changedTouches = {touch};
-    event.targetTouches = {touch};
+    TouchEvent down{};
+    down.touches = {touch};
+    down.changedTouches = {touch};
+    down.targetTouches = {touch};
 
-    emitter->onTouchStart(event);
-    emitter->onTouchEnd(event);
+    // `touches` means the touches still on the glass, so it is empty once this one has
+    // lifted - only `changedTouches` carries it. Sending the down event's payload again
+    // tells React one touch is still active while none is, and its own bookkeeping says so:
+    // "Cannot find single active touch", after which the responder system is left holding a
+    // touch that never ends.
+    TouchEvent up{};
+    up.touches = {};
+    up.changedTouches = {touch};
+    up.targetTouches = {};
+
+    emitter->onTouchStart(down);
+    emitter->onTouchEnd(up);
 }
 
 bool FocusManager::handleKey(const std::string &key) {
