@@ -62,6 +62,8 @@ public:
 
 private:
     void installBindings();
+    // Sends one event to JavaScript through RCTDeviceEventEmitter.
+    void emitDeviceEvent(const std::string &name, folly::dynamic payload);
     // One frame of React's work: tasks that came due, then the microtasks their
     // continuations queue. Driven by a timer; see the constructor.
     void tick();

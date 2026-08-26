@@ -38,20 +38,35 @@ int main(int argc, char *argv[]) {
     // SAM gives a native app no console: stdout and stderr go nowhere, and an app that
     // fails at startup does so silently. Everything printed - React Native's own glog
     // output included - goes to a file instead, which is the only way to see why.
-    // Named after the binary: two React Native apps installed at once would otherwise
-    // truncate each other's log, and the one you are debugging is never the one that wrote
-    // what you are reading.
+    // SAM gives a native app no console: stdout and stderr go nowhere, and an app that
+    // fails at startup does so silently. Everything printed - React Native's own glog
+    // output included - goes to a file instead, named after the binary so that two React
+    // Native apps installed at once do not truncate each other's.
+    //
+    // RN_WEBOS_LOG=- keeps the console, which is what you want when running the binary
+    // yourself rather than through SAM:
+    //
+    //   jailer -t native_devmode -i <appid> -p <appdir> <appdir>/<binary>
+    //
+    // and RN_WEBOS_LOG=<path> sends it somewhere else.
     {
-        std::string logPath = "/tmp/";
-        logPath += (argc > 0 && argv[0] != nullptr) ? QFileInfo(QString::fromUtf8(argv[0]))
-                                                              .fileName()
-                                                              .toStdString()
-                                                    : std::string("rn-app");
-        logPath += ".log";
-        if (std::freopen(logPath.c_str(), "w", stdout) != nullptr) {
-            dup2(fileno(stdout), fileno(stderr));
+        const QByteArray requested = qgetenv("RN_WEBOS_LOG");
+        if (requested != "-") {
+            std::string logPath = requested.isEmpty()
+                                  ? "/tmp/" +
+                                            ((argc > 0 && argv[0] != nullptr)
+                                                     ? QFileInfo(QString::fromUtf8(argv[0]))
+                                                               .fileName()
+                                                               .toStdString()
+                                                     : std::string("rn-app")) +
+                                            ".log"
+                                  : requested.toStdString();
+            if (std::freopen(logPath.c_str(), "w", stdout) != nullptr) {
+                dup2(fileno(stdout), fileno(stderr));
+            }
         }
     }
+
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
 

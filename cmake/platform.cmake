@@ -59,6 +59,7 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/CoreModules.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSImageView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSScrollView.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/Networking.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/MountingManager.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ReactHost.cpp")
 

@@ -578,6 +578,50 @@ position.
 The content's size is measured from where its children reach, because Fabric never sizes
 the content item - it only parents children into it.
 
+## The network, over Qt's own stack
+
+`fetch` works, http and https, and `XMLHttpRequest` beneath it: React Native implements
+XHR in JavaScript and calls a native module to do the transfer, reporting progress back as
+device events. `platform/Networking.cpp` is that module, over `QNetworkAccessManager` -
+which every TV already has, reached through the same firmware-symbol stubs as the rest of
+Qt, so TLS, redirects and the system's certificate store come with it and none of it is
+shipped.
+
+Two findings, and the first is the one that will bite anyone writing a C++ TurboModule:
+
+**jsi arguments must be taken by value, not by const reference.** The generated spec passes
+`args[3].asObject(rt).asArray(rt)`, and a delegate declared as
+
+```cpp
+void sendRequest(jsi::Runtime&, ..., const jsi::Array& headers, ...)   // wrong
+```
+
+compiles, runs, and dies on the first `headers.size(runtime)` - the object behind the
+reference is already gone. Declared as `jsi::Array headers`, it is moved into the frame and
+everything works. Nothing in the generated header says so.
+
+**`responseType` decides the encoding, and fetch does not ask for text.** React Native's
+fetch polyfill sets `responseType` to `blob` whenever `Blob` exists - it does - and the
+JavaScript side then base64-decodes whatever arrives. Sending text produces
+`Invalid string. Length must be a multiple of 4`, thrown from inside base64-js, several
+layers from anything that mentions the network.
+
+Not done: `WebSocket`, uploads other than a string body, incremental delivery (the whole
+response arrives as one event), and cookies.
+
+### Running the binary yourself
+
+SAM gives a native app no console, which is why everything goes to `/tmp/<binary>.log`. To
+watch it live instead, run the binary the way SAM would:
+
+```sh
+ares-do -d <tv> exec 'RN_WEBOS_LOG=- jailer -t native_devmode -i org.webosbrew.rn.example \
+    -p /media/developer/apps/usr/palm/applications/org.webosbrew.rn.example \
+    /media/developer/apps/usr/palm/applications/org.webosbrew.rn.example/rn-example'
+```
+
+`RN_WEBOS_LOG=-` keeps stdout; a path sends it elsewhere.
+
 ## Not yet answered
 
 **Focus has no memory.** Moving into a group and back out starts from geometry every time,
@@ -587,9 +631,6 @@ scopes - a rail inside a page - are the same gap.
 **Images are decoded on the thread that draws.** `QImage` loads synchronously inside
 `applyProps`, so a large image stalls a frame, and a remote one is not loaded at all. Both
 want the same missing piece: decoding somewhere else.
-
-**`fetch` and the rest of the network.** No `Networking` module, so `fetch`, `XMLHttpRequest`
-and `WebSocket` are absent - which is also why the official screen's links do nothing.
 
 **Native modules beyond the C++ defaults.** `DefaultTurboModules` answers for performance,
 feature flags, microtasks and DOM; `ExceptionsManager` and the key channel are ours.

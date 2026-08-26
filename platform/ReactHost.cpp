@@ -4,6 +4,7 @@
 #include "ExceptionsManager.h"
 #include "JSRuntimeFactory.h"
 #include "KeyInput.h"
+#include "Networking.h"
 #include "MountingManager.h"
 #include "QtEventLoop.h"
 #include "WebOSEventBeat.h"
@@ -174,7 +175,7 @@ void ReactHost::installBindings() {
         TurboModuleBinding::install(
                 runtime,
                 TurboModuleProviderFunctionTypeWithRuntime(
-                        [callInvoker, screenSize, bundlePath](jsi::Runtime & /*runtime*/,
+                        [this, callInvoker, screenSize, bundlePath](jsi::Runtime & /*runtime*/,
                                       const std::string &name) -> std::shared_ptr<TurboModule> {
                             // Without ExceptionsManager, getEnforcing throws while
                             // reporting some other error, and the error that mattered is
@@ -187,6 +188,13 @@ void ReactHost::installBindings() {
                             }
                             if (name == Appearance::kModuleName) {
                                 return std::make_shared<Appearance>(callInvoker);
+                            }
+                            if (name == Networking::kModuleName) {
+                                return std::make_shared<Networking>(
+                                        callInvoker,
+                                        [this](const std::string &event, folly::dynamic payload) {
+                                            emitDeviceEvent(event, std::move(payload));
+                                        });
                             }
                             if (name == SourceCode::kModuleName) {
                                 return std::make_shared<SourceCode>(callInvoker, *bundlePath);
@@ -213,6 +221,14 @@ void ReactHost::tick() {
     });
 }
 
+void ReactHost::emitDeviceEvent(const std::string &name, folly::dynamic payload) {
+    // RCTDeviceEventEmitter is React Native's own channel from native to JavaScript, and
+    // callFunctionOnModule is how a platform reaches it. The networking module's progress
+    // events travel this way, which is also how they do on Android and Apple.
+    instance_->callFunctionOnModule("RCTDeviceEventEmitter", "emit",
+                                    folly::dynamic::array(name, std::move(payload)));
+}
+
 void ReactHost::attachKeyInput(QQuickWindow *window) {
     keyInput_ = std::make_unique<KeyInput>(window, [this](const std::string &key, bool pressed) {
         // Focus first: a directional key that moves the highlight is handled here and the
@@ -225,10 +241,7 @@ void ReactHost::attachKeyInput(QQuickWindow *window) {
         // RCTDeviceEventEmitter is React Native's own general-purpose channel from native
         // to JavaScript, and callFunctionOnModule is how a platform reaches it without
         // inventing a TurboModule for one event.
-        instance_->callFunctionOnModule(
-                "RCTDeviceEventEmitter", "emit",
-                folly::dynamic::array("webosKey",
-                                      folly::dynamic::object("key", key)("pressed", pressed)));
+        emitDeviceEvent("webosKey", folly::dynamic::object("key", key)("pressed", pressed));
     });
 }
 

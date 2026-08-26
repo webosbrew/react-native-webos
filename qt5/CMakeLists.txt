@@ -121,7 +121,7 @@ enable_language(ASM)
 # which in turn is what lets a weak reference like setKeyMask resolve at startup rather
 # than staying null.
 function(_qt5_add_stub_set TARGET FIRMWARE)
-    foreach (_module IN ITEMS Core Gui Qml Quick webos-platform-interface)
+    foreach (_module IN ITEMS Core Gui Network Qml Quick webos-platform-interface)
         if (_module STREQUAL "webos-platform-interface")
             set(_soname "libwebos-platform-interface.so.1")
             set(_output "webos-platform-interface")
@@ -151,7 +151,7 @@ endfunction()
 # QtCore and QtGui come from the NDK. find_package is only for its include paths and
 # for the moc it brings along - Qt5::Core is deliberately never linked, because that
 # would put the NDK's 5.15 library on the link line and undo everything above.
-find_package(Qt5 5.15 COMPONENTS Core Gui REQUIRED)
+find_package(Qt5 5.15 COMPONENTS Core Gui Network REQUIRED)
 
 FetchContent_Declare(qtdeclarative
         URL "https://github.com/qt/qtdeclarative/archive/refs/tags/${QT5_DECLARATIVE_TAG}.tar.gz"
@@ -190,6 +190,7 @@ add_library(qt5-headers INTERFACE)
 target_include_directories(qt5-headers SYSTEM INTERFACE
         ${Qt5Core_INCLUDE_DIRS}
         ${Qt5Gui_INCLUDE_DIRS}
+        ${Qt5Network_INCLUDE_DIRS}
         "${_qtdeclarative_include}/include"
         "${_qtdeclarative_include}/include/QtQml"
         "${_qtdeclarative_include}/include/QtQuick"

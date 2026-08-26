@@ -19,6 +19,8 @@ const PLATFORM_MODULES = {
     // .webos.js beside it that resolves to itself. The export is then undefined, which
     // React reports much later as "Element type is invalid ... but got: undefined".
     'Libraries/Image/Image': path.join(__dirname, 'js', 'Image.webos.js'),
+    // And again for the networking layer, which XMLHttpRequest - and so fetch - calls.
+    'Libraries/Network/RCTNetworking': path.join(__dirname, 'js', 'RCTNetworking.webos.js'),
 };
 
 const config = {
