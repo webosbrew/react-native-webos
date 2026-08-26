@@ -6,10 +6,12 @@
 // app is registered under that name here. Nothing else is adapted.
 //
 // The sources come from a sparse checkout of facebook/react-native at the version this port
-// pins, because rn-tester is not published to npm - it lives in the monorepo.
+// pins, because rn-tester is not published to npm - it lives in the monorepo. `rn-tester` is
+// not a package here; it is a name metro.config.js points at that checkout, which is beside
+// this repo by default and anywhere RN_TESTER_PATH says otherwise.
 import '../js/setup';
 
 import {AppRegistry} from 'react-native';
-import RNTesterApp from '/tmp/claude-1000/-home-mariotaku-Projects-webosbrew-samples/e1d39ab2-a053-434c-9ecf-8a640f90441c/scratchpad/rn-src/packages/rn-tester/js/RNTesterAppShared';
+import RNTesterApp from 'rn-tester/js/RNTesterAppShared';
 
 AppRegistry.registerComponent('WebOSExample', () => RNTesterApp);
