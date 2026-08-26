@@ -32,30 +32,26 @@ void WebOSTextView::geometryChanged(const QRectF &newGeometry, const QRectF &old
 }
 
 QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) {
-    // The base class owns the background; the text is a child of it, so the box paints
-    // first and the glyphs land on top.
-    if (oldNode == nullptr) {
+    // The base class owns the background and the focus ring; the glyphs go between them.
+    QSGNode *root = WebOSView::updatePaintNode(oldNode, data);
+    if (nodeWasRebuilt()) {
         textureNode_ = nullptr;
-    }
-    QSGNode *boxNode = WebOSView::updatePaintNode(oldNode, data);
-    if (boxNode == nullptr) {
-        return nullptr;
     }
 
     const bool hasText = !attributedString_.isEmpty() && width() > 0 && height() > 0;
     if (!hasText) {
         if (textureNode_ != nullptr) {
-            boxNode->removeChildNode(textureNode_);
+            root->removeChildNode(textureNode_);
             delete textureNode_;
             textureNode_ = nullptr;
         }
-        return boxNode;
+        return root;
     }
 
     if (textureNode_ == nullptr) {
         textureNode_ = new QSGSimpleTextureNode();
         textureNode_->setOwnsTexture(true);
-        boxNode->appendChildNode(textureNode_);
+        insertContentNode(root, textureNode_);
         textDirty_ = true;
     }
 
@@ -83,7 +79,7 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
     }
 
     textureNode_->setRect(boundingRect());
-    return boxNode;
+    return root;
 }
 
 }  // namespace facebook::react::webos

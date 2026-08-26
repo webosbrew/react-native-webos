@@ -137,29 +137,26 @@ void WebOSImageView::computeGeometry(QRectF &target, QRectF &source) const {
 }
 
 QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) {
-    if (oldNode == nullptr) {
+    QSGNode *root = WebOSView::updatePaintNode(oldNode, data);
+    if (nodeWasRebuilt()) {
         imageNode_ = nullptr;
         imageDirty_ = true;
-    }
-    QSGNode *boxNode = WebOSView::updatePaintNode(oldNode, data);
-    if (boxNode == nullptr) {
-        return nullptr;
     }
 
     if (image_.isNull() || width() <= 0 || height() <= 0) {
         if (imageNode_ != nullptr) {
-            boxNode->removeChildNode(imageNode_);
+            root->removeChildNode(imageNode_);
             delete imageNode_;
             imageNode_ = nullptr;
         }
-        return boxNode;
+        return root;
     }
 
     if (imageNode_ == nullptr) {
         imageNode_ = new QSGSimpleTextureNode();
         imageNode_->setOwnsTexture(true);
         imageNode_->setFiltering(QSGTexture::Linear);
-        boxNode->appendChildNode(imageNode_);
+        insertContentNode(root, imageNode_);
         imageDirty_ = true;
     }
 
@@ -173,7 +170,7 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
     computeGeometry(target, source);
     imageNode_->setRect(target);
     imageNode_->setSourceRect(source);
-    return boxNode;
+    return root;
 }
 
 }  // namespace facebook::react::webos

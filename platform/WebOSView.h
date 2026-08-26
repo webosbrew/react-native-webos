@@ -8,6 +8,17 @@
  * has Qt - LSM, the surface manager, is itself a Qt Quick compositor - so the renderer
  * costs nothing to ship, while Skia would add 15 MB to a 12-14 MB package.
  *
+ * The scene-graph node this builds is a stable container with up to three children:
+ *
+ *     root
+ *     ├── background   a rectangle, or a painted texture when the box has radii or borders
+ *     ├── content      a subclass's own: glyphs for <Text>, pixels for <Image>
+ *     └── focus ring   when the remote is pointing at this view
+ *
+ * The container is what makes that safe. An earlier version returned the background node
+ * itself and had subclasses find their content by walking its children, which stops
+ * meaning anything the moment two of them exist.
+ *
  * Deliberately not a Q_OBJECT: this class has no signals, slots or properties, so moc has
  * nothing to generate. Avoiding it also avoids the question of whether the NDK's moc (5.15)
  * writes a meta-object revision the TV's Qt (5.12.3 on webOS 6.5) can still read.
@@ -48,16 +59,42 @@ public:
 protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
 
+    // Subclasses put their content here rather than appending to the root directly, so
+    // that it lands between the background and the focus ring whichever order they were
+    // created in.
+    void insertContentNode(QSGNode *root, QSGNode *content);
+
+    // True when updatePaintNode was handed a null node and rebuilt the tree, which is the
+    // scene graph's way of saying every node pointer held from last time is now dangling.
+    bool nodeWasRebuilt() const { return nodeWasRebuilt_; }
+
 private:
+    // React Native's transform is a 4x4 matrix; QQuickItem offers scale, rotation and a
+    // position. This takes the part of the matrix that maps onto those.
+    void applyTransform(const ViewProps &props);
+    void updateBackground(QSGNode *root);
+    void updateFocusRing(QSGNode *root);
+    // Radii or borders mean the background cannot be a plain rectangle node.
+    bool needsPaintedBackground() const;
+    QImage paintBackground() const;
+
+    // Layout position and transform translation are added: Yoga decides where the box is
+    // and the transform moves it from there, so keeping only the sum would lose the frame
+    // the next layout has to be applied to.
+    QPointF framePosition_;
+    QPointF translation_;
     QColor backgroundColor_{Qt::transparent};
+    BorderMetrics borderMetrics_{};
     bool backgroundDirty_{true};
     SharedViewEventEmitter eventEmitter_;
     bool focusable_{false};
     bool focused_{false};
-    // Held rather than found by walking the node's children: a subclass adds children of
-    // its own, and "the first child" stops meaning anything. Reset whenever the scene
-    // graph hands back a null oldNode, which is how it says the tree was discarded.
+    bool nodeWasRebuilt_{false};
+    // Held rather than found by walking the root's children: which child is which depends
+    // on the order they happened to be created in.
+    QSGNode *backgroundNode_{nullptr};
     QSGNode *focusRing_{nullptr};
+    bool backgroundIsPainted_{false};
 };
 
 }  // namespace facebook::react::webos

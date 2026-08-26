@@ -357,6 +357,8 @@ The pieces, in `platform/`:
 | `TextSupport` | AttributedString -> QTextLayout, shared by measuring and drawing |
 | `TextLayoutManager` | text measurement, replacing React Native's stub |
 | `KeyInput` | the remote's keys, as Qt events turned into names |
+| `WebOSScrollView` | a `<ScrollView>`, scrolled by focus rather than by a finger |
+| `WebOSImageView` | an `<Image>`, decoded by Qt |
 | `FocusManager` | which view the remote points at, and what OK does to it |
 | `WebOSEventBeat` | the beat Fabric flushes events on, which the platform owes it |
 | `MountingManager` | Create/Insert/Update/Remove/Delete, applied to the item tree |
@@ -523,6 +525,40 @@ card calls `openURLInBrowser`, which `fetch`es the dev server. A packaged app ha
 server, so nothing happens and nothing is logged - the rejection is unhandled. The press
 itself works, which a `TouchableHighlight` inside a `ScrollView` logging its own `onPress`
 confirms.
+
+## Styling, and where Qt's public API runs out
+
+A view's background is a `QSGRectangleNode` while it is a plain colour, and becomes a
+painted texture - QPainter into a QImage - as soon as it has a radius or a border. The
+cheap case stays cheap, which matters on a list of a hundred rows; the expensive case is
+correct, including elliptical per-corner radii and four differently coloured edges, because
+`QPainterPath` draws exactly what CSS describes.
+
+The node a view returns is a container with up to three children - background, the
+subclass's content, the focus ring - rather than the background node itself. An earlier
+version returned the background and had subclasses find their content by walking its
+children, which stops meaning anything the moment two of them exist.
+
+**`transform` does not arrive as a matrix.** `props.transform.matrix` is the identity even
+when an app asked for a rotation: Fabric keeps the transform as a list of unresolved
+operations, because `translateX: '50%'` cannot become a number until the view has a size.
+`props.resolveTransform(layoutMetrics)` is what resolves them, and calling it is the
+platform's job - the same shape as `resolveBorderMetrics`, and just as easy to miss, since
+reading the matrix compiles and silently does nothing.
+
+Three limits worth stating plainly:
+
+- **A border radius does not clip children.** `QQuickItem::setClip` takes no shape, so
+  clipping is rectangular. `overflow: hidden` works; a child overhanging a rounded corner
+  squares it off.
+- **Clipping a rotated view crashes Qt 5.12.3.** A non-axis-aligned clip takes the batch
+  renderer down its stencil path and dies inside
+  `QSGBatchRenderer::Renderer::updateStencilClip`. Clipping is therefore applied only when
+  an app asks for `overflow: hidden`, never implied by a radius - which keeps that path
+  rare, though an app that asks for both can still reach it.
+- **Scale is uniform.** `QQuickItem` has one scale factor, so a transform scaling x and y
+  differently gets the x factor and a line in the log. A skew or a real 3-D rotation needs
+  `QQuickTransform`, which Qt keeps in its private headers.
 
 ## Not yet answered
 
