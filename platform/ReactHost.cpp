@@ -373,6 +373,24 @@ void ReactHost::installBindings() {
                             if (name == AppState::kModuleName) {
                                 return std::make_shared<AppState>(callInvoker);
                             }
+                            // Enforced modules an app reaches by importing rather
+                            // than by using: getEnforcing throws where one is absent, and
+                            // destructuring the react-native package evaluates every
+                            // getter - so a missing Vibration takes down an app that never
+                            // meant to vibrate anything.
+                            if (name == Vibration::kModuleName) {
+                                return std::make_shared<Vibration>(callInvoker);
+                            }
+                            if (name == Clipboard::kModuleName) {
+                                return std::make_shared<Clipboard>(callInvoker);
+                            }
+                            if (name == ImageLoaderModule::kModuleName) {
+                                return std::make_shared<ImageLoaderModule>(callInvoker);
+                            }
+                            if (name == DevMenu::kModuleName) {
+                                return std::make_shared<DevMenu>(callInvoker,
+                                                                 [this]() { reload(); });
+                            }
                             if (name == DeviceEventManager::kModuleName) {
                                 return std::make_shared<DeviceEventManager>(
                                         callInvoker, [this]() { exitApp(); });

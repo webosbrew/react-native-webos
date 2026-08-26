@@ -174,6 +174,14 @@ Tag FocusManager::findFirstFocusable(const QQuickItem *branch) const {
         if (branch != nullptr && !isUnder(view, branch)) {
             continue;
         }
+        // Never a text field, when nobody asked. Focusing one raises LG's on-screen
+        // keyboard, and a keyboard that covers half the television because a screen
+        // happened to mount is worse than a screen with nothing focused. Arrow keys still
+        // reach it; a viewer choosing to type is a different thing from a screen deciding
+        // they are about to.
+        if (dynamic_cast<const WebOSTextInputView *>(view) != nullptr) {
+            continue;
+        }
         const QRectF rect = absoluteRect(view);
         if (best == 0 || rect.y() < bestOrigin.y() ||
             (rect.y() == bestOrigin.y() && rect.x() < bestOrigin.x())) {

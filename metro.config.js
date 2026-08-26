@@ -25,6 +25,14 @@ const PLATFORM_MODULES = {
     // and leaves its native component undefined for anything that is not android or ios,
     // so the whole component is replaced rather than a module beneath it.
     'Libraries/Components/TextInput/TextInput': path.join(__dirname, 'js', 'TextInput.webos.js'),
+    // Neither has a cross-platform native view: ReactCommon carries an androidswitch and
+    // an iosswitch and nothing else, and ActivityIndicator covers UIActivityIndicatorView
+    // and Android's ProgressBar. Both are drawn here out of <View> and <Animated.View>,
+    // which on a television is better than binding either would have been - a switch is
+    // focused and pressed rather than dragged, and it has to show a focus ring.
+    'Libraries/Components/Switch/Switch': path.join(__dirname, 'js', 'Switch.webos.js'),
+    'Libraries/Components/ActivityIndicator/ActivityIndicator': path.join(
+        __dirname, 'js', 'ActivityIndicator.webos.js'),
     // Back, which on a television is not an optional convenience: react-navigation calls
     // BackHandler.addEventListener the moment a navigator mounts, and without this the
     // module resolves to undefined and that call throws before anything renders.

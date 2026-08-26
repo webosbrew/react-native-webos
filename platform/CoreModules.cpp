@@ -1,5 +1,11 @@
 #include "CoreModules.h"
 
+#include "ImageLoader.h"
+
+#include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QImage>
+
 namespace facebook::react::webos {
 
 namespace {
@@ -158,6 +164,56 @@ jsi::Value rejected(jsi::Runtime &runtime, const std::string &reason) {
             .callWithThis(runtime, promise, jsi::String::createFromUtf8(runtime, reason));
 }
 
+// A promise that is settled later, from another thread.
+//
+// resolved() above is enough for an answer already in hand. This is for the ones that are
+// not: a `new Promise(executor)` whose resolve and reject are kept, and called back through
+// the CallInvoker so that they run on the thread that owns the runtime. Anything else is a
+// jsi::Function touched from a Qt worker, which is a crash with a plausible stack.
+//
+// The value is produced by a callback rather than passed in, because a jsi::Value cannot be
+// built without a runtime and there is no runtime until the invoker hands one over.
+using ValueFactory = std::function<jsi::Value(jsi::Runtime &)>;
+using Settle = std::function<void(bool fulfil, ValueFactory value)>;
+
+jsi::Value deferred(jsi::Runtime &runtime, const std::shared_ptr<CallInvoker> &jsInvoker,
+                    const std::function<void(Settle)> &start) {
+    auto handlers = std::make_shared<std::pair<jsi::Function, jsi::Function>>(
+            jsi::Function::createFromHostFunction(
+                    runtime, jsi::PropNameID::forAscii(runtime, "noop"), 0,
+                    [](jsi::Runtime &, const jsi::Value &, const jsi::Value *,
+                       size_t) { return jsi::Value::undefined(); }),
+            jsi::Function::createFromHostFunction(
+                    runtime, jsi::PropNameID::forAscii(runtime, "noop"), 0,
+                    [](jsi::Runtime &, const jsi::Value &, const jsi::Value *,
+                       size_t) { return jsi::Value::undefined(); }));
+
+    auto executor = jsi::Function::createFromHostFunction(
+            runtime, jsi::PropNameID::forAscii(runtime, "executor"), 2,
+            [handlers](jsi::Runtime &rt, const jsi::Value &, const jsi::Value *args,
+                       size_t count) {
+                if (count >= 2) {
+                    handlers->first = args[0].getObject(rt).getFunction(rt);
+                    handlers->second = args[1].getObject(rt).getFunction(rt);
+                }
+                return jsi::Value::undefined();
+            });
+
+    auto promiseClass = runtime.global().getPropertyAsFunction(runtime, "Promise");
+    jsi::Value promise = promiseClass.callAsConstructor(runtime, executor);
+
+    // Called once, from wherever the work finished. Copied into the callback by value so
+    // that the handlers outlive this frame.
+    Settle settle = [jsInvoker, handlers](bool fulfil, ValueFactory value) {
+        jsInvoker->invokeAsync([handlers, fulfil, value = std::move(value)](jsi::Runtime &rt) {
+            auto &handler = fulfil ? handlers->first : handlers->second;
+            handler.call(rt, value(rt));
+        });
+    };
+    start(std::move(settle));
+    return promise;
+}
+
 bool isWebUrl(const std::string &url) {
     return url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0;
 }
@@ -236,5 +292,122 @@ void DeviceEventManager::invokeDefaultBackPressHandler(jsi::Runtime & /*runtime*
         exit_();
     }
 }
+
+Vibration::Vibration(std::shared_ptr<CallInvoker> jsInvoker)
+    : NativeVibrationCxxSpec<Vibration>(std::move(jsInvoker)) {}
+
+jsi::Object Vibration::getConstants(jsi::Runtime &runtime) {
+    return jsi::Object(runtime);
+}
+
+void Vibration::vibrate(jsi::Runtime & /*runtime*/, double /*pattern*/) {}
+void Vibration::vibrateByPattern(jsi::Runtime & /*runtime*/, std::vector<double> /*pattern*/,
+                                 double /*repeat*/) {}
+void Vibration::cancel(jsi::Runtime & /*runtime*/) {}
+
+Clipboard::Clipboard(std::shared_ptr<CallInvoker> jsInvoker)
+    : NativeClipboardCxxSpec<Clipboard>(std::move(jsInvoker)) {}
+
+jsi::Object Clipboard::getConstants(jsi::Runtime &runtime) {
+    return jsi::Object(runtime);
+}
+
+jsi::Value Clipboard::getString(jsi::Runtime &runtime) {
+    QString text;
+    if (auto *clipboard = QGuiApplication::clipboard()) {
+        text = clipboard->text();
+    }
+    return resolved(runtime, jsi::String::createFromUtf8(runtime, text.toStdString()));
+}
+
+void Clipboard::setString(jsi::Runtime &runtime, jsi::String content) {
+    if (auto *clipboard = QGuiApplication::clipboard()) {
+        clipboard->setText(QString::fromStdString(content.utf8(runtime)));
+    }
+}
+
+ImageLoaderModule::ImageLoaderModule(std::shared_ptr<CallInvoker> jsInvoker)
+    : NativeImageLoaderAndroidCxxSpec<ImageLoaderModule>(jsInvoker),
+      jsInvoker_(std::move(jsInvoker)) {}
+
+jsi::Object ImageLoaderModule::getConstants(jsi::Runtime &runtime) {
+    return jsi::Object(runtime);
+}
+
+jsi::Value ImageLoaderModule::getSize(jsi::Runtime &runtime, jsi::String uri) {
+    // A real promise rather than an already-settled one: the pixels arrive on another
+    // thread, and answering before they do would mean guessing at the size.
+    return deferred(runtime, jsInvoker_,
+                    [uri = uri.utf8(runtime)](Settle settle) {
+                        ImageLoader::instance().load(
+                                QString::fromStdString(uri), nullptr,
+                                [settle, uri](const QImage &image) {
+                                    if (image.isNull()) {
+                                        settle(false, [uri](jsi::Runtime &rt) {
+                                            return jsi::String::createFromUtf8(
+                                                    rt, "could not size " + uri);
+                                        });
+                                        return;
+                                    }
+                                    const int width = image.width();
+                                    const int height = image.height();
+                                    settle(true, [width, height](jsi::Runtime &rt) {
+                                        jsi::Object size(rt);
+                                        size.setProperty(rt, "width", width);
+                                        size.setProperty(rt, "height", height);
+                                        return jsi::Value(rt, size);
+                                    });
+                                });
+                    });
+}
+
+jsi::Value ImageLoaderModule::getSizeWithHeaders(jsi::Runtime &runtime, jsi::String uri,
+                                                 jsi::Object /*headers*/) {
+    // Headers are accepted and ignored: platform/ImageLoader.cpp fetches through
+    // QNetworkAccessManager without them, so honouring these would be a lie about
+    // authenticated images rather than support for them.
+    return getSize(runtime, std::move(uri));
+}
+
+jsi::Value ImageLoaderModule::prefetchImage(jsi::Runtime &runtime, jsi::String uri,
+                                            double /*requestId*/) {
+    // Loading is what warms the cache, so this is a get whose result is thrown away.
+    return deferred(runtime, jsInvoker_, [uri = uri.utf8(runtime)](Settle settle) {
+        ImageLoader::instance().load(QString::fromStdString(uri), nullptr,
+                                     [settle](const QImage &image) {
+                                         const bool ok = !image.isNull();
+                                         settle(true, [ok](jsi::Runtime &rt) {
+                                             return jsi::Value(ok);
+                                         });
+                                     });
+    });
+}
+
+jsi::Value ImageLoaderModule::queryCache(jsi::Runtime &runtime,
+                                         std::vector<std::string> /*uris*/) {
+    // An empty answer means "nothing is cached", which every caller already handles - and
+    // is true of anything this platform can promise, since Qt's cache is not consulted by
+    // uri here.
+    return resolved(runtime, jsi::Object(runtime));
+}
+
+void ImageLoaderModule::abortRequest(jsi::Runtime & /*runtime*/, double /*requestId*/) {}
+
+DevMenu::DevMenu(std::shared_ptr<CallInvoker> jsInvoker, Reloader reload)
+    : NativeDevMenuCxxSpec<DevMenu>(std::move(jsInvoker)), reload_(std::move(reload)) {}
+
+void DevMenu::show(jsi::Runtime & /*runtime*/) {
+    // Nothing to show it on, and nothing to dismiss it with.
+    fprintf(stderr, "[dev] there is no developer menu on a television\n");
+}
+
+void DevMenu::reload(jsi::Runtime & /*runtime*/) {
+    if (reload_) {
+        reload_();
+    }
+}
+
+void DevMenu::setProfilingEnabled(jsi::Runtime & /*runtime*/, bool /*enabled*/) {}
+void DevMenu::setHotLoadingEnabled(jsi::Runtime & /*runtime*/, bool /*enabled*/) {}
 
 }  // namespace facebook::react::webos

@@ -149,6 +149,80 @@ private:
     Reloader reload_;
 };
 
+// A television does not vibrate.
+//
+// Registered anyway, and not as a courtesy: NativeVibration is fetched with
+// TurboModuleRegistry.getEnforcing, so `import {Vibration} from 'react-native'` throws
+// where it is absent - and destructuring the package's exports evaluates every getter, so
+// one missing enforced module takes down an app that never meant to use it.
+//
+// The methods do nothing, which is the honest behaviour rather than a stub: there is no
+// motor, and an app asking for haptic feedback on a TV should carry on without it.
+class Vibration : public NativeVibrationCxxSpec<Vibration> {
+public:
+    explicit Vibration(std::shared_ptr<CallInvoker> jsInvoker);
+
+    // Nothing to report, but the spec asks and getEnforcing checks.
+    jsi::Object getConstants(jsi::Runtime &runtime);
+    void vibrate(jsi::Runtime &runtime, double pattern);
+    void vibrateByPattern(jsi::Runtime &runtime, std::vector<double> pattern, double repeat);
+    void cancel(jsi::Runtime &runtime);
+};
+
+// The system clipboard, which a television does have - LSM runs a Wayland compositor and
+// Qt talks to its data device like any other client. Used by anything that offers to copy
+// a code or a link, which on a TV is usually how an app gets a long string to a phone.
+class Clipboard : public NativeClipboardCxxSpec<Clipboard> {
+public:
+    explicit Clipboard(std::shared_ptr<CallInvoker> jsInvoker);
+
+    // Nothing to report, but the spec asks and getEnforcing checks.
+    jsi::Object getConstants(jsi::Runtime &runtime);
+    jsi::Value getString(jsi::Runtime &runtime);
+    void setString(jsi::Runtime &runtime, jsi::String content);
+};
+
+// Image.getSize, Image.prefetch and Image.queryCache - the parts of <Image> that are a
+// module rather than a component. Enforced, like Vibration, so its absence is fatal to an
+// app that only imported Image.
+//
+// The spec is named NativeImageLoaderAndroid because Apple's differs; the module name both
+// sides answer to is "ImageLoader", and this platform's decoding already lives in
+// platform/ImageLoader.cpp, off the thread that draws.
+class ImageLoaderModule : public NativeImageLoaderAndroidCxxSpec<ImageLoaderModule> {
+public:
+    explicit ImageLoaderModule(std::shared_ptr<CallInvoker> jsInvoker);
+
+    // Nothing to report, but the spec asks and getEnforcing checks.
+    jsi::Object getConstants(jsi::Runtime &runtime);
+    jsi::Value getSize(jsi::Runtime &runtime, jsi::String uri);
+    jsi::Value getSizeWithHeaders(jsi::Runtime &runtime, jsi::String uri, jsi::Object headers);
+    jsi::Value prefetchImage(jsi::Runtime &runtime, jsi::String uri, double requestId);
+    jsi::Value queryCache(jsi::Runtime &runtime, std::vector<std::string> uris);
+    void abortRequest(jsi::Runtime &runtime, double requestId);
+
+private:
+    std::shared_ptr<CallInvoker> jsInvoker_;
+};
+
+// The developer menu, which a television has no way to summon - there is no shake, and the
+// remote's keys belong to the app. Present because React Native asks for it under __DEV__,
+// with the one method that means something here wired to the same reload DevSettings uses.
+class DevMenu : public NativeDevMenuCxxSpec<DevMenu> {
+public:
+    using Reloader = std::function<void()>;
+
+    DevMenu(std::shared_ptr<CallInvoker> jsInvoker, Reloader reload);
+
+    void show(jsi::Runtime &runtime);
+    void reload(jsi::Runtime &runtime);
+    void setProfilingEnabled(jsi::Runtime &runtime, bool enabled);
+    void setHotLoadingEnabled(jsi::Runtime &runtime, bool enabled);
+
+private:
+    Reloader reload_;
+};
+
 // Where an unhandled Back press ends up.
 //
 // BackHandler is almost entirely JavaScript: it keeps its own list of subscriptions, calls
