@@ -52,6 +52,10 @@ public:
     // What luna registers this app as, which is what the bus checks calls against.
     void setAppId(std::string appId) { appId_ = std::move(appId); }
 
+    // The window tells the host when it gains or loses the screen; the host tells
+    // JavaScript, which is what an app listens to before pausing a video or a poll.
+    void setApplicationActive(bool active);
+
     // Sends the window's remote-control keys to JavaScript, where an app listens with
     // DeviceEventEmitter.addListener('webosKey', ...).
     void attachKeyInput(QQuickWindow *window);
@@ -67,6 +71,10 @@ private:
     void installBindings();
     // Sends one event to JavaScript through RCTDeviceEventEmitter.
     void emitDeviceEvent(const std::string &name, folly::dynamic payload);
+    // Asks the application manager to open a web address in the TV's browser.
+    static bool openUrl(const std::string &url);
+    // Subscribes to webOS' own notion of which app is in front.
+    void watchApplicationState();
     // One frame of React's work: tasks that came due, then the microtasks their
     // continuations queue. Driven by a timer; see the constructor.
     void tick();

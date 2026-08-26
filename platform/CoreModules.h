@@ -12,6 +12,7 @@
 
 #include <QtCore/QSize>
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -69,6 +70,46 @@ public:
     void setTranslucent(jsi::Runtime &runtime, bool translucent);
     void setStyle(jsi::Runtime &runtime, std::optional<jsi::String> statusBarStyle);
     void setHidden(jsi::Runtime &runtime, bool hidden);
+};
+
+// Whether the app has the screen. On a television this is nearly binary - an app is
+// foreground or it is not - and it is what an app uses to stop doing work it cannot show:
+// pause a video, stop polling, drop a decoder.
+class AppState : public NativeAppStateCxxSpec<AppState> {
+public:
+    explicit AppState(std::shared_ptr<CallInvoker> jsInvoker);
+
+    jsi::Object getConstants(jsi::Runtime &runtime);
+    void getCurrentAppState(jsi::Runtime &runtime, jsi::Function success, jsi::Function error);
+    void addListener(jsi::Runtime &runtime, const std::string &eventName);
+    void removeListeners(jsi::Runtime &runtime, double count);
+
+    // Set by the window, which is the only thing that knows.
+    static void setActive(bool active);
+    static bool isActive();
+};
+
+// Opening a URL. webOS has no `xdg-open`: a television opens things by asking the
+// application manager to launch an app with parameters, which for a web address means the
+// browser. Reached through the luna module rather than duplicating its plumbing.
+class LinkingManager : public NativeLinkingManagerCxxSpec<LinkingManager> {
+public:
+    using Opener = std::function<void(const std::string &url, bool &accepted)>;
+
+    LinkingManager(std::shared_ptr<CallInvoker> jsInvoker, Opener opener);
+
+    // These return promises, not callbacks: the generated spec hands back whatever the
+    // method returns as the call's jsi::Value, so a resolved Promise is built here.
+    jsi::Value openURL(jsi::Runtime &runtime, jsi::String url);
+    jsi::Value canOpenURL(jsi::Runtime &runtime, jsi::String url);
+    jsi::Value getInitialURL(jsi::Runtime &runtime);
+    jsi::Value openSettings(jsi::Runtime &runtime);
+
+    void addListener(jsi::Runtime &runtime, const std::string &eventName);
+    void removeListeners(jsi::Runtime &runtime, double count);
+
+private:
+    Opener opener_;
 };
 
 }  // namespace facebook::react::webos

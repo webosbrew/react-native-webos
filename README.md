@@ -31,6 +31,7 @@ honest ledger of which is which.
 | `WebSocket` | RFC 6455 over QSslSocket, because a TV has no Qt WebSockets |
 | `<TextInput>` | LG's on-screen keyboard, raised by focus rather than a tap |
 | luna-service | every webOS API, called from JavaScript, through libhelpers |
+| `AppState`, `Linking` | SAM's own lifecycle, and the TV's browser |
 | React Native's own C++ tests | 146 of them, run on the TV - see docs/PORTING.md |
 
 ```jsx

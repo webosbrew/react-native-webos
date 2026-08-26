@@ -52,6 +52,62 @@ bool onReply(LSHandle * /*handle*/, LSMessage *message, void *userdata) {
 
 }  // namespace
 
+void LunaService::callWithoutRuntime(const std::string &uri, const std::string &payload) {
+    // Leaked deliberately and once per call: libhelpers keeps the context until it answers,
+    // and there is no reply handler here to free it afterwards. These are single calls made
+    // by the platform itself, not something an app can drive in a loop.
+    auto *context = new HContext();
+    context->callback = nullptr;
+    context->multiple = 0;
+    context->pub = 1;
+    if (HLunaServiceCall(uri.c_str(), payload.c_str(), context) < 0) {
+        fprintf(stderr, "[luna] call failed: %s\n", uri.c_str());
+        delete context;
+    }
+}
+
+namespace {
+
+// A standing subscription's state, kept alive for the life of the process along with the
+// HContext libhelpers keeps a pointer to.
+struct Subscription {
+    HContext context{};
+    QObject *owner{nullptr};
+    std::function<void(const std::string &)> onMessage;
+};
+
+bool onSubscriptionMessage(LSHandle * /*handle*/, LSMessage *message, void *userdata) {
+    auto *subscription = static_cast<Subscription *>(userdata);
+    const char *payload = HLunaServiceMessage(message);
+    std::string body = payload != nullptr ? payload : "{}";
+
+    QCoreApplication::postEvent(
+            subscription->owner,
+            new RunnableEvent([subscription, body = std::move(body)]() {
+                subscription->onMessage(body);
+            }));
+    return true;
+}
+
+}  // namespace
+
+void LunaService::subscribe(const std::string &uri, const std::string &payload, QObject *owner,
+                            std::function<void(const std::string &json)> onMessage) {
+    auto *subscription = new Subscription();
+    subscription->owner = owner;
+    subscription->onMessage = std::move(onMessage);
+    subscription->context.callback = &onSubscriptionMessage;
+    subscription->context.userdata = subscription;
+    // The difference between a call and a subscription is this one field.
+    subscription->context.multiple = 1;
+    subscription->context.pub = 1;
+
+    if (HLunaServiceCall(uri.c_str(), payload.c_str(), &subscription->context) < 0) {
+        fprintf(stderr, "[luna] subscribe failed: %s\n", uri.c_str());
+        delete subscription;
+    }
+}
+
 LunaService::LunaService(std::shared_ptr<CallInvoker> jsInvoker)
     : TurboModule(std::string(kModuleName), std::move(jsInvoker)) {}
 

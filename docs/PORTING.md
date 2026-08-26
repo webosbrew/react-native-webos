@@ -760,6 +760,40 @@ fails every fixture after the first, with a message about flags rather than abou
 `FindShadowNodeByTagTest` looked like five failures until it was run alone, whereupon all
 five passed, `ConcurrentFindAndCommitStress` included.
 
+## AppState and Linking, and what "background" means on a television
+
+`AppState` reports whether the app has the screen, and `Linking.openURL` hands a web
+address to the TV's browser - both React Native's own APIs, with something webOS-shaped
+underneath.
+
+**A window's active state is the wrong source.** The obvious implementation watches
+`QWindow::activeChanged`, and it never fires: LSM takes the surface away without the
+compositor telling Qt the window stopped being active. An app that trusted it would keep
+decoding video nobody can see. The right source is SAM, subscribed to:
+
+```
+luna://com.webos.applicationManager/getForegroundAppInfo   {"subscribe": true}
+```
+
+which is what added subscriptions to the luna layer - `HContext::multiple = 1` is the
+entire difference between a call and a subscription.
+
+**Pressing Home does not background an app.** SAM keeps reporting the app as foreground
+while the launcher is displayed, because Home is an overlay rather than an app switch. What
+does background it is another app taking the screen, and that arrives promptly. Worth
+knowing before building a lifecycle test around the Home button, and worth knowing for what
+an app should do: a viewer at the launcher may be back in two seconds.
+
+**SAM reclaims a backgrounded app quickly.** Measured here: switching to the browser
+produced the `background` event and then the process was gone. An app on this platform
+should treat backgrounding as "you are about to be killed", not as a pause.
+
+`Linking.openURL` asks the application manager to launch `com.webos.app.browser` with the
+address as a parameter - there is no `xdg-open` on a television, and no way for an app to
+draw someone else's page. `canOpenURL` answers true only for http and https, because
+answering true for everything would let an app believe it can open a scheme this platform
+has no handler for.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers
@@ -803,7 +837,7 @@ lifetime and a cancel, and can be added when something needs one.
 
 **Native modules beyond the C++ defaults.** `DefaultTurboModules` answers for performance,
 feature flags, microtasks and DOM; `ExceptionsManager` and the key channel are ours.
-`AppState`, `Linking`, `DeviceInfo` and webOS' own luna-service calls do not exist yet.
+What a real app still reaches for and does not find: `Clipboard`, `Share`, `PermissionsAndroid`'s equivalent, and background tasks.
 
 **Text as a texture costs memory.** One RGBA image per paragraph, the size of the item. Fine
 for a menu, wrong for a list of a thousand rows - the fix is glyph nodes, which means

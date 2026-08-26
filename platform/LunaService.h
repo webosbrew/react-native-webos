@@ -28,6 +28,7 @@
 
 #include <QtCore/QObject>
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -42,6 +43,21 @@ public:
 
     facebook::jsi::Value get(facebook::jsi::Runtime &runtime,
                              const facebook::jsi::PropNameID &name) override;
+
+    // A call whose reply nobody is waiting for, for the platform's own use - launching the
+    // browser, say. No runtime is involved, so this is safe to call from anywhere the main
+    // thread runs.
+    static void callWithoutRuntime(const std::string &uri, const std::string &payload);
+
+    // A standing subscription, for the platform's own use. webOS reports app lifecycle this
+    // way and there is no other way to hear it: pressing Home hands the surface to another
+    // app without the compositor ever telling Qt the window stopped being active.
+    //
+    // `owner` is where replies are delivered - on its thread, through an event - and the
+    // subscription lives as long as the process does. Nothing here cancels one, because
+    // nothing here has ever needed to.
+    static void subscribe(const std::string &uri, const std::string &payload, QObject *owner,
+                          std::function<void(const std::string &json)> onMessage);
 
     // Public because the reply callback libhelpers invokes is a free function, and it is
     // the thing that owns one of these between the call and the answer.

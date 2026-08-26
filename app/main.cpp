@@ -101,6 +101,17 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    // What an app means by "active": it has the screen. On a television that is the
+    // window being exposed - SAM gives the surface away when another app comes forward,
+    // and a viewer pressing Home should stop a video rather than leave it playing unseen.
+    QObject::connect(&window, &QWindow::activeChanged,
+                     [&host, &window]() { host.setApplicationActive(window.isActive()); });
+    QObject::connect(&window, &QWindow::visibilityChanged,
+                     [&host](QWindow::Visibility visibility) {
+                         host.setApplicationActive(visibility != QWindow::Hidden &&
+                                                   visibility != QWindow::Minimized);
+                     });
+
     host.attachKeyInput(&window);
 
     window.showFullScreen();

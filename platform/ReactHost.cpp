@@ -30,6 +30,8 @@
 #include <ReactCommon/TurboModuleBinding.h>
 #include <react/renderer/uimanager/UIManagerBinding.h>
 
+#include <folly/json.h>
+
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -159,6 +161,7 @@ ReactHost::ReactHost(QQuickItem *rootItem)
     frameTimer->start();
 
     installBindings();
+    watchApplicationState();
 }
 
 ReactHost::~ReactHost() {
@@ -214,6 +217,16 @@ void ReactHost::installBindings() {
                             if (name == SourceCode::kModuleName) {
                                 return std::make_shared<SourceCode>(callInvoker, *bundlePath);
                             }
+                            if (name == AppState::kModuleName) {
+                                return std::make_shared<AppState>(callInvoker);
+                            }
+                            if (name == LinkingManager::kModuleName) {
+                                return std::make_shared<LinkingManager>(
+                                        callInvoker,
+                                        [this](const std::string &url, bool &accepted) {
+                                            accepted = openUrl(url);
+                                        });
+                            }
                             if (name == StatusBarManager::kModuleName) {
                                 return std::make_shared<StatusBarManager>(callInvoker);
                             }
@@ -242,6 +255,51 @@ void ReactHost::emitDeviceEvent(const std::string &name, folly::dynamic payload)
     // events travel this way, which is also how they do on Android and Apple.
     instance_->callFunctionOnModule("RCTDeviceEventEmitter", "emit",
                                     folly::dynamic::array(name, std::move(payload)));
+}
+
+void ReactHost::watchApplicationState() {
+    // webOS reports this and Qt does not: pressing Home hands the surface to another app
+    // without the compositor telling the window it stopped being active, so an app that
+    // trusted QWindow::activeChanged would keep playing video nobody can see.
+    LunaService::subscribe(
+            "luna://com.webos.applicationManager/getForegroundAppInfo",
+            R"({"subscribe":true})", messageQueueThread_.get(), [this](const std::string &json) {
+                try {
+                    const auto reply = folly::parseJson(json);
+                    const auto *appId = reply.get_ptr("appId");
+                    setApplicationActive(appId != nullptr && appId->isString() &&
+                                         appId->getString() == appId_);
+                } catch (const std::exception &failure) {
+                    fprintf(stderr, "[luna] foreground reply not understood: %s\n",
+                            failure.what());
+                }
+            });
+}
+
+void ReactHost::setApplicationActive(bool active) {
+    if (AppState::isActive() == active) {
+        return;
+    }
+    AppState::setActive(active);
+    fprintf(stderr, "[appstate] %s\n", active ? "active" : "background");
+    emitDeviceEvent("appStateDidChange",
+                    folly::dynamic::object("app_state", active ? "active" : "background"));
+    emitDeviceEvent("appStateFocusChange", folly::dynamic(active));
+}
+
+bool ReactHost::openUrl(const std::string &url) {
+    // A television opens a link by asking the application manager to launch the browser
+    // with it. There is no xdg-open, and no way for an app to draw someone else's page.
+    if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) {
+        return false;
+    }
+    auto luna = std::make_shared<LunaService>(nullptr);
+    // Fire and forget: Linking.openURL resolves when the request was made, not when the
+    // browser finished starting, which is also what the other platforms promise.
+    luna->callWithoutRuntime("luna://com.webos.applicationManager/launch",
+                             "{\"id\":\"com.webos.app.browser\",\"params\":{\"target\":\"" +
+                                     url + "\"}}");
+    return true;
 }
 
 void ReactHost::attachKeyInput(QQuickWindow *window) {

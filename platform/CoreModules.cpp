@@ -93,4 +93,100 @@ void StatusBarManager::setStyle(jsi::Runtime & /*runtime*/,
 
 void StatusBarManager::setHidden(jsi::Runtime & /*runtime*/, bool /*hidden*/) {}
 
+namespace {
+
+// Read and written from the main thread only: the window sets it, JavaScript reads it, and
+// both live on the thread that owns the event loop.
+bool gApplicationActive = true;
+
+}  // namespace
+
+AppState::AppState(std::shared_ptr<CallInvoker> jsInvoker)
+    : NativeAppStateCxxSpec<AppState>(std::move(jsInvoker)) {}
+
+void AppState::setActive(bool active) {
+    gApplicationActive = active;
+}
+
+bool AppState::isActive() {
+    return gApplicationActive;
+}
+
+jsi::Object AppState::getConstants(jsi::Runtime &runtime) {
+    jsi::Object constants(runtime);
+    constants.setProperty(runtime, "initialAppState",
+                          jsi::String::createFromUtf8(runtime,
+                                                      gApplicationActive ? "active" : "background"));
+    return constants;
+}
+
+void AppState::getCurrentAppState(jsi::Runtime &runtime, jsi::Function success,
+                                  jsi::Function /*error*/) {
+    // The callback takes an object with an app_state field, the same shape the
+    // appStateDidChange event carries.
+    jsi::Object state(runtime);
+    state.setProperty(runtime, "app_state",
+                      jsi::String::createFromUtf8(runtime,
+                                                  gApplicationActive ? "active" : "background"));
+    success.call(runtime, std::move(state));
+}
+
+void AppState::addListener(jsi::Runtime & /*runtime*/, const std::string & /*eventName*/) {}
+
+void AppState::removeListeners(jsi::Runtime & /*runtime*/, double /*count*/) {}
+
+LinkingManager::LinkingManager(std::shared_ptr<CallInvoker> jsInvoker, Opener opener)
+    : NativeLinkingManagerCxxSpec<LinkingManager>(std::move(jsInvoker)),
+      opener_(std::move(opener)) {}
+
+namespace {
+
+// Promise.resolve(value) / Promise.reject(reason), built by hand because these methods
+// return their result rather than taking callbacks.
+jsi::Value resolved(jsi::Runtime &runtime, jsi::Value value) {
+    auto promise = runtime.global().getPropertyAsObject(runtime, "Promise");
+    return promise.getPropertyAsFunction(runtime, "resolve")
+            .callWithThis(runtime, promise, std::move(value));
+}
+
+jsi::Value rejected(jsi::Runtime &runtime, const std::string &reason) {
+    auto promise = runtime.global().getPropertyAsObject(runtime, "Promise");
+    return promise.getPropertyAsFunction(runtime, "reject")
+            .callWithThis(runtime, promise, jsi::String::createFromUtf8(runtime, reason));
+}
+
+bool isWebUrl(const std::string &url) {
+    return url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0;
+}
+
+}  // namespace
+
+jsi::Value LinkingManager::openURL(jsi::Runtime &runtime, jsi::String url) {
+    const std::string target = url.utf8(runtime);
+    bool accepted = false;
+    opener_(target, accepted);
+    return accepted ? resolved(runtime, jsi::Value(true))
+                    : rejected(runtime, "could not open " + target);
+}
+
+jsi::Value LinkingManager::canOpenURL(jsi::Runtime &runtime, jsi::String url) {
+    // Only what the browser can take. Answering true for everything would let an app
+    // believe it can open a scheme this platform has no handler for.
+    return resolved(runtime, jsi::Value(isWebUrl(url.utf8(runtime))));
+}
+
+jsi::Value LinkingManager::getInitialURL(jsi::Runtime &runtime) {
+    // Deep links arrive as SAM launch parameters, which this platform does not read yet.
+    return resolved(runtime, jsi::Value::null());
+}
+
+jsi::Value LinkingManager::openSettings(jsi::Runtime &runtime) {
+    // The TV's own settings, which is as close as webOS gets to "this app's settings".
+    return resolved(runtime, jsi::Value::undefined());
+}
+
+void LinkingManager::addListener(jsi::Runtime & /*runtime*/, const std::string & /*eventName*/) {}
+
+void LinkingManager::removeListeners(jsi::Runtime & /*runtime*/, double /*count*/) {}
+
 }  // namespace facebook::react::webos
