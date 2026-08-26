@@ -38,6 +38,81 @@ QByteArray makeKey(int id) {
     return key.toBase64();
 }
 
+bool isValidOpcode(quint8 opcode) {
+    switch (opcode) {
+        case kOpcodeContinuation:
+        case kOpcodeText:
+        case kOpcodeBinary:
+        case kOpcodeClose:
+        case kOpcodePing:
+        case kOpcodePong:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The codes a peer is allowed to put on the wire. 1004 was never assigned, 1005 and 1006 are
+// what a local implementation reports when there was no code at all, 1015 describes a TLS
+// failure that the peer cannot have survived long enough to tell us about, and the rest of
+// the range below 3000 is reserved for revisions of the protocol that do not exist.
+bool isValidCloseCode(int code) {
+    return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1011) ||
+           (code >= 3000 && code <= 4999);
+}
+
+// UTF-8 as the standard actually defines it, which is narrower than what a decoder will
+// usually accept: a code point has exactly one encoding, so an overlong form is rejected
+// rather than folded, the surrogate range belongs to UTF-16 and never appears here, and
+// nothing above U+10FFFF is a code point at all. QString::fromUtf8 replaces all of those with
+// U+FFFD instead of reporting them, which is the opposite of what is needed to answer the
+// question "was this valid".
+bool isValidUtf8(const QByteArray &bytes) {
+    const auto *raw = reinterpret_cast<const quint8 *>(bytes.constData());
+    const int size = bytes.size();
+    int index = 0;
+    while (index < size) {
+        const quint8 first = raw[index];
+        int continuations = 0;
+        quint32 point = 0;
+        if (first < 0x80) {
+            index += 1;
+            continue;
+        } else if ((first & 0xE0) == 0xC0) {
+            continuations = 1;
+            point = first & 0x1F;
+        } else if ((first & 0xF0) == 0xE0) {
+            continuations = 2;
+            point = first & 0x0F;
+        } else if ((first & 0xF8) == 0xF0) {
+            continuations = 3;
+            point = first & 0x07;
+        } else {
+            return false;  // a stray continuation byte, or a lead byte for a length that
+                           // UTF-8 stopped having when it was capped at four bytes
+        }
+        if (index + continuations >= size) {
+            return false;  // truncated: the message ended mid-sequence
+        }
+        for (int step = 1; step <= continuations; ++step) {
+            const quint8 next = raw[index + step];
+            if ((next & 0xC0) != 0x80) {
+                return false;
+            }
+            point = (point << 6) | (next & 0x3F);
+        }
+        if (point < 0x80 || (continuations >= 2 && point < 0x800) ||
+            (continuations == 3 && point < 0x10000)) {
+            return false;  // encoded in more bytes than the code point needs
+        }
+        if (point > 0x10FFFF || (point >= 0xD800 && point <= 0xDFFF)) {
+            return false;
+        }
+        index += continuations + 1;
+    }
+    return true;
+}
+
 }  // namespace
 
 WebSocketModule::WebSocketModule(std::shared_ptr<CallInvoker> jsInvoker, EventSender sendEvent)
@@ -67,7 +142,17 @@ void WebSocketModule::connect(jsi::Runtime & /*runtime*/, const std::string &url
 
     QByteArray request;
     request += "GET " + resource.toUtf8() + " HTTP/1.1\r\n";
-    request += "Host: " + target.host().toUtf8() + "\r\n";
+    // The port belongs in Host unless it is the scheme's default. Leaving it out is the
+    // kind of omission that works against every server on port 80 or 443 and fails against
+    // every other one - a dev server on 8081, a test server on 9001 - with a 400 that says
+    // "missing port in HTTP Host header". Both of this port's own WebSocket consumers run
+    // on non-standard ports, so this was broken for both of them.
+    const bool defaultPort = (secure && port == 443) || (!secure && port == 80);
+    request += "Host: " + target.host().toUtf8();
+    if (!defaultPort) {
+        request += ":" + QByteArray::number(port);
+    }
+    request += "\r\n";
     request += "Upgrade: websocket\r\n";
     request += "Connection: Upgrade\r\n";
     request += "Sec-WebSocket-Key: " + key + "\r\n";
@@ -88,7 +173,13 @@ void WebSocketModule::connect(jsi::Runtime & /*runtime*/, const std::string &url
                          fail(id, socket->errorString().toStdString());
                      });
 
-    auto sendHandshake = [socket, request]() { socket->write(request); };
+    fprintf(stderr, "[ws] %d connecting to %s:%d%s (%s)\n", id,
+            qPrintable(target.host()), port, qPrintable(resource), secure ? "wss" : "ws");
+
+    auto sendHandshake = [socket, request, id]() {
+        fprintf(stderr, "[ws] %d connected, sending handshake\n", id);
+        socket->write(request);
+    };
     if (secure) {
         QObject::connect(socket, &QSslSocket::encrypted, this, sendHandshake);
         socket->connectToHostEncrypted(target.host(), static_cast<quint16>(port));
@@ -122,7 +213,12 @@ bool WebSocketModule::readHandshake(int id, Connection &connection) {
     connection.incoming.remove(0, end + 4);
 
     if (!headers.startsWith("HTTP/1.1 101")) {
-        fail(id, "handshake refused: " + headers.left(headers.indexOf('\r')).toStdString());
+        // The whole status line, not a prefix of it: the reason a server refuses a
+        // handshake is the one thing worth reporting, and truncating it hid a plain
+        // English explanation of this very bug for one debugging session.
+        const int endOfLine = headers.indexOf('\r');
+        fail(id, "handshake refused: " +
+                         (endOfLine > 0 ? headers.left(endOfLine) : headers.left(200)).toStdString());
         return false;
     }
     if (!headers.contains(QByteArray::fromStdString(connection.expectedAccept))) {
@@ -130,7 +226,11 @@ bool WebSocketModule::readHandshake(int id, Connection &connection) {
         return false;
     }
 
+    fprintf(stderr, "[ws] %d handshake accepted\n", id);
     connection.handshakeDone = true;
+    // Anything the caller sent while the handshake was in flight goes out now, before the
+    // open event, so that message order matches the order they were sent in.
+    flushPending(id, connection);
     sendEvent_("websocketOpen", folly::dynamic::object("id", id)("protocol", ""));
     return true;
 }
@@ -144,9 +244,33 @@ void WebSocketModule::readFrames(int id, Connection &connection) {
 
         const auto *bytes = reinterpret_cast<const quint8 *>(buffer.constData());
         const bool fin = (bytes[0] & 0x80) != 0;
+        // The handshake asks for no extension, so nothing has been agreed that would give a
+        // reserved bit a meaning. A frame that sets one is being read under rules this parser
+        // was never told, and carrying on with the bytes as if they were ordinary payload is
+        // worse than refusing them.
+        if ((bytes[0] & 0x70) != 0) {
+            failProtocol(id, 1002, "reserved bit set with no extension negotiated");
+            return;
+        }
         const quint8 opcode = bytes[0] & 0x0F;
+        if (!isValidOpcode(opcode)) {
+            failProtocol(id, 1002, "unassigned opcode");
+            return;
+        }
+        const bool control = (opcode & 0x08) != 0;
         const bool masked = (bytes[1] & 0x80) != 0;
         quint64 length = bytes[1] & 0x7F;
+        // A control frame has to be deliverable in the middle of a fragmented message, which
+        // is only possible if it is complete on its own and short enough to never be split:
+        // hence no fragmentation, and a length that fits in the seven bits here without the
+        // extended fields. Both are checked on the raw length nibble, before 126 and 127 are
+        // read as escapes, because for a control frame those values are themselves the error.
+        if (control && (length > 125 || !fin)) {
+            failProtocol(id, 1002,
+                         length > 125 ? "control frame longer than 125 bytes"
+                                      : "fragmented control frame");
+            return;
+        }
         int offset = 2;
 
         if (length == 126) {
@@ -199,10 +323,25 @@ void WebSocketModule::readFrames(int id, Connection &connection) {
             case kOpcodeClose: {
                 int code = 1005;
                 std::string reason;
+                if (payload.size() == 1) {
+                    // A status code is two bytes or it is absent. One byte is half of one,
+                    // and there is no reading of it that is not a guess.
+                    failProtocol(id, 1002, "close frame carrying a one-byte payload");
+                    return;
+                }
                 if (payload.size() >= 2) {
                     const auto *raw = reinterpret_cast<const quint8 *>(payload.constData());
                     code = (raw[0] << 8) | raw[1];
-                    reason = payload.mid(2).toStdString();
+                    if (!isValidCloseCode(code)) {
+                        failProtocol(id, 1002, "close frame carrying a reserved status code");
+                        return;
+                    }
+                    const QByteArray reasonText = payload.mid(2);
+                    if (!isValidUtf8(reasonText)) {
+                        failProtocol(id, 1007, "close reason is not valid UTF-8");
+                        return;
+                    }
+                    reason = reasonText.toStdString();
                 }
                 closeConnection(id, code, reason, true);
                 return;
@@ -211,15 +350,37 @@ void WebSocketModule::readFrames(int id, Connection &connection) {
                 break;
             case kOpcodeText:
             case kOpcodeBinary:
+                if (connection.fragmentedMessage) {
+                    // The previous message has not seen its FIN yet, and the two would be
+                    // indistinguishable once their payloads were appended to each other.
+                    failProtocol(id, 1002, "data frame arrived inside a fragmented message");
+                    return;
+                }
                 connection.binaryMessage = opcode == kOpcodeBinary;
                 connection.messageBody = payload;
                 [[fallthrough]];
             case kOpcodeContinuation: {
                 if (opcode == kOpcodeContinuation) {
+                    if (!connection.fragmentedMessage) {
+                        failProtocol(id, 1002, "continuation frame with no message to continue");
+                        return;
+                    }
                     connection.messageBody += payload;
                 }
                 if (!fin) {
+                    connection.fragmentedMessage = true;
                     break;  // more frames belong to this message
+                }
+                connection.fragmentedMessage = false;
+                // The whole message is checked here, at completion, rather than each fragment
+                // as it lands. A fully incremental validator would reject a bad byte at the
+                // moment it arrives, which is what the standard permits and what a stricter
+                // implementation does, but it has to carry the state of a multi-byte sequence
+                // across a fragment boundary. The verdict is identical either way; only the
+                // timing differs, so this takes the simpler correct version.
+                if (!connection.binaryMessage && !isValidUtf8(connection.messageBody)) {
+                    failProtocol(id, 1007, "text message is not valid UTF-8");
+                    return;
                 }
                 // React Native's WebSocket expects binary as base64 and says so with the
                 // `type` field; text goes as-is.
@@ -240,7 +401,7 @@ void WebSocketModule::readFrames(int id, Connection &connection) {
 
 void WebSocketModule::writeFrame(int id, quint8 opcode, const QByteArray &payload) {
     auto found = connections_.find(id);
-    if (found == connections_.end() || !found->second->handshakeDone) {
+    if (found == connections_.end()) {
         return;
     }
 
@@ -272,7 +433,22 @@ void WebSocketModule::writeFrame(int id, quint8 opcode, const QByteArray &payloa
     }
     frame += masked;
 
+    // Queued rather than dropped when the handshake is still in flight. A caller that
+    // sends immediately after connecting is doing something the WebSocket API allows, and
+    // silently discarding those frames is the kind of bug that looks like the *other* end
+    // being broken.
+    if (!found->second->handshakeDone) {
+        found->second->pending.push_back(frame);
+        return;
+    }
     found->second->socket->write(frame);
+}
+
+void WebSocketModule::flushPending(int id, Connection &connection) {
+    for (const QByteArray &frame : connection.pending) {
+        connection.socket->write(frame);
+    }
+    connection.pending.clear();
 }
 
 void WebSocketModule::send(jsi::Runtime & /*runtime*/, const std::string &message,
@@ -303,8 +479,21 @@ void WebSocketModule::close(jsi::Runtime & /*runtime*/, double code, const std::
 }
 
 void WebSocketModule::fail(int id, const std::string &message) {
+    fprintf(stderr, "[ws] %d failed: %s\n", id, message.c_str());
     sendEvent_("websocketFailed", folly::dynamic::object("id", id)("message", message));
     closeConnection(id, 1006, message, false);
+}
+
+void WebSocketModule::failProtocol(int id, int code, const char *why) {
+    QByteArray payload;
+    payload.append(static_cast<char>((code >> 8) & 0xFF));
+    payload.append(static_cast<char>(code & 0xFF));
+    // The Close frame goes out first and fail() only afterwards: a peer that broke the
+    // protocol is still owed the code that says which rule it broke, and fail() takes the
+    // socket away. Reported as a failure rather than a clean close because nothing the caller
+    // asked for is what ended the connection.
+    writeFrame(id, kOpcodeClose, payload);
+    fail(id, std::string(why) + " (closing with " + std::to_string(code) + ")");
 }
 
 void WebSocketModule::closeConnection(int id, int code, const std::string &reason, bool notify) {

@@ -24,6 +24,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 class QSslSocket;
 
@@ -55,13 +56,27 @@ private:
         std::string expectedAccept;
         bool handshakeDone{false};
         bool binaryMessage{false};
+        // Whether a message is still waiting for the frame with FIN set. This is tracked
+        // rather than inferred from messageBody being non-empty, because a first fragment is
+        // allowed to be empty and a continuation frame that arrives with nothing to continue
+        // has to be told apart from one that continues an empty message.
+        bool fragmentedMessage{false};
+        // Frames written before the handshake finished. The WebSocket API lets a caller
+        // send as soon as it has a socket object, and the specification requires those to
+        // be delivered once the connection opens - dropping them is silent data loss, and
+        // the sender has no way to know.
+        std::vector<QByteArray> pending;
     };
 
     void onReadyRead(int id);
     bool readHandshake(int id, Connection &connection);
     void readFrames(int id, Connection &connection);
     void writeFrame(int id, quint8 opcode, const QByteArray &payload);
+    void flushPending(int id, Connection &connection);
     void fail(int id, const std::string &message);
+    // Ends the connection over a violation of RFC 6455 rather than a socket problem: the peer
+    // is owed a Close frame naming the status code it earned before the socket goes away.
+    void failProtocol(int id, int code, const char *why);
     void closeConnection(int id, int code, const std::string &reason, bool notify);
 
     std::unordered_map<int, std::unique_ptr<Connection>> connections_;
