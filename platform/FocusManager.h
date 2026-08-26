@@ -17,12 +17,21 @@
  * to the side. This is spatial navigation, the same idea as Android's FocusFinder. The
  * alternative - an explicit nextFocusUp/Down graph - puts the burden on every app, and a
  * list that reorders at runtime gets it wrong.
+ *
+ * Geometry alone is not quite enough, though. Leaving a rail at its fifth item and coming
+ * back should return to the fifth item, not to whichever one happens to be nearest the
+ * place focus came from - every television interface behaves this way, and one that does
+ * not feels broken in a way viewers notice immediately. So each scrolling container
+ * remembers the last thing focused inside it, and focus entering from outside is redirected
+ * there.
  */
 #pragma once
 
 #include <react/renderer/core/ReactPrimitives.h>
 
 #include <QtCore/QRectF>
+
+class QQuickItem;
 
 #include <string>
 #include <unordered_map>
@@ -57,6 +66,13 @@ private:
     QRectF absoluteRect(const WebOSView *view) const;
     Tag findFirstFocusable() const;
     Tag findInDirection(const std::string &key) const;
+    // If `tag` sits inside a container that remembers a different child, that child.
+    Tag rememberedInsteadOf(Tag tag) const;
+    void rememberFocus(Tag tag);
+
+    // Container item -> the tag last focused inside it. Keyed by the item rather than by a
+    // tag because a container is identified by identity, and its own tag may be recycled.
+    std::unordered_map<const QQuickItem *, Tag> lastFocusedIn_;
 
     std::unordered_map<Tag, WebOSView *> views_;
     Tag focusedTag_{0};

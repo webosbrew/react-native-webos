@@ -6,6 +6,7 @@
 #include <react/renderer/components/view/TouchEventEmitter.h>
 
 #include <algorithm>
+#include <iterator>
 #include <cmath>
 #include <limits>
 
@@ -29,6 +30,11 @@ void FocusManager::viewMounted(Tag tag, WebOSView *view) {
 }
 
 void FocusManager::viewUnmounted(Tag tag) {
+    // Forget it as a remembered target too, or a container will keep redirecting focus to
+    // a view that no longer exists.
+    for (auto entry = lastFocusedIn_.begin(); entry != lastFocusedIn_.end();) {
+        entry = entry->second == tag ? lastFocusedIn_.erase(entry) : std::next(entry);
+    }
     views_.erase(tag);
     if (focusedTag_ == tag) {
         focusedTag_ = 0;
@@ -130,6 +136,63 @@ Tag FocusManager::findInDirection(const std::string &key) const {
     return best;
 }
 
+Tag FocusManager::rememberedInsteadOf(Tag tag) const {
+    auto *view = viewForTag(tag);
+    if (view == nullptr) {
+        return tag;
+    }
+
+    // Outermost container first: entering a page returns to the rail you left, and only
+    // then to the item you left within it.
+    const QQuickItem *currentContainer = nullptr;
+    for (QQuickItem *ancestor = view->parentItem(); ancestor != nullptr;
+         ancestor = ancestor->parentItem()) {
+        if (dynamic_cast<WebOSScrollView *>(ancestor) == nullptr) {
+            continue;
+        }
+        // Only when focus is coming from outside this container: moving *within* it is
+        // ordinary geometric navigation, and redirecting that would pin focus in place.
+        if (auto *previous = viewForTag(focusedTag_)) {
+            bool cameFromInside = false;
+            for (QQuickItem *item = previous->parentItem(); item != nullptr;
+                 item = item->parentItem()) {
+                if (item == ancestor) {
+                    cameFromInside = true;
+                    break;
+                }
+            }
+            if (cameFromInside) {
+                continue;
+            }
+        }
+        currentContainer = ancestor;
+    }
+
+    if (currentContainer == nullptr) {
+        return tag;
+    }
+    auto remembered = lastFocusedIn_.find(currentContainer);
+    if (remembered == lastFocusedIn_.end()) {
+        return tag;
+    }
+    // The remembered view may have been unmounted since - a list that reloaded, a row that
+    // scrolled out of existence - in which case geometry decides after all.
+    return viewForTag(remembered->second) != nullptr ? remembered->second : tag;
+}
+
+void FocusManager::rememberFocus(Tag tag) {
+    auto *view = viewForTag(tag);
+    if (view == nullptr) {
+        return;
+    }
+    for (QQuickItem *ancestor = view->parentItem(); ancestor != nullptr;
+         ancestor = ancestor->parentItem()) {
+        if (dynamic_cast<WebOSScrollView *>(ancestor) != nullptr) {
+            lastFocusedIn_[ancestor] = tag;
+        }
+    }
+}
+
 void FocusManager::focus(Tag tag) {
     if (tag == focusedTag_) {
         return;
@@ -146,6 +209,7 @@ void FocusManager::focus(Tag tag) {
 
     if (auto *next = viewForTag(tag)) {
         next->setFocused(true);
+        rememberFocus(tag);
         revealInAncestors(next);
         if (const auto &emitter = next->eventEmitter()) {
             emitter->onFocus();
@@ -234,7 +298,7 @@ bool FocusManager::handleKey(const std::string &key) {
         // Nothing that way. Not consumed, so that a container above could act on it.
         return false;
     }
-    focus(next);
+    focus(rememberedInsteadOf(next));
     return true;
 }
 

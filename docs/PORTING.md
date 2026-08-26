@@ -442,6 +442,13 @@ direction pressed, scored by distance along that axis plus a penalty for being o
 side. The alternative - an explicit `nextFocusUp/Down` graph - makes every app describe its
 own layout twice and gets a list that reorders at runtime wrong.
 
+**Focus remembers where it was.** Geometry alone is not enough: leaving a rail at its fifth
+tile and coming back should return to the fifth tile, not to whichever one sits nearest the
+place focus came from. Every television interface behaves this way and one that does not
+feels broken immediately. Each scrolling container remembers the last thing focused inside
+it, and focus entering *from outside* is redirected there - entering only, because
+redirecting a move *within* a container would pin focus in place.
+
 **OK becomes a touch**, down and up at the middle of the focused view, because React
 Native's press handling is the touch responder system. That is the whole reason a
 `<Pressable>` written for a finger works from a remote.
@@ -653,10 +660,6 @@ right to refuse it. The failure log prints the first four bytes for that reason:
 decode" alone reads like a bug in the decoder.
 
 ## Not yet answered
-
-**Focus has no memory.** Moving into a group and back out starts from geometry every time,
-where a viewer expects the row they left to still be the row they return to. Nested focus
-scopes - a rail inside a page - are the same gap.
 
 **Native modules beyond the C++ defaults.** `DefaultTurboModules` answers for performance,
 feature flags, microtasks and DOM; `ExceptionsManager` and the key channel are ours.
