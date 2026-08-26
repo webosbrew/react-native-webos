@@ -1,0 +1,74 @@
+# Publishes the JavaScript half of the platform to GitHub Packages.
+#
+# Deliberately never on push. The package is published when a release is published, or by
+# hand from the Actions tab - nothing about merging to main should put a version on a
+# registry, because a version that exists cannot be taken back.
+#
+# Only the npm package is published here. The native runtime is not in it: there is no
+# prebuilt rn-app binary yet, so an app still needs this repository and the buildroot NDK
+# to produce an ipk. See README, "Using it in an app".
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Pack and check without publishing
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          registry-url: https://npm.pkg.github.com
+          scope: '@webosbrew'
+          cache: npm
+
+      - run: npm ci
+
+      # A release tag and the version in package.json disagreeing is the one mistake that
+      # is silent otherwise: npm would publish whatever package.json says, under a release
+      # named something else. Checked before anything is built.
+      - name: Tag and package.json must agree
+        if: github.event_name == 'release'
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p 'require("./package.json").version')"
+          if [ "$tag" != "$pkg" ]; then
+            echo "::error::release tag $GITHUB_REF_NAME says $tag, package.json says $pkg"
+            exit 1
+          fi
+          echo "version $pkg"
+
+      # The published package is the JavaScript half, and the thing that can quietly break
+      # it is a resolver change - so prove the platform still resolves before publishing
+      # it, using the example that exercises the most of it.
+      - name: The platform still resolves
+        run: |
+          npx react-native bundle \
+            --platform webos \
+            --entry-file example-surface/index.js \
+            --dev false \
+            --bundle-output /tmp/check.webos.js
+          ls -l /tmp/check.webos.js
+
+      - name: What would be published
+        run: npm pack --dry-run
+
+      - name: Publish
+        if: github.event_name == 'release' || inputs.dry-run == false
+        run: npm publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

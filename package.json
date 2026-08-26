@@ -1,9 +1,8 @@
 {
-  "name": "react-native-webos",
+  "name": "@webosbrew/react-native-webos",
   "version": "0.86.3-0",
   "description": "React Native for LG webOS TVs - an out-of-tree platform built on the TV's own Qt, with Hermes and Fabric cross-compiled for armv7",
   "license": "Apache-2.0",
-  "private": true,
   "files": [
     "js",
     "metro-config.js",
@@ -50,6 +49,9 @@
     "url": "https://github.com/webosbrew/react-native-webos/issues"
   },
   "homepage": "https://github.com/webosbrew/react-native-webos#readme",
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
   "keywords": [
     "react-native",
     "webos",

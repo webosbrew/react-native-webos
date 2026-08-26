@@ -5,7 +5,7 @@
  * platform behind it is native code - so this is the platform's own, with the props that
  * package taught everyone to expect. An app writes what it would write anywhere:
  *
- *     import Video from 'react-native-webos/js/Video.webos';
+ *     import Video from '@webosbrew/react-native-webos/js/Video.webos';
  *
  *     <Video source={{uri}} style={{width: 1280, height: 720}} resizeMode="contain"
  *            onLoad={({duration}) => ...} onEnd={...} />

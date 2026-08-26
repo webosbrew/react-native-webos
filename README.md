@@ -111,12 +111,27 @@ direction, and a TV's own Qt keeps working against it (measured, not assumed).
 
 ## Using it in an app
 
-The JavaScript half of the platform is a normal dependency. An app needs two files:
+The package is published to **GitHub Packages** as `@webosbrew/react-native-webos`, which
+serves one registry per organisation and asks for a token even when a package is public.
+So an app needs an `.npmrc` beside its package.json:
+
+```
+@webosbrew:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
+```
+
+with `GITHUB_TOKEN` a personal access token carrying `read:packages`. Then:
+
+```sh
+npm install @webosbrew/react-native-webos
+```
+
+The JavaScript half of the platform is then a normal dependency. An app needs two files:
 
 ```js
 // metro.config.js
 const {getDefaultConfig} = require('@react-native/metro-config');
-const {withWebOS} = require('react-native-webos/metro-config');
+const {withWebOS} = require('@webosbrew/react-native-webos/metro-config');
 
 module.exports = withWebOS(getDefaultConfig(__dirname));
 ```
@@ -130,7 +145,7 @@ The app registers under `WebOSExample`, which is the name the shell starts:
 
 ```js
 // index.js
-import 'react-native-webos/js/setup';
+import '@webosbrew/react-native-webos/js/setup';
 import {AppRegistry} from 'react-native';
 import App from './App';
 

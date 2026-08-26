@@ -12,7 +12,7 @@
 // is knowledge about the platform, not about any project using it. An app writes:
 //
 //     const {getDefaultConfig} = require('@react-native/metro-config');
-//     const {withWebOS} = require('react-native-webos/metro-config');
+//     const {withWebOS} = require('@webosbrew/react-native-webos/metro-config');
 //     module.exports = withWebOS(getDefaultConfig(__dirname));
 //
 const path = require('path');
