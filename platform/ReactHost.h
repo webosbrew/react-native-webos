@@ -49,6 +49,9 @@ public:
     // The size every app sees through useWindowDimensions. Set before the bundle loads.
     void setScreenSize(QSize size) { screenSize_ = size; }
 
+    // What luna registers this app as, which is what the bus checks calls against.
+    void setAppId(std::string appId) { appId_ = std::move(appId); }
+
     // Sends the window's remote-control keys to JavaScript, where an app listens with
     // DeviceEventEmitter.addListener('webosKey', ...).
     void attachKeyInput(QQuickWindow *window);
@@ -86,6 +89,7 @@ private:
     std::shared_ptr<std::vector<WebOSEventBeat *>> eventBeats_;
     bool surfaceRunning_{false};
     QSize screenSize_{1920, 1080};
+    std::string appId_{"org.webosbrew.rn.example"};
     // Shared rather than held by value: the TurboModule provider is installed before any
     // bundle is loaded, and SourceCode is asked for the path long afterwards.
     std::shared_ptr<std::string> bundlePath_{std::make_shared<std::string>()};

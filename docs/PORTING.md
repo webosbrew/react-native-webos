@@ -717,6 +717,45 @@ established - but a test flow that types digits should verify what actually arri
 
 ## Not yet answered
 
+## luna-service, through libhelpers
+
+Every webOS API is a luna call, so this is the module that makes the port a webOS platform
+rather than a renderer that happens to run on a television:
+
+```js
+const info = await NativeModules.LunaService.call(
+    'luna://com.webos.service.tv.systemproperty/getSystemInfo',
+    {keys: ['modelName', 'firmwareVersion']});
+// {"modelName": "65UP7560AUD", "firmwareVersion": "03.53.25", "sdkVersion": "6.5.2", ...}
+```
+
+**Reached through `libhelpers`, not libluna-service2.** The NDK ships both a header and a
+library for it - `webos-helpers/libhelpers.h` - and the whole API is three functions:
+
+```c
+int HLunaServiceCall(const char *uri, const char *payload, HContext *context);
+int HUnregisterServiceCallback(HContext *context);
+const char *HLunaServiceMessage(LSMessage *msg);
+```
+
+The first attempt went at libluna-service2 directly, and worked, but the cost was hidden:
+no header in the NDK means hand-declaring `LSError`'s layout from memory, registering a
+service handle, and running a GMainLoop of one's own to carry replies. A wrong guess about
+a struct's layout is silent memory corruption, not a link error - and none of it was
+necessary. libhelpers does the registration and the loop behind those three functions.
+
+The lesson generalises: prefer the highest-level thing the NDK has a header for. The stub
+technique in `qt5/` exists for libraries the NDK does *not* ship - and every use of it is a
+place where a mistake is only caught at runtime.
+
+LG also exposes luna to QML as a `Service` type (`/usr/lib/qml/WebOSServices`), which is
+the natural route for a QML app and the wrong one here: it needs a QML engine, and this
+port deliberately has none.
+
+Replies arrive on libhelpers' own thread and are posted to the main thread before any
+JavaScript sees them. `multiple = 0`, so a call gets one reply; subscriptions need a
+lifetime and a cancel, and can be added when something needs one.
+
 **Native modules beyond the C++ defaults.** `DefaultTurboModules` answers for performance,
 feature flags, microtasks and DOM; `ExceptionsManager` and the key channel are ours.
 `AppState`, `Linking`, `DeviceInfo` and webOS' own luna-service calls do not exist yet.

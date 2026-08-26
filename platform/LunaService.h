@@ -1,0 +1,59 @@
+/*
+ * Calling webOS services from JavaScript.
+ *
+ * Every TV API is a luna call - system settings, toasts, launching an app, what the device
+ * is - so this is what makes the port a webOS platform rather than a renderer that happens
+ * to run on a television. An app uses it like this:
+ *
+ *     import {NativeModules} from 'react-native';
+ *     const info = await NativeModules.LunaService.call(
+ *         'luna://com.webos.service.tv.systemproperty/getSystemInfo',
+ *         {keys: ['modelName', 'firmwareVersion']});
+ *
+ * The bus is reached through **libhelpers**, which the NDK ships a header and a library
+ * for - `webos-helpers/libhelpers.h`. That matters: the alternative is binding
+ * libluna-service2 directly, which means hand-declaring `LSError`'s layout from memory,
+ * registering a service handle, and running a GMainLoop to carry replies. libhelpers does
+ * all of that behind three functions, and being in the NDK it needs no stub generation and
+ * no guessing - a wrong guess about a struct layout is silent memory corruption, not a
+ * link error.
+ *
+ * This is the platform's own module rather than one of React Native's, so it is a plain
+ * TurboModule instead of a generated spec: there is no React Native spec for a bus that
+ * only exists on televisions.
+ */
+#pragma once
+
+#include <ReactCommon/TurboModule.h>
+
+#include <QtCore/QObject>
+
+#include <memory>
+#include <string>
+
+namespace facebook::react::webos {
+
+class LunaService : public QObject, public TurboModule {
+public:
+    static constexpr std::string_view kModuleName = "LunaService";
+
+    explicit LunaService(std::shared_ptr<CallInvoker> jsInvoker);
+    ~LunaService() override;
+
+    facebook::jsi::Value get(facebook::jsi::Runtime &runtime,
+                             const facebook::jsi::PropNameID &name) override;
+
+    // Public because the reply callback libhelpers invokes is a free function, and it is
+    // the thing that owns one of these between the call and the answer.
+    struct PendingCall;
+
+protected:
+    bool event(QEvent *event) override;
+
+private:
+
+    void call(jsi::Runtime &runtime, const std::string &uri, const std::string &payload,
+              jsi::Function resolve, jsi::Function reject);
+};
+
+}  // namespace facebook::react::webos

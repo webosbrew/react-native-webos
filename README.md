@@ -30,6 +30,7 @@ honest ledger of which is which.
 | `fetch` | http and https, over the TV's own Qt network stack |
 | `WebSocket` | RFC 6455 over QSslSocket, because a TV has no Qt WebSockets |
 | `<TextInput>` | LG's on-screen keyboard, raised by focus rather than a tap |
+| luna-service | every webOS API, called from JavaScript, through libhelpers |
 
 ```jsx
 <View style={{flex: 1, backgroundColor: '#101418'}}>
@@ -109,6 +110,7 @@ platform/       ReactHost           a React instance wired to a Qt window
                 Networking          fetch and XMLHttpRequest, over QNetworkAccessManager
                 WebSocketModule     RFC 6455, spoken over a socket
                 WebOSTextInputView  a <TextInput>, and LG's keyboard behind it
+                LunaService         webOS' service bus, via the NDK's libhelpers
                 ImageLoader         decoding off the thread that draws
                 FocusManager        which view the remote points at
                 MountingManager     mutations -> the item tree
@@ -127,8 +129,8 @@ painting through the scene graph from C++. Qt is on every webOS TV - LSM is itse
 Quick compositor - so the renderer costs nothing to ship, while Skia would have added 15 MB
 to a package that is 4.8 MB today.
 
-Next: selection and caret movement in `<TextInput>`, and the native modules a real app
-expects - `Linking`, `AppState`, and webOS' own luna-service.
+Next: selection and caret movement in `<TextInput>`, `AppState` and `Linking`, and a
+subscription form of the luna call.
 
 ## What this is not
 

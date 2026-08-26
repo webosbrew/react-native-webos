@@ -63,6 +63,7 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ImageLoader.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebSocketModule.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextInputComponent.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/LunaService.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSTextInputView.cpp"
         # BaseTextInputProps is the cross-platform half of React Native's text input, and
         # its own target compiles the Android half beside it - so this one source is taken
@@ -77,6 +78,9 @@ target_include_directories(react_webos_qt PUBLIC
         "${CMAKE_CURRENT_LIST_DIR}/../qt5")
 
 target_link_libraries(react_webos_qt
+        # webOS' own helper library, header and all, straight from the NDK - which is why
+        # nothing here has to declare LSError's layout or run a GMainLoop.
+        helpers
         qt5-tv
         react_webos_platform
         react_codegen_rncore

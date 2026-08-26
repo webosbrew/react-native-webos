@@ -5,6 +5,7 @@
 #include "ExceptionsManager.h"
 #include "JSRuntimeFactory.h"
 #include "KeyInput.h"
+#include "LunaService.h"
 #include "Networking.h"
 #include "WebSocketModule.h"
 #include "MountingManager.h"
@@ -192,6 +193,9 @@ void ReactHost::installBindings() {
                             }
                             if (name == Appearance::kModuleName) {
                                 return std::make_shared<Appearance>(callInvoker);
+                            }
+                            if (name == LunaService::kModuleName) {
+                                return std::make_shared<LunaService>(callInvoker);
                             }
                             if (name == Networking::kModuleName) {
                                 return std::make_shared<Networking>(
