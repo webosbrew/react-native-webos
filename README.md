@@ -34,6 +34,11 @@ honest ledger of which is which.
 | `AppState`, `Linking` | SAM's lifecycle, both interface versions, and the TV's browser |
 | `WebSocket`, to the letter | all 247 Autobahn conformance cases pass |
 | Fast Refresh | an edit patches the running app, no restart |
+| `BackHandler` | the remote's Back pops a screen, then leaves |
+| `Animated` | both drivers, the native one in C++ |
+| **react-navigation** | unmodified, navigated by remote |
+| Focus that settles | a pushed screen is usable without an arrow key first |
+| `console` | in the TV's log, where a failure can be read |
 | React Native's own C++ tests | 146 of them, run on the TV - see docs/PORTING.md |
 
 ```jsx
@@ -146,14 +151,20 @@ painting through the scene graph from C++. Qt is on every webOS TV - LSM is itse
 Quick compositor - so the renderer costs nothing to ship, while Skia would have added 15 MB
 to a package that is 4.8 MB today.
 
-Next: selection and caret movement in `<TextInput>`, `AppState` and `Linking`, and a
-subscription form of the luna call.
+Next: video, the remaining components, and measurements.
 
 ## What this is not
 
-Not a usable UI toolkit yet: no images, no scrolling, no real focus model - see PORTING.md
-for the distance still to cover. Not a fork of React Native: everything above builds React Native's own sources with React
-Native's own build files, and the patch surface is six items, all documented.
+Not a fork of React Native: everything above builds React Native's own sources with React
+Native's own build files, and the patch surface is six items, all documented. Two packages
+outside React Native are shimmed rather than ported - `react-native-screens`, which hands
+routes to a native container this platform does not have, and
+`react-native-safe-area-context`, whose insets on a television are genuinely zero. Both are
+in `js/`, and both say why.
+
+Still missing: video, which is the reason TV apps exist; the components an app assumes are
+there beyond `<View>`, `<Text>`, `<Image>`, `<ScrollView>` and `<TextInput>`; and any
+measurement of how fast this is. See [docs/PORTING.md](docs/PORTING.md).
 
 ## License
 

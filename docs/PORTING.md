@@ -992,6 +992,141 @@ re-render - so editing it reloads the whole app, on every platform, correctly:
 Splitting the two is what makes an edit arrive without a restart, and it is the layout
 `react-native init` generates for the same reason.
 
+## The ecosystem test: react-navigation, unmodified
+
+A sample written for this platform proves the platform can run that sample. The test that
+means something is a library written for phones, by people who have never heard of webOS,
+leaning on the parts of React Native a port is most likely to have faked. react-navigation
+mounts, routes between screens, and pops on the remote's Back button, with no webOS in the
+app's source - `example-navigation/` is what its own documentation would have you write.
+
+Nothing about react-navigation was patched. Three things were needed underneath it.
+
+**Gestures resolve themselves.** `@react-navigation/stack` ships `GestureHandler.js` beside
+its `.android.js` and `.ios.js`, holding dummies over plain `<View>`. Metro finds the
+neutral one for webos on its own, which is the right answer for a device with nothing to
+swipe.
+
+**react-native-screens is shimmed, not ported.** The package exists to hand each route to
+the platform's own container - `UIViewController`, `Fragment` - so screens behind the top of
+the stack can be detached. There is no such thing here, and the JavaScript stack already
+copes with the package being absent by wrapping its `require` in a try/catch. What it cannot
+cope with is Metro, which resolves imports while building the bundle rather than while
+running it, and fails on the package's Apple-only files long before that catch could run.
+`js/react-native-screens.webos.js` supplies what the JS stack uses. The native stack is
+deliberately absent: there is nothing underneath it to be native.
+
+**Safe-area insets are zero, and that is an answer.** The package exists for notches and
+home indicators. A television window is entirely usable, and the panel is digital so nothing
+is lost to overscan. A TV does have title-safe margins, around 5% in from each edge - but
+that is a design decision an app makes with padding it can see, not an inset a platform
+imposes, so it is not smuggled in.
+
+Both are reached through `PLATFORM_PACKAGES` in `metro.config.js`, matched on the exact
+module name - these are bare specifiers, and matching by suffix would catch every file in
+the package.
+
+### Back, and who owns it
+
+react-navigation calls `BackHandler.addEventListener` the moment a navigator mounts, so Back
+is the gate to the whole navigation ecosystem rather than a convenience. Four things had to
+be true at once.
+
+**The key has to be given to the app.** LSM answers Back itself - "Do you want to exit the
+app?" - unless the surface says otherwise, and there are two mechanisms for saying so, only
+one of which works. `wl_webos_shell`'s `set_key_mask` request is accepted, reports success,
+and changes nothing; its own protocol description admits it "will eventually replace the
+string property based key filtering". What works is the string property, set before the
+surface is mapped:
+
+    _WEBOS_ACCESS_POLICY_KEYS_BACK = "true"
+
+which is what every shipping webOS app uses, SDL's own video driver included. Note also that
+`KeyMaskDefault` (`0xFFFFFFF8`) *excludes* Home, Back and Exit - asking for the default is
+asking not to have them.
+
+**The key has the wrong name.** A television sends `Key_webOS_Back`, `0x01200003`, not
+`Qt::Key_Back` - which is a browser's back button and never appears here. LG's codes are in
+no header the NDK ships, but the TV states them itself, in the keymap its own compositor
+loads:
+
+    /usr/share/X11/xkb/symbols/lg_vndr/remotes
+    key <IR_KEY_BACK>  { [ 0x01200003 ] };  // Qt::Key_webOS_Back
+
+The rest of the remote is now named from the same source. `RN_WEBOS_KEYS=1` logs every key
+with its code, so "the app never saw it" and "the app ignored it" can be told apart.
+
+**The key has to be consumed**, or the shell acts on it as well. `KeyInput`'s handler returns
+a bool for that. Only ever for a key the app asked for; Home is never taken.
+
+**Something has to answer when no one claims it.** `BackHandler` is almost entirely
+JavaScript - subscriptions called last-first, stopping at the first `true` - and the half
+that is not is `DeviceEventManager.invokeDefaultBackPressHandler`. It asks SAM to close the
+app rather than quitting outright, so the shutdown runs through the same `close` lifecycle
+event a viewer pressing Home takes.
+
+One trap comes with it, and it is an app's rather than a platform's: the handler must answer
+*now*. Deciding inside a functional `setState` updater answers `false` every time, because
+the updater has not run yet, and the app closes on the first Back press. react-navigation
+keeps its stack outside React state for the same reason.
+
+### Focus has to settle somewhere
+
+Pushing a screen left nothing focused: the view holding the highlight went with the old
+screen and nothing took its place, so the remote's OK did nothing until an arrow key woke
+the focus model up. Focus is now settled once per mounting transaction - a screen arrives as
+a batch, and choosing during one picks whichever view mounted first rather than whichever is
+in front.
+
+Deciding *where* is harder than it sounds, because the native tree does not look like the
+React tree.
+
+Asking whether the focused view still exists is not enough: the JavaScript stack only
+detaches inactive screens on web, Android and Apple, so here the old screen stays mounted,
+stays focusable, and is merely covered.
+
+Asking for the frontmost root child with something focusable under it is right for the
+navigator and wrong everywhere else, because React Native flattens views marked
+`collapsable`. An ordinary app arrives with no container at all - `-p focusLog=1` says
+`root children=13`, the buttons and LogBox's strip all siblings - and focus goes to LogBox,
+which is genuinely last.
+
+What works: restrict focus to the frontmost child that covers the **whole screen**, and only
+when such a child exists. A navigator's top card is one; a flattened app has none, and
+reading order over everything is then both the right answer and the only one available.
+
+## Animated, and the frames it needs
+
+React Native 0.86 ships a cross-platform C++ animated backend, so `useNativeDriver: true`
+needs nothing webOS-specific - but it is off by default and needs two feature flags
+(`cxxNativeAnimatedEnabled`, `useSharedAnimatedBackend`), set before anything reads one,
+because the values cache on first use.
+
+It also needs a clock. `SchedulerToolbox::animationChoreographer` is the animation half of
+what `eventBeatFactory` is for events: React Native supplies the interface, the platform
+supplies the frames. Leaving it null is not benign - `Scheduler`'s constructor calls
+`setAnimationBackend` on it the moment the shared backend is enabled, and the fault lands at
+address `0x4`. `WebOSAnimationChoreographer` rides `ReactHost::tick`, the frame already
+running for React's own sake.
+
+## console, and why every failure was silent
+
+React Native's console polyfill replaces the runtime's console when and only when
+`global.nativeLoggingHook` exists - checked once at bundle startup, which is why it has to
+be installed before the bundle is evaluated rather than alongside the other modules.
+
+Without it a `console.error` goes to LogBox and nowhere else, and LogBox is drawn by the
+very tree that just failed to render: the app is blank, the log is empty, and the message
+explaining why is sealed inside the thing that cannot draw it. Every silent failure in this
+document was, in the end, found the hard way for want of one host function.
+
+Fabric has an equivalent: `setComponentDescriptorProviderRequest` is consulted before the
+registry gives up on a component, so a missing one now announces itself -
+
+    [fabric] no component descriptor for <RNCSafeAreaProvider>
+
+rather than arriving as a blank screen.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers
