@@ -32,6 +32,8 @@ honest ledger of which is which.
 | `<TextInput>` | LG's on-screen keyboard, raised by focus rather than a tap |
 | luna-service | every webOS API, called from JavaScript, through libhelpers |
 | `AppState`, `Linking` | SAM's lifecycle, both interface versions, and the TV's browser |
+| `WebSocket`, to the letter | all 247 Autobahn conformance cases pass |
+| Fast Refresh | an edit patches the running app, no restart |
 | React Native's own C++ tests | 146 of them, run on the TV - see docs/PORTING.md |
 
 ```jsx
@@ -55,12 +57,17 @@ ares-do -d <tv> launch org.webosbrew.rn.example
 ares-do -d <tv> screenshot shot.png          # did it draw?
 ```
 
-Or serve the bundle from Metro, so a change needs a relaunch rather than a rebuild:
+Or serve the bundle from Metro, and edit while it runs:
 
 ```sh
 npx react-native start
-ares-do -d <tv> launch org.webosbrew.rn.example -p devServer=<host>:8081
+ares-do -d <tv> launch org.webosbrew.rn.example \
+    -p devServer=<host>:8081 -p fastRefresh=true
 ```
+
+Saving `example/App.js` then changes the television without restarting the app. The entry
+point is one line for that reason: a module that calls `AppRegistry.registerComponent` is
+not a refresh boundary, and editing it reloads everything.
 
 Getting there meant fixing Hermes: v0.17 corrupts its own GC metadata on any 32-bit target,
 which surfaces as a jump to an address made of ASCII bytes.

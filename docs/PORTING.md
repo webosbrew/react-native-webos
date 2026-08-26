@@ -621,9 +621,40 @@ smaller than the problem of shipping a library.
 
 Two details the specification is emphatic about and servers enforce: client frames **must**
 be masked, and the `Sec-WebSocket-Accept` the server returns has to be checked - it is what
-distinguishes a WebSocket server from anything else that answered on that port. Verified
-against `wss://echo.websocket.org`: connect, two messages echoed back, clean close with
-code 1000.
+distinguishes a WebSocket server from anything else that answered on that port.
+
+#### Measured against the Autobahn testsuite: 247 of 247
+
+Echoing a message back proves a transport, not a protocol, and a hand-written codec fails
+where a well-behaved peer never looks - so the suite everyone else is measured against is
+the only honest answer. `scripts/run-websocket-tests.sh` runs
+`crossbario/autobahn-testsuite` in Docker, forwards 9001 to the TV, and drives the cases
+through React Native's own `WebSocket` from JavaScript. Compression (12.x, 13.x) is excluded
+because `permessage-deflate` is not implemented; 9.x is performance, not conformance.
+
+The first run was **144 of 247**, and the shape of the failures was the point: framing 16/16
+and close handling 34/34 passed from the start, while UTF-8 lost 75 cases, fragmentation 12,
+reserved bits 6 and opcodes 6. Everything about *speaking* the protocol was right and
+everything about *refusing* bad input was missing.
+
+What that took: rejecting any RSV bit and any unassigned opcode; validating control frames
+for length and FIN **before** reading the 126/127 length escapes, since for a control frame
+those values are themselves the error; tracking fragmentation explicitly rather than
+inferring it from a non-empty buffer, which an empty first fragment defeats; a UTF-8
+validator that rejects overlong forms, surrogates and anything above U+10FFFF, applied when
+FIN arrives rather than per frame, because a code point may straddle two of them; and close
+codes checked against the receivable set, with the reason validated as UTF-8 too. A protocol
+error now sends a Close frame carrying the right code - 1002 for framing, 1007 for bad
+UTF-8 - before the connection goes.
+
+The passing run is committed as `tests/websocket/baseline-before-validation.json`, so a
+regression shows up as a diff rather than as a number nobody remembers.
+
+The harness paid for itself before any of that: the first thing it reported was
+`HTTP/1.1 400 missing port in HTTP Host header '127.0.0.1'`. The `Host:` header omitted the
+port on anything but 80 and 443 - which is every dev server - and the failure was invisible
+from JavaScript, because `setHMRUnavailableReason` gates its warning on having connected
+once.
 
 Not done: uploads other than a string body, incremental delivery (the whole response
 arrives as one event), and cookies.
@@ -901,22 +932,65 @@ ares-do -d <tv> launch <appid> -p devServer=127.0.0.1:8081
 The TV then talks to its own `127.0.0.1:8081`, forwarded back over the SSH connection this
 machine opened.
 
-### Fast Refresh does not work yet
+### Fast Refresh, and the three faults behind one blank screen
 
-`HMRClient.setup` has to be called by the platform - nothing in React Native's JavaScript
-calls it, it is registered as a callable module and Android and Apple call it from their dev
-support classes. Calling it connects, and then the app renders **nothing**: no error, no JS
-exception, an alive process and a blank screen. Moving the call after the surface starts,
-where it belongs, did not change it. It is therefore off unless asked for:
-`-p fastRefresh=true`.
+It works: saving a component module changes the television with the process untouched.
+`-p fastRefresh=true` turns it on, and `HMRClient.setup` has to be called by the platform -
+nothing in React Native's JavaScript calls it, and Android and Apple call it from their own
+dev support classes.
 
-The likeliest suspect is this platform's own WebSocket, of which HMR is the first demanding
-consumer: the client sends before the socket is open and expects frames to queue, and
-`platform/WebSocketModule.cpp` drops anything written before the handshake completes.
+Getting there meant three faults, and the first one hid the other two.
 
-**Development-mode runs are also less stable than production ones** - an intermittent
-`signal 11` at startup that a release bundle has never shown, in a build with no symbols to
-name it. Both are open.
+**A dangling reference, which is why there was nothing to read.**
+`ComponentDescriptorRegistry` holds a bare reference to the
+`ComponentDescriptorProviderRegistry` that created it, and asks it for any component not in
+its list. Ours was a local inside the `componentRegistryFactory` lambda, so it was destroyed
+on the way out, and the first unregistered component called through a destroyed
+`std::function`. The jump landed at `0x239e978` - inside no mapping in `/proc/self/maps` -
+and the process was gone before anything it had printed was flushed. That is the whole
+explanation for "alive process, blank screen, no error": the process was not alive, and the
+log had been buffered away. Android keeps its provider registry on the registry holder for
+exactly this reason; this one now lives on `ReactHost`.
+
+Only development bundles reached it, because only they mount a component this platform did
+not have.
+
+**That component is `DebuggingOverlay`.** `AppContainer-dev` mounts it in every development
+bundle whether an app asks for it or not, so it is not a debugging nicety - it decides
+whether a dev bundle renders at all. It was already in our generated
+`FBReactNativeSpec/ComponentDescriptors.h` and simply was not registered. It is now, and
+`setComponentDescriptorProviderRequest` prints the name of any future one:
+
+    [fabric] no component descriptor for <DebuggingOverlay>
+
+which is the line that ended a day of guessing. Registering
+`UnimplementedViewComponentDescriptor` as a fallback - what Android does - was tried first
+and crashed inside the fallback itself; naming the real component was both cheaper and more
+honest, since a fallback renders an empty box and explains nothing.
+
+**`globalEvalWithSourceUrl` did not exist.** Metro hands every changed module to it, and the
+only thing in React Native that installs it is `JSIExecutor` - the legacy bridge, which a
+bridgeless app never constructs. Absent, `metro-runtime` falls back to a bare `eval()`,
+which in Hermes evaluates in global scope and cannot see the bindings a module factory
+closes over; the injection fails and metro asks for a full reload instead. `ReactHost`
+installs it now.
+
+Two smaller things came out of the same hunt. `wss` was the only scheme treated as secure,
+and HMR opens `http://` - metro derives its socket URL from the dev server's own scheme and
+never rewrites it - so an `https` dev server would have been spoken to in plaintext. And
+`reload()` now says so before it `_exit()`s: a silent exit and a crash are the same thing in
+a log, and Fast Refresh reaches that path whenever it cannot patch a module.
+
+#### What a refresh boundary is, and why the entry point is one line
+
+`example/index.js` registers the app; `example/App.js` is the component. A module that calls
+`AppRegistry.registerComponent` is not a refresh boundary - React has no component there to
+re-render - so editing it reloads the whole app, on every platform, correctly:
+
+    [dev] reload: Fast Refresh - No root boundary <example/index.js> <index.js>
+
+Splitting the two is what makes an edit arrive without a restart, and it is the layout
+`react-native init` generates for the same reason.
 
 ## Not yet answered
 
