@@ -106,6 +106,28 @@ inline bool setAppId(QWindow *window, const QString &appId) {
     return true;
 }
 
+// Claims a key that LSM would otherwise answer itself.
+//
+// Two mechanisms exist for this and only one of them works. `set_key_mask` is the newer
+// wl_webos_shell protocol request, and its own description in webos-shell.xml says it
+// "will eventually replace the string property based key filtering" - eventually being the
+// operative word: a television accepts the request, reports success, and goes on showing
+// "Do you want to exit the app?" when Back is pressed. The string property below is what
+// every shipping webOS app actually uses, SDL's webOS video driver included.
+//
+// Back and Exit are the two worth claiming. Home is not: a viewer's way out of an app is
+// not an app's to take, and an app that takes it is an app that can trap someone.
+inline bool setAccessPolicyKey(QWindow *window, const QString &key, bool claimed) {
+    void *surface = shellSurface(window);
+    if (!surface) {
+        return false;
+    }
+    shell_surface_set_property(surface, QStringLiteral("_WEBOS_ACCESS_POLICY_KEYS_") + key,
+                               QVariant(claimed ? QStringLiteral("true")
+                                                : QStringLiteral("false")));
+    return true;
+}
+
 // Asks LSM for `mask` on this window's surface. False when there is no shell surface, and
 // when the TV is too old to have the call at all.
 inline bool setKeyMask(QWindow *window, unsigned int mask) {

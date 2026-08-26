@@ -227,4 +227,14 @@ void DevSettings::addListener(jsi::Runtime & /*runtime*/, const std::string & /*
 
 void DevSettings::removeListeners(jsi::Runtime & /*runtime*/, double /*count*/) {}
 
+DeviceEventManager::DeviceEventManager(std::shared_ptr<CallInvoker> jsInvoker, Exiter exit)
+    : NativeDeviceEventManagerCxxSpec<DeviceEventManager>(std::move(jsInvoker)),
+      exit_(std::move(exit)) {}
+
+void DeviceEventManager::invokeDefaultBackPressHandler(jsi::Runtime & /*runtime*/) {
+    if (exit_) {
+        exit_();
+    }
+}
+
 }  // namespace facebook::react::webos

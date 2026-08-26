@@ -30,7 +30,10 @@ namespace facebook::react::webos {
 // that no item has to hold focus for keys to arrive - on a TV the app *is* the focus.
 class KeyInput : public QObject {
 public:
-    using Handler = std::function<void(const std::string &key, bool pressed)>;
+    // Returns whether the key was consumed. Back is the one that matters: an app with a
+    // BackHandler subscription answers true and the shell never sees the press, which is
+    // what lets Back pop a screen instead of leaving the app.
+    using Handler = std::function<bool(const std::string &key, bool pressed)>;
 
     KeyInput(QQuickWindow *window, Handler handler);
 

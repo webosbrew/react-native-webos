@@ -295,6 +295,10 @@ void ReactHost::installBindings() {
                             if (name == AppState::kModuleName) {
                                 return std::make_shared<AppState>(callInvoker);
                             }
+                            if (name == DeviceEventManager::kModuleName) {
+                                return std::make_shared<DeviceEventManager>(
+                                        callInvoker, [this]() { exitApp(); });
+                            }
                             if (name == LinkingManager::kModuleName) {
                                 return std::make_shared<LinkingManager>(
                                         callInvoker,
@@ -349,6 +353,19 @@ void ReactHost::reload() {
                                     R"({"id":")" + appId_ + R"("})");
     std::fflush(nullptr);
     _exit(0);
+}
+
+void ReactHost::exitApp() {
+    // What BackHandler falls back to when no subscription claimed the press, and the only
+    // thing on a television that Back can mean once there is nothing left to pop.
+    //
+    // SAM is asked to close the app rather than the app closing itself: SAM launched it,
+    // SAM tells the rest of the system it is gone, and it answers by sending the `close`
+    // lifecycle event that registerWithLifeCycle already handles - so the shutdown path is
+    // the same one a viewer pressing Home takes, not a second one that only Back can reach.
+    fprintf(stderr, "[lifecycle] back with nothing to pop: asking SAM to close\n");
+    LunaService::callWithoutRuntime("luna://com.webos.applicationManager/closeByAppId",
+                                    R"({"id":")" + appId_ + R"("})");
 }
 
 void ReactHost::setLaunchArguments(const std::string &json) {
@@ -492,13 +509,29 @@ void ReactHost::attachKeyInput(QQuickWindow *window) {
         // app never hears about it, which is what makes an ordinary React Native app -
         // <Pressable> and onFocus, nothing webOS-specific - navigable by remote.
         if (pressed && mountingManager_->focusManager().handleKey(key)) {
-            return;
+            return true;
         }
 
         // RCTDeviceEventEmitter is React Native's own general-purpose channel from native
         // to JavaScript, and callFunctionOnModule is how a platform reaches it without
         // inventing a TurboModule for one event.
         emitDeviceEvent("webosKey", folly::dynamic::object("key", key)("pressed", pressed));
+
+        // Back is also React Native's own event, under the name every app already listens
+        // for. BackHandler is written against `hardwareBackPress`, react-navigation is
+        // written against BackHandler, and an app that wants Back to pop a screen should
+        // not have to know it is running on webOS to say so.
+        //
+        // Consumed, so the shell does not background the app behind React's back. The
+        // press is answered either way: a subscription pops a screen, or BackHandler runs
+        // out of them and calls invokeDefaultBackPressHandler, which closes the app.
+        if (key == "Back") {
+            if (pressed) {
+                emitDeviceEvent("hardwareBackPress", folly::dynamic::object());
+            }
+            return true;
+        }
+        return false;
     });
 }
 

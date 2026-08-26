@@ -140,6 +140,15 @@ int main(int argc, char *argv[]) {
     webos::setAppId(&window, appId.isEmpty() ? QStringLiteral("org.webosbrew.rn.example")
                                              : QString::fromUtf8(appId));
     webos::setKeyMask(&window, webos::KeyMaskDefault);
+    // Back, claimed before the surface is mapped - the same point in a window's life at
+    // which SDL's webOS driver sets it. Without it LSM answers the Back button itself, with
+    // "Do you want to exit the app?", and the key never reaches Qt: BackHandler would have
+    // nothing to hear and react-navigation could not pop a screen.
+    //
+    // Taking it means owning it. An app that receives Back must also be the thing that
+    // leaves when there is nothing left to go back to, which is what BackHandler's exitApp
+    // does - see platform/CoreModules.cpp. Home and Exit stay with LSM.
+    webos::setAccessPolicyKey(&window, QStringLiteral("BACK"), true);
 
     facebook::react::webos::ReactHost host(window.contentItem());
     // argv[1] is SAM's launch payload for a native app: which lifecycle interface to

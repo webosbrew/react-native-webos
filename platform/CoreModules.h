@@ -149,4 +149,27 @@ private:
     Reloader reload_;
 };
 
+// Where an unhandled Back press ends up.
+//
+// BackHandler is almost entirely JavaScript: it keeps its own list of subscriptions, calls
+// them in reverse order when `hardwareBackPress` arrives, and stops at the first one that
+// returns true. This module is the other half - what happens when none of them does, which
+// on a television means leaving the app.
+//
+// Asking SAM to close us rather than quitting outright: SAM is what launched the app and
+// what tells the rest of the system it is gone, and it answers by sending the `close`
+// lifecycle event this platform already handles. Quitting behind its back leaves its
+// bookkeeping wrong, and the next launch inherits the mess.
+class DeviceEventManager : public NativeDeviceEventManagerCxxSpec<DeviceEventManager> {
+public:
+    using Exiter = std::function<void()>;
+
+    DeviceEventManager(std::shared_ptr<CallInvoker> jsInvoker, Exiter exit);
+
+    void invokeDefaultBackPressHandler(jsi::Runtime &runtime);
+
+private:
+    Exiter exit_;
+};
+
 }  // namespace facebook::react::webos

@@ -25,6 +25,10 @@ const PLATFORM_MODULES = {
     // and leaves its native component undefined for anything that is not android or ios,
     // so the whole component is replaced rather than a module beneath it.
     'Libraries/Components/TextInput/TextInput': path.join(__dirname, 'js', 'TextInput.webos.js'),
+    // Back, which on a television is not an optional convenience: react-navigation calls
+    // BackHandler.addEventListener the moment a navigator mounts, and without this the
+    // module resolves to undefined and that call throws before anything renders.
+    'Libraries/Utilities/BackHandler': path.join(__dirname, 'js', 'BackHandler.webos.js'),
     // Development only, and therefore easy to miss: setUpReactDevTools imports this
     // unconditionally under __DEV__, so a production bundle builds and a dev bundle does
     // not resolve.

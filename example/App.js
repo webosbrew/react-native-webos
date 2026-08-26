@@ -2,8 +2,8 @@
 // A module that calls AppRegistry.registerComponent is not a refresh boundary - React
 // has no component to re-render there - and metro reloads the whole app instead. Keeping
 // the entry point to one line is what makes an edit here arrive without a restart.
-import React, {useEffect, useState} from 'react';
-import {AppState, Linking, Pressable, Text, View} from 'react-native';
+import React, {useEffect, useRef, useState} from 'react';
+import {AppState, BackHandler, Linking, Pressable, Text, View} from 'react-native';
 
 function Button({label, onPress}) {
     const [focused, setFocused] = useState(false);
@@ -25,8 +25,32 @@ function Button({label, onPress}) {
 
 function App() {
     const [state, setState] = useState(AppState.currentState);
+    // A stand-in for a navigation stack, which is the only thing BackHandler is ever really
+    // used for: Back pops a screen while there is one, and the app leaves when there is not.
+    const [depth, setDepth] = useState(0);
+    const depthRef = useRef(0);
     const [history, setHistory] = useState([]);
     const [linkResult, setLinkResult] = useState('not asked');
+
+    useEffect(() => {
+        // Returning true means handled, and BackHandler stops there. Returning false - or
+        // having no subscription left - is what reaches exitApp and closes the app.
+        //
+        // The answer has to be known now, which is why the depth is read from a ref rather
+        // than from state: a functional setState updater does not run before this returns,
+        // so deciding inside one answers false every time and the app closes on the first
+        // Back press. react-navigation keeps its stack outside React state for the same
+        // reason.
+        const back = BackHandler.addEventListener('hardwareBackPress', () => {
+            if (depthRef.current === 0) {
+                return false;
+            }
+            depthRef.current -= 1;
+            setDepth(depthRef.current);
+            return true;
+        });
+        return () => back.remove();
+    }, []);
 
     useEffect(() => {
         const subscription = AppState.addEventListener('change', next => {
@@ -62,6 +86,16 @@ function App() {
                 changes: {history.join(' -> ') || '(none yet)'}
             </Text>
 
+            <Text style={{fontSize: 26, color: '#c9d1d9', marginBottom: 20}}>
+                stack depth: {depth} {depth === 0 ? '(Back leaves the app)' : '(Back pops)'}
+            </Text>
+            <Button
+                label="Push a screen"
+                onPress={() => {
+                    depthRef.current += 1;
+                    setDepth(depthRef.current);
+                }}
+            />
             <Button label="Open reactnative.dev in the browser" onPress={open} />
             <Text style={{fontSize: 22, color: '#8b949e'}}>{linkResult}</Text>
         </View>

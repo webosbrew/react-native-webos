@@ -107,6 +107,8 @@ private:
     void registerWithLifeCycle();
     // What DevSettings.reload() does: relaunch through SAM and leave.
     void reload();
+    // Leave the app: what BackHandler falls back to when nothing claimed the press.
+    void exitApp();
     // One frame of React's work: tasks that came due, then the microtasks their
     // continuations queue. Driven by a timer; see the constructor.
     void tick();
