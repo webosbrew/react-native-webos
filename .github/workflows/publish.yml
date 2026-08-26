@@ -4,9 +4,11 @@
 # hand from the Actions tab - nothing about merging to main should put a version on a
 # registry, because a version that exists cannot be taken back.
 #
-# Only the npm package is published here. The native runtime is not in it: there is no
-# prebuilt rn-app binary yet, so an app still needs this repository and the buildroot NDK
-# to produce an ipk. See README, "Using it in an app".
+# The published package carries the prebuilt runtime, so an app needs neither the NDK nor
+# a compiler. That runtime cannot be built here - a hosted runner has no buildroot NDK and
+# no cross-built Hermes - so it is built by hand with scripts/pack-runtime.sh, attached to
+# the release, and unpacked into the tarball below. A release without one is a mistake
+# worth failing on: the package would install and then be unable to package anything.
 name: Publish
 
 on:
@@ -63,6 +65,24 @@ jobs:
             --dev false \
             --bundle-output /tmp/check.webos.js
           ls -l /tmp/check.webos.js
+
+      # Attached to the release by whoever built it. Fetched here rather than committed,
+      # because it is 10 MB of binaries that change only when the native side does.
+      - name: Take the runtime from the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release download "$GITHUB_REF_NAME" --pattern 'runtime-*.tar.gz' --dir /tmp; then
+            echo "::error::no runtime-<version>.tar.gz on $GITHUB_REF_NAME. Build it with"
+            echo "::error::cmake --build build --target rn-runtime && scripts/pack-runtime.sh,"
+            echo "::error::then gh release upload $GITHUB_REF_NAME dist/runtime-*.tar.gz"
+            exit 1
+          fi
+          mkdir -p runtime
+          tar xzf /tmp/runtime-*.tar.gz -C runtime
+          test -x runtime/rn-app
+          ls -l runtime runtime/lib
 
       - name: What would be published
         run: npm pack --dry-run

@@ -152,15 +152,43 @@ import App from './App';
 AppRegistry.registerComponent('WebOSExample', () => App);
 ```
 
-Bytecode is compiled by the `hermesc` that `react-native` already depends on through the
-`hermes-compiler` package - prebuilt for linux64, macOS and win64 - so nothing about
-Hermes has to be built to ship an app. See docs/PORTING.md, "The Hermes pin".
+Alongside the usual React Native app tooling:
 
-**What is not there yet.** The native runtime still has to be built from this repository:
-there is no published prebuilt `rn-app` binary and no `react-native package-webos` command,
-so an app cannot yet be packaged without the buildroot NDK. Those two things are what
-stand between this and a dependency someone can simply install; the shape they should take
-is described in docs/PORTING.md.
+```sh
+npm install -D @react-native-community/cli @react-native/metro-config @react-native/babel-preset
+```
+
+### Packaging it
+
+```sh
+npx react-native package-webos --id org.example.app --title "My App"
+```
+
+That is the whole build. **No NDK, no CMake, no Hermes**: the package carries a prebuilt
+`runtime/` - the application binary and its three libraries - and every React Native app on
+this platform uses the same one, because nothing about an app is compiled in. `rn-example`
+and `rn-official` in this repository are byte-identical after strip, which is what makes
+the runtime a thing that can be shipped rather than built.
+
+The command bundles with Metro, compiles the bundle to bytecode with the `hermesc` that
+`react-native` already depends on through `hermes-compiler` - prebuilt for linux64, macOS
+and win64 - writes an `appinfo.json`, and calls `ares-package`. `--entry`, `--out`,
+`--version`, `--icon`, `--color` and `--runtime` are there when the defaults do not fit;
+`--dev` bundles in development mode. `ares-package` from ares-cli has to be on PATH.
+
+Then, as for any webOS app:
+
+```sh
+ares-install -d <tv> dist/org.example.app_1.0.0_arm.ipk
+ares-do -d <tv> launch org.example.app
+```
+
+The app's own output lands in `/tmp/rn-app.log` on the television.
+
+**What is not there yet.** A native module, or any third-party package with a native
+component, still needs this repository and the NDK - `react_codegen_rncore` is generated
+from JavaScript specs and the component registry is a link-time closure, so a JavaScript-only
+app is free and anything else is a rebuild.
 
 ## Layout
 
@@ -222,6 +250,22 @@ in `js/`, and both say why.
 
 See [docs/PORTING.md](docs/PORTING.md) for what is measured, what is shimmed, and what is
 still open.
+
+## Releasing
+
+The runtime cannot be built by CI - a hosted runner has neither the buildroot NDK nor a
+cross-built Hermes - so a release is made by whoever has them:
+
+```sh
+cmake --build build --target rn-runtime      # build/runtime: rn-app + lib, stripped
+scripts/pack-runtime.sh                      # dist/runtime-<version>.tar.gz, ~4 MB
+gh release create v<version> dist/runtime-<version>.tar.gz
+```
+
+Publishing the release runs `.github/workflows/publish.yml`, which checks that the tag and
+package.json agree, bundles an example to prove the resolver still works, unpacks that
+runtime into the tarball, and publishes to GitHub Packages. A release without a runtime
+attached fails rather than publishing a package that cannot package anything.
 
 ## License
 

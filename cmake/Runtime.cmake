@@ -1,0 +1,48 @@
+# The prebuilt runtime: the half of an app that is not its JavaScript.
+#
+# rn-example and rn-official are the same program - same main.cpp, same link closure, and
+# byte-identical after strip - because nothing about a React Native app for this platform
+# is compiled in. What differs between two apps is the bundle, the assets and the appinfo.
+#
+# So the binary and its libraries are staged once, under a neutral name, as the thing an
+# app installs from npm instead of building. scripts/package-webos.js turns this plus an
+# app's JavaScript into an ipk, and needs no compiler to do it.
+#
+#   cmake --build build --target rn-runtime      ->  build/runtime/
+#
+# Captured at file scope: inside a function CMAKE_CURRENT_LIST_DIR is the *calling*
+# file's directory, so using it below would look for StripStaged.cmake next to whichever
+# CMakeLists called this. WebOSPackage.cmake keeps its own directory the same way.
+set(WEBOS_RUNTIME_MODULE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+
+function(webos_add_runtime)
+    cmake_parse_arguments(RT "" "TARGET;OUT" "LIBS" ${ARGN})
+    if (NOT RT_TARGET)
+        message(FATAL_ERROR "webos_add_runtime: TARGET is required")
+    endif ()
+    if (NOT RT_OUT)
+        set(RT_OUT "${CMAKE_BINARY_DIR}/runtime")
+    endif ()
+
+    set(_cmds
+            COMMAND "${CMAKE_COMMAND}" -E rm -rf "${RT_OUT}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${RT_OUT}/lib"
+            # Named rn-app rather than after whichever example built it: appinfo.json's
+            # "main" is what the shell runs, and an app writing its own appinfo should not
+            # have to know which sample this came from.
+            COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${RT_TARGET}>" "${RT_OUT}/rn-app")
+    foreach (_lib IN LISTS RT_LIBS)
+        list(APPEND _cmds COMMAND "${CMAKE_COMMAND}" -E copy "${_lib}" "${RT_OUT}/lib/")
+    endforeach ()
+
+    # Same reasoning as the ipk: stripped here, symbols kept in build/ for addr2line.
+    list(APPEND _cmds
+            COMMAND "${CMAKE_COMMAND}" "-DSTRIP=${CMAKE_STRIP}" "-DSTAGE=${RT_OUT}"
+            "-DMAIN=rn-app" -P "${WEBOS_RUNTIME_MODULE_DIR}/StripStaged.cmake")
+
+    add_custom_target(rn-runtime
+            ${_cmds}
+            DEPENDS ${RT_TARGET}
+            COMMENT "Staging the prebuilt runtime in ${RT_OUT}"
+            VERBATIM)
+endfunction()

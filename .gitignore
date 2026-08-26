@@ -22,3 +22,10 @@ tests/websocket/reports/
 # the work right now - HANDOVER.md is written at the end of a session and read at the
 # start of the next one.
 HANDOVER.md
+
+# The prebuilt runtime, staged by `cmake --build build --target rn-runtime` and put into
+# the npm tarball at release time. Build output, not source - it is 10 MB of binaries.
+/runtime/
+
+# Release artifacts from scripts/pack-runtime.sh.
+/dist/

@@ -5,6 +5,7 @@
   "license": "Apache-2.0",
   "files": [
     "js",
+    "runtime",
     "metro-config.js",
     "react-native.config.js",
     "CMakeLists.txt",

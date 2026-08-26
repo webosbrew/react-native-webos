@@ -56,6 +56,16 @@ if (TARGET rn-example-bundle-hbc)
 endif()
 
 
+# The same binary again, staged under a neutral name with the libraries it needs, as the
+# thing an app installs rather than builds. Nothing here is specific to the example.
+webos_add_runtime(
+        TARGET rn-example
+        LIBS
+        "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
+        "${HERMES_BUILD_DIR}/lib/libhermesvm.so"
+        "$<TARGET_FILE:jsi>")
+
+
 # The same binary, packaged around React Native's own new-app screen - what `react-native
 # init` generates. It is a test of the platform rather than a sample: if the screen React
 # Native ships renders and can be driven with a remote, the port is honest about what it
