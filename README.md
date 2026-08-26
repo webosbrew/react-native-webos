@@ -31,6 +31,7 @@ honest ledger of which is which.
 | `WebSocket` | RFC 6455 over QSslSocket, because a TV has no Qt WebSockets |
 | `<TextInput>` | LG's on-screen keyboard, raised by focus rather than a tap |
 | luna-service | every webOS API, called from JavaScript, through libhelpers |
+| React Native's own C++ tests | 146 of them, run on the TV - see docs/PORTING.md |
 
 ```jsx
 <View style={{flex: 1, backgroundColor: '#101418'}}>
@@ -117,7 +118,8 @@ platform/       ReactHost           a React instance wired to a Qt window
                 QtEventLoop.h       Qt's event loop as RN's message queue and timers
                 ExceptionsManager   where JavaScript errors go, so failures are visible
 probes/         the record of what has run on a TV, kept building so it stays true
-scripts/        fetch-third-party, build-hermes, ship-libs
+tests/          React Native's own gtest suites, wired up for this target
+scripts/        fetch-third-party, build-hermes, ship-libs, run-tests-on-tv
 docs/           PORTING.md - findings, measurements, and what is still unknown
 ```
 

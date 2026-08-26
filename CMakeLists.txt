@@ -40,6 +40,11 @@ include(WebOSPackage)
 
 add_subdirectory(app)
 
+option(RN_WEBOS_BUILD_TESTS "Build React Native's own C++ test suites for the TV" ON)
+if (RN_WEBOS_BUILD_TESTS)
+    add_subdirectory(tests)
+endif ()
+
 option(RN_WEBOS_BUILD_PROBES "Build the probe programs that establish what works" ON)
 if (RN_WEBOS_BUILD_PROBES)
     add_subdirectory(probes)

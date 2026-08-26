@@ -715,6 +715,51 @@ Keys injected with `ares-do key 9` arrive in Qt as `Qt::Key_8`, and `key 1` arri
 noticed. Whether the skew is in the injection service or in the TV's keymap is not
 established - but a test flow that types digits should verify what actually arrived.
 
+## React Native's own tests, run on the television
+
+ReactCommon ships thirty-six gtest suites and builds them with Buck, so the npm package
+contains the sources and no way to build them. `tests/CMakeLists.txt` wires up the ones
+this port rests on, and `scripts/run-tests-on-tv.sh` runs them on a device.
+
+This is the difference between "the sample looked right" and evidence: the renderer is
+being exercised on armv7, against a patched Hermes, with a folly built here rather than by
+Meta's CI.
+
+| suite | result on a 65UP7560 |
+|---|---|
+| mounting (Differentiator, ShadowTree lifecycle, stacking, state) | **55 passed** |
+| core (layout, props, events, find-node-at-point) | 57 passed, 6 failed |
+| graphics (colour, points, transforms) | **20 passed** |
+| attributedstring | **5 passed** |
+| uimanager (FabricUIManager, pointer events, find-by-tag) | **9 passed** |
+
+The mounting suite is the one that matters most: its mutations are exactly what
+`platform/MountingManager.cpp` consumes, so an error there would be wrong on every screen
+in a way no screenshot would reveal. It includes `ShadowTreeLifecycleTest`, a randomised
+stress test that runs for over two minutes on this hardware, and it passes.
+
+**The six failures are all one thing, and it is not this platform.** `Sealable` is compiled
+out of a release build:
+
+```cpp
+#ifndef REACT_NATIVE_DEBUG
+class Sealable {
+ public:
+  inline bool getSealed() const { return true; }
+```
+
+`SealableTest`, `RawPropsTest` and `ShadowNodeTest` assert `getSealed() == false` and use
+death tests that rely on assertions. A release build returns a literal `true` and does not
+abort, so those tests cannot pass in release on *any* platform, Meta's own CI included.
+Nothing about armv7 or webOS is involved.
+
+**Each suite gets its own process**, which is why the runner is a script rather than one
+command. Several fixtures override feature flags in their constructor, and React Native's
+flag accessor throws if anything read a flag first - so one binary running several suites
+fails every fixture after the first, with a message about flags rather than about ordering.
+`FindShadowNodeByTagTest` looked like five failures until it was run alone, whereupon all
+five passed, `ConcurrentFindAndCommitStress` included.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers
