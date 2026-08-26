@@ -57,16 +57,6 @@ private:
     void applyPlaneGeometry();
     const WebOSVideoEventEmitter *emitter() const;
 
-    // The hole. The video plane is behind the app's surface, so it is visible only where
-    // the app has written no pixels - and a React Native app writes pixels everywhere.
-    // Eos.Items' PunchThrough is what a QtQuick app on a television uses for this; see the
-    // implementation for why it is borrowed rather than reimplemented.
-    bool ensurePunchThrough();
-    // `VideoOutput { source: mediaplayer }`, which is what actually attaches the picture.
-    bool ensureVideoOutput();
-    QQuickItem *punchThrough_{nullptr};
-    QQuickItem *videoOutput_{nullptr};
-
     QMediaPlayer *player_{nullptr};
     // Owned by the player's service, not by this. Null when the plugin in use has no window
     // control - a desktop Qt, say - which is how "no video on this platform" arrives.

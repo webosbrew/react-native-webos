@@ -1185,11 +1185,15 @@ Qt's and the image loader's pool.
 React laid out, with the UI composited around it - and the item itself draws nothing, so the
 picture never enters Qt's scene graph.
 
-What it needed, in the end, was one statement in `main`:
+What it needed, in the end, was two calls. One statement in `main`:
 
 ```cpp
 app.setApplicationName(qgetenv("APPID"));
 ```
+
+and `QVideoWindowControl::repaint()` after every `setDisplayRect()` - the backend does not
+act on a new rectangle until it is asked to, so without it the plane keeps whatever geometry
+it had, which at first is none.
 
 Qt defaults the application name to the executable's - "rn-example", a string the television
 has never heard of - and the media pipeline reads it when it builds a video connector. It
@@ -1210,6 +1214,15 @@ problem, not a playback one.** Every hour spent on load payloads after `mediaSta
 first appeared was an hour spent in the wrong half of the system. LG's own QtQuick sample
 sets the application name as its second statement, which is exactly the sort of line that
 looks like boilerplate and is not.
+
+### Nothing else in the code is left over
+
+Both were found by bisection after the fact, and everything that turned out not to matter is
+gone rather than left in place looking load-bearing: Eos.Items' `PunchThrough`,
+`QDeclarativeVideoOutput`, the `wl_webos_foreign` binding in `qt5/`, the standalone video
+probe, the dlopen machinery and the libdl link that went with them. The first bisection
+disabled two things and removed a third by accident, which is how `repaint()` was found -
+worth remembering that a bisection which changes two things proves nothing.
 
 ### What was ruled out on the way
 

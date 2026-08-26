@@ -85,9 +85,6 @@ target_link_libraries(react_webos_qt
         # nothing here has to declare LSError's layout or run a GMainLoop.
         helpers
         qt5-tv
-        # dlopen, for the Eos.Items QML plugin the video view borrows PunchThrough from.
-        # Separate from libc on this glibc - see compat/ and the NDK notes.
-        ${CMAKE_DL_LIBS}
         react_webos_platform
         react_codegen_rncore
         react_renderer_scheduler
