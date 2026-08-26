@@ -17,3 +17,8 @@ example/assets/
 
 # Autobahn writes an HTML report per run.
 tests/websocket/reports/
+
+# Working notes between sessions. Not source, and not for anyone but whoever is holding
+# the work right now - HANDOVER.md is written at the end of a session and read at the
+# start of the next one.
+HANDOVER.md
