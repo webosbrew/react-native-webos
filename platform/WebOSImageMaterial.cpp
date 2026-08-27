@@ -41,6 +41,9 @@ uniform highp vec4 uClipRect;
 uniform highp vec4 uClipRadiiH;
 uniform highp vec4 uClipRadiiV;
 uniform highp float uAA;
+uniform mediump mat4 uFilter;
+uniform mediump vec4 uFilterOffset;
+uniform lowp float uFilterAmount;
 varying highp vec2 vTexCoord;
 varying highp vec2 vPos;
 )";
@@ -55,6 +58,15 @@ void main() {
     if (uTintAmount > 0.5) {
         colour = vec4(uTint.rgb * colour.a * uTint.a, colour.a * uTint.a);
     }
+    // The filter is defined on straight alpha, so the colour is divided out and put back.
+    // Doing it premultiplied would darken anything translucent towards black.
+    if (uFilterAmount > 0.5) {
+        mediump float a = max(colour.a, 0.0001);
+        mediump vec4 straight = vec4(colour.rgb / a, colour.a);
+        straight = clamp(uFilter * straight + uFilterOffset, 0.0, 1.0);
+        colour = vec4(straight.rgb * straight.a, straight.a);
+    }
+
     gl_FragColor = colour * qt_Opacity;
 
     // A width of zero means the mask is not in use. Multiplying the premultiplied result
@@ -98,6 +110,9 @@ public:
         clipRadiiH_ = program()->uniformLocation("uClipRadiiH");
         clipRadiiV_ = program()->uniformLocation("uClipRadiiV");
         aa_ = program()->uniformLocation("uAA");
+        filter_ = program()->uniformLocation("uFilter");
+        filterOffset_ = program()->uniformLocation("uFilterOffset");
+        filterAmount_ = program()->uniformLocation("uFilterAmount");
         program()->setUniformValue("uTexture", 0);
     }
 
@@ -134,6 +149,21 @@ public:
                    material->selfMask());
         uploadMask(clipRect_, clipRadiiH_, clipRadiiV_, material->hasClip(), material->clip());
         program()->setUniformValue(aa_, antialiasWidth(state));
+
+        const ColorFilter &filter = material->colorFilter();
+        program()->setUniformValue(filterAmount_, filter.isActive() ? 1.0f : 0.0f);
+        if (filter.isActive()) {
+            const float *m = filter.matrix();
+            // Column-major for QMatrix4x4's constructor is the transpose of the row-major
+            // layout here, so this is written out rather than memcpy'd.
+            program()->setUniformValue(filter_,
+                                       QMatrix4x4(m[0], m[1], m[2], m[3],
+                                                  m[5], m[6], m[7], m[8],
+                                                  m[10], m[11], m[12], m[13],
+                                                  m[15], m[16], m[17], m[18]));
+            program()->setUniformValue(filterOffset_,
+                                       QVector4D(m[4], m[9], m[14], m[19]));
+        }
 
         QSGTexture *texture = material->texture();
         if (texture != nullptr) {
@@ -172,6 +202,9 @@ private:
     int clipRadiiH_{-1};
     int clipRadiiV_{-1};
     int aa_{-1};
+    int filter_{-1};
+    int filterOffset_{-1};
+    int filterAmount_{-1};
 };
 
 }  // namespace
@@ -204,6 +237,9 @@ int WebOSImageMaterial::compare(const QSGMaterial *other) const {
     if (tint_ != o->tint_) {
         return tint_.rgba() < o->tint_.rgba() ? -1 : 1;
     }
+    if (filter_ != o->filter_) {
+        return this < o ? -1 : 1;
+    }
     if (selfMaskActive_ != o->selfMaskActive_ || clipActive_ != o->clipActive_ ||
         selfMask_ != o->selfMask_ || clip_ != o->clip_) {
         return this < o ? -1 : 1;
@@ -221,6 +257,10 @@ void WebOSImageMaterial::setTexture(QSGTexture *texture) {
         texture_->setFiltering(QSGTexture::Linear);
     }
     setFlag(Blending, true);
+}
+
+void WebOSImageMaterial::setColorFilter(const ColorFilter &filter) {
+    filter_ = filter;
 }
 
 void WebOSImageMaterial::setTint(const QColor &tint) {

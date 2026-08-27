@@ -19,6 +19,7 @@
  */
 #pragma once
 
+#include "WebOSColorFilter.h"
 #include "WebOSRoundedRect.h"
 
 #include <QtGui/QColor>
@@ -60,6 +61,11 @@ public:
     // rounded corners, and the nearest clipping ancestor's shape. They are separate
     // because the intersection of two rounded rectangles is not a rounded rectangle, so
     // the shader multiplies two coverages rather than trying to combine them first.
+    // A CSS colour filter chain, composed into one matrix. Textures cannot be filtered
+    // on the way in the way a solid colour can, so this one goes to the shader.
+    void setColorFilter(const ColorFilter &filter);
+    const ColorFilter &colorFilter() const { return filter_; }
+
     void setSelfMask(bool active, const RoundedRect &shape);
     void setClip(bool active, const RoundedRect &shape);
     bool hasSelfMask() const { return selfMaskActive_; }
@@ -71,6 +77,7 @@ public:
 private:
     QSGTexture *texture_{nullptr};
     QColor tint_;
+    ColorFilter filter_{{}};
     bool selfMaskActive_{false};
     RoundedRect selfMask_;
     bool clipActive_{false};

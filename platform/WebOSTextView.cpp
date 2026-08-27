@@ -88,6 +88,7 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
         textDirty_ = false;
     }
 
+    material_->setColorFilter(colorFilter());
     RoundedRect ancestor;
     material_->setClip(effectiveClip(ancestor), ancestor);
     textureNode_->markDirty(QSGNode::DirtyMaterial);

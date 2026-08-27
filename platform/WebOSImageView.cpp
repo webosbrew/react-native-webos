@@ -191,6 +191,7 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
     }
     material_->setTexture(drawn);
     material_->setTint(tintColor_);
+    material_->setColorFilter(colorFilter());
 
     // An image with a border radius is masked by it - the decoration material draws the
     // background and border, but the picture is a separate node and would otherwise paint

@@ -1595,6 +1595,73 @@ until the ellipse passes through that corner, which is why a corner gradient is 
 side gradient made bigger. A circle takes the min or max of the two instead. The shader
 divides by the two radii, which turns an ellipse back into a circle.
 
+## CSS colour filters
+
+`filter` was unread. It is a chain - `filter: grayscale(0.5) saturate(2)` - and every entry
+except `blur()` and `dropShadow()` is an affine transform of the colour, so the whole chain
+composes into one 4x5 matrix on the CPU. A fragment then costs one matrix multiply however
+long the chain.
+
+That composition is what lets most of this port apply filters **with no shader work at
+all**:
+
+* a background or border is a uniform colour, so filtering it is one `apply()` and nothing
+  else changes - including on the `QSGRectangleNode` fast path, which stays fast
+* a gradient is a 256-entry ramp, so filtering it is 256 `apply()` calls while the ramp is
+  built
+* only textures - images and text - carry the matrix into the shader, and those materials
+  had the uniform room
+
+Without that, `filter` would have needed five more uniform vectors in a decoration shader
+that already used thirteen of the sixteen GLES 2 guarantees.
+
+The matrices are the ones in the Filter Effects specification, so a filtered colour matches
+a browser. Measured against `#ff6b3d`: `grayscale(1)` gives 135, which is its exact
+luminance; `invert(1)` gives exactly 255 minus each channel; `contrast(2)` gives 86.5 for a
+channel at 107.
+
+**In the shader the filter is applied to straight alpha**, dividing the premultiplied colour
+out and putting it back. Filtering premultiplied would drag anything translucent towards
+black.
+
+`dropShadow()` is folded into the same list `boxShadow` uses rather than implemented twice -
+its third argument is a standard deviation rather than a CSS blur radius, so it is doubled
+on the way in. `blur()` on an `<Image>` is what `blurRadius` already does.
+
+### What filter does NOT do
+
+**It does not reach descendants.** CSS applies a filter to the element *and its subtree*;
+this applies it to what the element draws itself. For a leaf - an `<Image>`, a `<Text>`, a
+`<View>` with a background - that is the whole of it and the result is exact. A filtered
+container with children will filter its own background and not the children.
+
+Doing it properly means rendering the subtree to a texture, and Qt offers no public way:
+`QQuickItem::grabToImage()` is asynchronous and goes through the CPU, `ShaderEffectSource`
+is QML, and `QSGLayer` is private API. Same wall as `mixBlendMode` - see below.
+
+## mixBlendMode and isolation: read, and ignored
+
+Both are parsed and both do nothing, deliberately. A blend mode composites against what is
+already in the framebuffer, and there are three ways to get at that:
+
+1. **Fixed-function blending** covers six of the seventeen modes - normal, multiply, screen,
+   darken, lighten, plus-lighter. But `QSGMaterial::Flag` has exactly one blending control,
+   `Blending`, on or off; there is no public way to ask for an equation, and setting GL
+   state by hand inside `updateState()` leaks into the next batch because Qt owns blend
+   state per pass.
+2. **Reading the backdrop from a render target** is how browsers do it and needs `QSGLayer`,
+   which is private API. The firmware exports it, but private symbols are not ABI-stable
+   across the Qt versions televisions ship - and avoiding that is the whole reason this port
+   compiles against public API only.
+3. **`EXT_shader_framebuffer_fetch`** would make every mode expressible for nothing. Whether
+   the television's GPU has it is unknown and cannot be settled on the host.
+
+The cheap next step is printing `GL_EXTENSIONS` from the set once. If the extension is
+there, this stops being hard.
+
+`isolation: isolate` is meaningless until blending exists - it bounds a stacking context so
+that blending cannot reach further up, and there is nothing yet for it to bound.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

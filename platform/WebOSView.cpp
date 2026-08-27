@@ -215,7 +215,36 @@ void WebOSView::applyProps(const ViewProps &props) {
     // `elevation` is not here because it is not in BaseViewProps: it lives in Android's
     // HostPlatformViewProps and never reaches a C++ renderer on any other platform. An app
     // that wants a shadow on a television writes boxShadow or the iOS props.
+    // filter: the colour transforms compose into one matrix. blur() and dropShadow() are
+    // not colour transforms - dropShadow becomes an ordinary shadow below, and blur is
+    // handled by <Image> through its own blur pass.
+    if (props.filter != filters_) {
+        filters_ = props.filter;
+        colorFilter_ = ColorFilter(filters_);
+        backgroundDirty_ = true;
+        gradientRamps_.clear();
+        update();
+    }
+
     std::vector<BoxShadow> shadows = props.boxShadow;
+
+    // filter: dropShadow(x y blur color) is a shadow of the element's own shape, which is
+    // what boxShadow already draws - so it is folded into the same list rather than given
+    // a second implementation. The difference from boxShadow is that its third argument is
+    // a standard deviation rather than a CSS blur radius, hence the doubling.
+    for (const FilterFunction &filter : filters_) {
+        if (filter.type != FilterType::DropShadow) {
+            continue;
+        }
+        if (const auto *params = std::get_if<DropShadowParams>(&filter.parameters)) {
+            BoxShadow shadow{};
+            shadow.offsetX = params->offsetX;
+            shadow.offsetY = params->offsetY;
+            shadow.blurRadius = params->standardDeviation * 2;
+            shadow.color = params->color;
+            shadows.push_back(shadow);
+        }
+    }
     if (shadows.empty() && props.shadowOpacity > 0 && props.shadowColor) {
         BoxShadow ios{};
         ios.offsetX = props.shadowOffset.width;
@@ -385,11 +414,14 @@ DecorationState WebOSView::decorationState() const {
     state.innerHeight = static_cast<float>(std::max<qreal>(0, inner.height()));
     fill(state.innerRadiiH, state.innerRadiiV, innerRadii(radii, widths));
 
-    state.background = backgroundColor_;
-    state.borderColors[0] = toQColor(borderMetrics_.borderColors.top);
-    state.borderColors[1] = toQColor(borderMetrics_.borderColors.right);
-    state.borderColors[2] = toQColor(borderMetrics_.borderColors.bottom);
-    state.borderColors[3] = toQColor(borderMetrics_.borderColors.left);
+    // A colour filter on a solid colour is just a different colour, so it is applied here
+    // rather than in the shader. That is what keeps the decoration shader inside its
+    // uniform budget while still honouring `filter`.
+    state.background = colorFilter_.apply(backgroundColor_);
+    state.borderColors[0] = colorFilter_.apply(toQColor(borderMetrics_.borderColors.top));
+    state.borderColors[1] = colorFilter_.apply(toQColor(borderMetrics_.borderColors.right));
+    state.borderColors[2] = colorFilter_.apply(toQColor(borderMetrics_.borderColors.bottom));
+    state.borderColors[3] = colorFilter_.apply(toQColor(borderMetrics_.borderColors.left));
 
     const bool uniformColor =
             borderMetrics_.borderColors.top == borderMetrics_.borderColors.bottom &&
@@ -896,8 +928,13 @@ void WebOSView::updateGradients(QSGNode *root) {
         }
 
         if (rampsStale || gradientRamps_[i] == nullptr) {
-            gradientRamps_[i].reset(
-                    window()->createTextureFromImage(buildRamp(resolveStops(stops, lineLength))));
+            // Filtering 256 ramp entries on the CPU costs nothing and saves five uniform
+            // vectors in the gradient shader.
+            auto resolved = resolveStops(stops, lineLength);
+            for (auto &stop : resolved) {
+                stop.second = colorFilter_.apply(stop.second);
+            }
+            gradientRamps_[i].reset(window()->createTextureFromImage(buildRamp(resolved)));
         }
         gradientMaterials_[i]->setRamp(gradientRamps_[i].get());
 
@@ -925,7 +962,7 @@ void WebOSView::updateBackground(QSGNode *root) {
     const DecorationState state = decorationState();
     const bool decorated = needsDecorationMaterial() || state.clipped;
     const bool empty = width() <= 0 || height() <= 0 ||
-                       (backgroundColor_.alpha() == 0 && !decorated);
+                       (state.background.alpha() == 0 && !decorated);
 
     // A change of kind means a different node class, so the old one goes.
     if (backgroundNode_ != nullptr && (decorated != backgroundIsDecorated_ || empty)) {
@@ -994,7 +1031,9 @@ void WebOSView::updateBackground(QSGNode *root) {
     } else {
         auto *node = static_cast<QSGRectangleNode *>(backgroundNode_);
         node->setRect(boundingRect());
-        node->setColor(backgroundColor_);
+        // Filtered here too: a colour filter on a solid colour is just a different colour,
+        // so the fast path stays the fast path.
+        node->setColor(colorFilter_.apply(backgroundColor_));
     }
     backgroundDirty_ = false;
 }

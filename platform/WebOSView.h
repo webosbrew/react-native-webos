@@ -26,6 +26,7 @@
 #pragma once
 
 #include "WebOSDecorationMaterial.h"
+#include "WebOSColorFilter.h"
 #include "WebOSGradientMaterial.h"
 #include "WebOSShadowMaterial.h"
 
@@ -86,6 +87,9 @@ protected:
     // already handles it. Subclasses need it to mask their own content.
     bool effectiveClip(RoundedRect &out) const;
     const BorderMetrics &borderMetrics() const { return borderMetrics_; }
+    // The composed CSS colour filter for this view. Solid colours and gradient ramps are
+    // filtered on the CPU; textures carry it into the shader.
+    const ColorFilter &colorFilter() const { return colorFilter_; }
 
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
 
@@ -168,6 +172,8 @@ private:
     bool nodeWasRebuilt_{false};
     // Held rather than found by walking the root's children: which child is which depends
     // on the order they happened to be created in.
+    std::vector<FilterFunction> filters_;
+    ColorFilter colorFilter_{{}};
     std::vector<BoxShadow> shadows_;
     std::vector<BackgroundImage> backgroundImages_;
     std::vector<QSGGeometryNode *> gradientNodes_;
