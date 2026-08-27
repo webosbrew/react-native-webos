@@ -1,5 +1,7 @@
 #include "WebOSTextInputView.h"
 
+#include <algorithm>
+
 #include "TextSupport.h"
 
 #include <QtGui/QGuiApplication>
@@ -216,17 +218,27 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
         painter.setPen(isPlaceholder ? placeholderColor_ : textColor_);
 
         const QFontMetricsF metrics(font);
-        const qreal baseline = (height() + metrics.ascent() - metrics.descent()) / 2;
-        painter.drawText(QPointF(0, baseline), shown);
+        // Inside the padding, not on top of it. The text used to be drawn at x = 0 and
+        // centred in the whole frame, so a field with any horizontal padding had its text
+        // against the border and a field with uneven vertical padding had it off centre -
+        // which is what RNTester's search box looked like.
+        const QMarginsF &insets = contentInsets();
+        const qreal contentTop = insets.top();
+        const qreal contentHeight = std::max(0.0, height() - insets.top() - insets.bottom());
+        const qreal baseline =
+                contentTop + (contentHeight + metrics.ascent() - metrics.descent()) / 2;
+        const qreal contentLeft = insets.left();
+        painter.drawText(QPointF(contentLeft, baseline), shown);
 
         // The caret, drawn only while this input has focus - on a television the focus
         // ring says which field is active, and the caret says where the next letter goes.
         if (isFocused() && !isPlaceholder) {
-            const qreal caretX = metrics.horizontalAdvance(shown);
+            const qreal caretX = contentLeft + metrics.horizontalAdvance(shown);
             painter.fillRect(QRectF(caretX + 2, baseline - metrics.ascent(), 2, metrics.height()),
                              textColor_);
         } else if (isFocused()) {
-            painter.fillRect(QRectF(2, baseline - metrics.ascent(), 2, metrics.height()),
+            painter.fillRect(QRectF(contentLeft + 2, baseline - metrics.ascent(), 2,
+                                    metrics.height()),
                              textColor_);
         }
         painter.end();

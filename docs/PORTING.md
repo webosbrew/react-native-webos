@@ -1401,6 +1401,79 @@ The export and the window id were proven before any of Fabric was involved, by a
 probe - Qt and libhelpers, no React Native. That probe was removed once the real thing
 worked, so this paragraph is the record of it and `probes/` is not.
 
+## A pointer, and the overlay that ate every press
+
+Nothing in this port handled a mouse or a touch. The only touches that existed were the
+ones `FocusManager` synthesises for OK, so `<Pressable>` worked from a remote and from
+nothing else - which also means **LG's Magic Remote pointer had never worked**, not just a
+desktop mouse. `WebOSView` now turns press, move and release into touchStart, touchMove and
+touchEnd, because React Native's responder system has no separate idea of a mouse.
+
+Three things had to be right before a single row could be clicked, and only the last one
+mattered.
+
+**`pointerEvents` was never implemented**, and that was the whole bug. React Native lays a
+full-window view over an app with `pointerEvents="box-none"` - "not me, my children" - and
+the development bundle mounts one. Accepting mouse buttons on every view unconditionally
+turned that transparent overlay into an opaque one that took every press in the window.
+The ancestry of a press said it plainly:
+
+```
+press on QQuickItem tag=206 size=1600x900 at 866,563
+       ^ QQuickItem tag=208 size=1600x900 children=1
+       ^ QQuickRootItem children=12
+```
+
+A full-window item in front, the actual content among the root's other eleven children,
+behind it. `auto`, `box-none`, `box-only` and `none` now map onto accepted buttons and, for
+the two that exclude children, `setEnabled` - which is what excluding a subtree from input
+means in Qt.
+
+**The timestamp React reads was never set.** `BaseTouch` carries a deprecated `timestamp`
+in seconds and a `timeStamp` that is what actually reaches JavaScript. Only the first was
+being set, so every touch reported the same instant, `PanResponder`'s `dt` was zero and its
+velocities came out infinite - a swipeable card threw itself off the screen on the smallest
+drag.
+
+**A lost grab has to cancel the touch**, or the responder is left holding one that never
+ends. Qt drops the implicit grab after an ordinary release too, so cancelling on every
+ungrab produced "Ended a touch event which was not counted in `trackedTouchCount`"; it now
+cancels only a touch that is still in flight.
+
+### Dragging to scroll
+
+`WebOSScrollView` said at the top of its own header that nothing here is dragged, because a
+television has no touch screen. That stopped being true the moment a pointer existed. A
+drag is offered upward by the view that was pressed, and the scroll view takes it once the
+pointer has travelled ten pixels - below that the child keeps the gesture, so tapping a row
+still works. Taking it means grabbing the mouse, which reaches the child as an ungrab and
+cancels its touch: the same handover a native scroll container makes anywhere else.
+
+The obvious mechanism for this is Qt's own - `setFiltersChildMouseEvents` and a child event
+filter, which is how Flickable does it - and it was never called: 380 mouse events reached
+the window, 12 reached views, the filter saw none. Offering the gesture upward from the item
+that demonstrably receives the press was the path with evidence behind it. Whether the Qt
+mechanism could have been made to work here is still unknown.
+
+## textAlign, and the button that looked wrong
+
+`TextSupport::layoutText` positioned every line at x = 0 and the string `textAlign` appeared
+nowhere in the platform, so every centred label sat against the left edge of its box -
+React Native's own `<Button>` among them. Alignment is applied when painting and not when
+measuring, so the measured size is unchanged and the two cannot disagree about how big text
+is, which is the property that file exists to protect.
+
+`LayoutMetrics::contentInsets` was unread too. Yoga resolves padding and border into it, and
+for an ordinary view that is invisible - children are laid out inside the padding without
+the platform doing anything. It shows only where a view paints its own content, so a text
+input drew its text at x = 0 and centred it in the whole frame: RNTester's search field had
+its placeholder against the border.
+
+What is *not* a bug here: `<Button>` has no background and its disabled state looks enabled,
+because `Platform.select({ios, android})` has no `default` and returns undefined for any
+out-of-tree platform. That is upstream's shape; react-native-macos and -windows patch
+Button.js for the same reason.
+
 ## useNativeDriver animated nothing
 
 `Animated` with `useNativeDriver: true` did not animate. The view sat still and then jumped

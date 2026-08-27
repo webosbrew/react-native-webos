@@ -393,6 +393,12 @@ void FocusManager::activate() {
             std::chrono::duration_cast<std::chrono::duration<double>>(
                     std::chrono::steady_clock::now().time_since_epoch())
                     .count());
+    // The one JavaScript actually receives. `timestamp` above is deprecated and in
+    // seconds; BaseTouch serialises `timeStamp` instead, as a DOM high-resolution
+    // timestamp in milliseconds. Leaving it default-constructed gave every touch the same
+    // time, so PanResponder's dt was zero and its velocities came out as infinity - which
+    // is why a swipeable card threw itself off the screen on the smallest drag.
+    touch.timeStamp = HighResTimeStamp::now();
 
     TouchEvent down{};
     down.touches = {touch};

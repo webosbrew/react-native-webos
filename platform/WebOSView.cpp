@@ -1,5 +1,9 @@
 #include "WebOSView.h"
 
+#include "WebOSScrollView.h"
+
+#include <QtCore/QtGlobal>
+
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtGui/QPainterPath>
@@ -7,6 +11,8 @@
 #include <QtQuick/QSGRectangleNode>
 #include <QtQuick/QSGSimpleTextureNode>
 
+#include <react/renderer/components/view/TouchEventEmitter.h>
+#include <chrono>
 #include <react/renderer/graphics/ColorComponents.h>
 
 #include <algorithm>
@@ -98,6 +104,120 @@ WebOSView::WebOSView(QQuickItem *parent) : QQuickItem(parent) {
     // Without this the scene graph never asks for a node, and the item is invisible no
     // matter what updatePaintNode would have returned.
     setFlag(ItemHasContents, true);
+    // Whether this item is a pointer target is decided per view by applyProps, from
+    // `pointerEvents`. Accepting unconditionally is what made a full-window overlay - the
+    // development bundle mounts one over everything - swallow every press in the app.
+    setAcceptedMouseButtons(Qt::LeftButton);
+}
+
+// One touch, at a point in this item's own coordinates.
+//
+// The three phases differ only in which lists the touch appears in, and React is strict
+// about it: `touches` is what is still on the glass, so it is empty once this one has
+// lifted and only `changedTouches` carries it. Repeating the down payload on the up event
+// tells React a touch is still active when none is, and its own bookkeeping then says
+// "Cannot find single active touch" and leaves the responder holding a touch that never
+// ends.
+void WebOSView::emitTouch(const QPointF &local, TouchPhase phase) {
+    if (!eventEmitter_) {
+        return;
+    }
+
+    const QPointF page = mapToScene(local);
+    Touch touch{};
+    touch.identifier = 0;
+    touch.target = tag_;
+    touch.offsetPoint = {static_cast<Float>(local.x()), static_cast<Float>(local.y())};
+    touch.pagePoint = {static_cast<Float>(page.x()), static_cast<Float>(page.y())};
+    touch.screenPoint = touch.pagePoint;
+    // React's touch history is keyed on this, and two events sharing a timestamp of zero
+    // are indistinguishable to anything measuring a tap's duration.
+    touch.timestamp = static_cast<Float>(
+            std::chrono::duration_cast<std::chrono::duration<double>>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
+    // The one JavaScript actually receives. `timestamp` above is deprecated and in
+    // seconds; BaseTouch serialises `timeStamp` instead, as a DOM high-resolution
+    // timestamp in milliseconds. Leaving it default-constructed gave every touch the same
+    // time, so PanResponder's dt was zero and its velocities came out as infinity - which
+    // is why a swipeable card threw itself off the screen on the smallest drag.
+    touch.timeStamp = HighResTimeStamp::now();
+
+    TouchEvent event{};
+    event.changedTouches = {touch};
+    if (phase != TouchPhase::End && phase != TouchPhase::Cancel) {
+        event.touches = {touch};
+        event.targetTouches = {touch};
+    }
+
+    switch (phase) {
+        case TouchPhase::Start: eventEmitter_->onTouchStart(event); break;
+        case TouchPhase::Move: eventEmitter_->onTouchMove(event); break;
+        case TouchPhase::End: eventEmitter_->onTouchEnd(event); break;
+        case TouchPhase::Cancel: eventEmitter_->onTouchCancel(event); break;
+    }
+}
+
+WebOSScrollView *WebOSView::scrollAncestor() const {
+    for (QQuickItem *item = parentItem(); item != nullptr; item = item->parentItem()) {
+        if (auto *scroll = dynamic_cast<WebOSScrollView *>(item)) {
+            return scroll;
+        }
+    }
+    return nullptr;
+}
+
+void WebOSView::mousePressEvent(QMouseEvent *event) {
+    lastTouchPoint_ = event->localPos();
+    pressScenePoint_ = mapToScene(lastTouchPoint_);
+    draggingToScroll_ = false;
+    touchActive_ = true;
+    emitTouch(lastTouchPoint_, TouchPhase::Start);
+    event->accept();
+}
+
+void WebOSView::mouseMoveEvent(QMouseEvent *event) {
+    lastTouchPoint_ = event->localPos();
+
+    // Offer the gesture upwards before treating it as a touch. A scrolling ancestor takes
+    // it once the pointer has travelled far enough, and taking it means grabbing the
+    // mouse - which reaches this view as an ungrab, and so cancels the touch that was
+    // begun on press. Nothing more is sent from here after that.
+    if (!draggingToScroll_) {
+        if (auto *scroll = scrollAncestor()) {
+            if (scroll->offerDrag(pressScenePoint_, mapToScene(lastTouchPoint_))) {
+                draggingToScroll_ = true;
+                event->accept();
+                return;
+            }
+        }
+    }
+
+    emitTouch(lastTouchPoint_, TouchPhase::Move);
+    event->accept();
+}
+
+void WebOSView::mouseReleaseEvent(QMouseEvent *event) {
+    lastTouchPoint_ = event->localPos();
+    // Cleared before emitting, so the ungrab that Qt sends straight afterwards knows the
+    // touch is already finished.
+    touchActive_ = false;
+    emitTouch(lastTouchPoint_, TouchPhase::End);
+    event->accept();
+}
+
+// Ungrab arrives without a position, so the last one seen is the honest answer.
+//
+// Only when a touch is still in flight. Qt drops the implicit grab after an ordinary
+// release as well, and cancelling a touch that has already ended makes React count one
+// more ending than it ever saw begin: "Ended a touch event which was not counted in
+// `trackedTouchCount`".
+void WebOSView::mouseUngrabEvent() {
+    if (touchActive_) {
+        touchActive_ = false;
+        emitTouch(lastTouchPoint_, TouchPhase::Cancel);
+    }
+    QQuickItem::mouseUngrabEvent();
 }
 
 void WebOSView::applyLayoutMetrics(const LayoutMetrics &layoutMetrics) {
@@ -111,6 +231,13 @@ void WebOSView::applyLayoutMetrics(const LayoutMetrics &layoutMetrics) {
     setWidth(frame.size.width);
     setHeight(frame.size.height);
     setVisible(layoutMetrics.displayType != DisplayType::None);
+
+    // Padding and border, already resolved by Yoga. Children are laid out inside them
+    // without anyone here doing anything - but a view that paints its own content, a text
+    // input above all, has to inset that content itself or the text sits on the border.
+    contentInsets_ = QMarginsF(layoutMetrics.contentInsets.left, layoutMetrics.contentInsets.top,
+                               layoutMetrics.contentInsets.right,
+                               layoutMetrics.contentInsets.bottom);
 
     // Border widths are resolved against the layout - a percentage needs to know the size -
     // so the metrics have to be recomputed whenever the frame changes.
@@ -129,6 +256,37 @@ void WebOSView::applyProps(const ViewProps &props) {
         borderMetrics_ = borders;
         backgroundDirty_ = true;
         update();
+    }
+
+    // pointerEvents, which nothing here honoured. React Native uses a full-window view
+    // with `box-none` to lay things over an app - the development bundle mounts one - and
+    // treating that as an ordinary target meant it took every press in the window and the
+    // views underneath, list rows included, never saw one.
+    //
+    //   auto      this view and its children are targets
+    //   box-none  not this view, but its children are
+    //   box-only  this view, but not its children
+    //   none      neither
+    //
+    // Qt has no per-item "children only" flag, so the two that exclude children use
+    // setEnabled, which excludes a whole subtree from input and is exactly that meaning.
+    switch (props.pointerEvents) {
+        case PointerEventsMode::Auto:
+            setAcceptedMouseButtons(Qt::LeftButton);
+            setEnabled(true);
+            break;
+        case PointerEventsMode::BoxNone:
+            setAcceptedMouseButtons(Qt::NoButton);
+            setEnabled(true);
+            break;
+        case PointerEventsMode::BoxOnly:
+            setAcceptedMouseButtons(Qt::LeftButton);
+            setEnabled(true);
+            break;
+        case PointerEventsMode::None:
+            setAcceptedMouseButtons(Qt::NoButton);
+            setEnabled(false);
+            break;
     }
 
     setOpacity(props.opacity);

@@ -167,6 +167,7 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                 // not re-send them in the Insert.
                 const auto &shadowView = mutation.newChildShadowView;
                 auto *view = makeView(shadowView);
+                view->setTag(shadowView.tag);
                 applyToView(view, shadowView);
                 rememberProps(shadowView);
                 views_.emplace(shadowView.tag, view);

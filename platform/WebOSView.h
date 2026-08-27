@@ -25,6 +25,8 @@
  */
 #pragma once
 
+#include <QtCore/QMarginsF>
+#include <QtGui/QMouseEvent>
 #include <QtQuick/QQuickItem>
 
 #include <react/renderer/components/view/ViewEventEmitter.h>
@@ -46,6 +48,15 @@ public:
     void setEventEmitter(SharedViewEventEmitter eventEmitter);
     const SharedViewEventEmitter &eventEmitter() const { return eventEmitter_; }
 
+    // Which shadow view this is. A touch has to name its target, and until pointer input
+    // existed nothing here needed to know - the focus manager kept the mapping instead.
+    // Padding and border together, as Yoga resolved them. Anything painting its own
+    // content should stay inside this rather than inside the frame.
+    const QMarginsF &contentInsets() const { return contentInsets_; }
+
+    void setTag(Tag tag) { tag_ = tag; }
+    Tag tag() const { return tag_; }
+
     // Where mounted children are parented. Normally the view itself; a scroll view
     // overrides this so that its children land in something it can move.
     virtual QQuickItem *contentParent() { return this; }
@@ -63,6 +74,22 @@ public:
 protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
 
+    // Pointer input, as touches.
+    //
+    // A television has a pointer - LG's Magic Remote is one, and it is how a great many
+    // people actually drive these sets - and a development desktop obviously does. React
+    // Native's responder system has no separate mouse concept, so the honest mapping is
+    // the one it already understands: press, move and release become touchStart, touchMove
+    // and touchEnd on this view.
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+
+    // A grab can be taken away - by a Flickable deciding the drag is a scroll, or by the
+    // window losing the pointer. React has to hear that the touch ended or the responder
+    // is left holding one that never does, and the control stays stuck down.
+    void mouseUngrabEvent() override;
+
     // Subclasses put their content here rather than appending to the root directly, so
     // that it lands between the background and the focus ring whichever order they were
     // created in.
@@ -73,6 +100,15 @@ protected:
     bool nodeWasRebuilt() const { return nodeWasRebuilt_; }
 
 private:
+    // Phase is one of the three below; the difference between them is which lists a touch
+    // appears in, which React's own bookkeeping is strict about.
+    enum class TouchPhase { Start, Move, End, Cancel };
+    void emitTouch(const QPointF &local, TouchPhase phase);
+
+    // The nearest scrolling ancestor, if any. A drag belongs to it rather than to this
+    // view once the pointer has travelled far enough to be a scroll.
+    class WebOSScrollView *scrollAncestor() const;
+
     // React Native's transform is a 4x4 matrix; QQuickItem offers scale, rotation and a
     // position. This takes the part of the matrix that maps onto those.
     void applyTransform(const ViewProps &props);
@@ -91,6 +127,14 @@ private:
     BorderMetrics borderMetrics_{};
     bool backgroundDirty_{true};
     SharedViewEventEmitter eventEmitter_;
+    Tag tag_{};
+    QMarginsF contentInsets_;
+    QPointF lastTouchPoint_;
+    // Whether a touch is in flight. Qt releases the implicit grab after an ordinary
+    // release too, so ungrab alone is not evidence that anything needs cancelling.
+    bool touchActive_{false};
+    QPointF pressScenePoint_;
+    bool draggingToScroll_{false};
     bool focusable_{false};
     bool focused_{false};
     bool nodeWasRebuilt_{false};

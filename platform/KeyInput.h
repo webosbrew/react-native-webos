@@ -42,6 +42,9 @@ public:
     // developer will guess, and webOS' own names for the rest.
     static std::string keyName(int qtKey);
 
+    // Whether a held key should keep firing. Directions do; everything else does not.
+    static bool isDirectional(int qtKey);
+
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 

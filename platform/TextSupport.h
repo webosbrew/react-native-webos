@@ -14,6 +14,7 @@
 #include <QtCore/QString>
 
 #include <react/renderer/attributedstring/AttributedString.h>
+#include <react/renderer/attributedstring/primitives.h>
 
 namespace facebook::react::webos {
 
@@ -32,6 +33,11 @@ QVector<QTextLayout::FormatRange> formatsFor(const AttributedString &attributedS
 
 // Lays the string out into `layout` and returns the size it occupies. Shared so that
 // measuring and painting cannot disagree; maxLines of 0 means unlimited.
-QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines);
+//
+// `alignment` moves each line within `maximumWidth` and does not change the size that
+// comes back - which is what lets measuring pass Natural and painting pass the real
+// alignment without the two disagreeing about how big the text is.
+QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
+                  TextAlignment alignment = TextAlignment::Natural);
 
 }  // namespace facebook::react::webos

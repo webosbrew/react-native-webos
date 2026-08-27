@@ -112,7 +112,8 @@ QVector<QTextLayout::FormatRange> formatsFor(const AttributedString &attributedS
     return formats;
 }
 
-QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines) {
+QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
+                  TextAlignment alignment) {
     QTextOption option = layout.textOption();
     option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     layout.setTextOption(option);
@@ -127,7 +128,22 @@ QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines) {
             break;
         }
         line.setLineWidth(maximumWidth);
-        line.setPosition(QPointF(0, height));
+        // textAlign, which nothing here honoured until now: every line began at x = 0, so
+        // a centred label - React Native's own <Button> among them - sat against the left
+        // edge of whatever box it was given. Natural is left here; a right-to-left script
+        // would want the other end, and this is where that belongs when it matters.
+        qreal x = 0;
+        if (std::isfinite(maximumWidth)) {
+            const qreal slack = std::max(0.0, maximumWidth - line.naturalTextWidth());
+            switch (alignment) {
+                case TextAlignment::Center: x = slack / 2; break;
+                case TextAlignment::Right: x = slack; break;
+                case TextAlignment::Natural:
+                case TextAlignment::Left:
+                case TextAlignment::Justified: break;
+            }
+        }
+        line.setPosition(QPointF(x, height));
         height += line.height();
         width = std::max(width, line.naturalTextWidth());
         if (maxLines > 0 && ++lines >= maxLines) {

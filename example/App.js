@@ -5,6 +5,10 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {Alert, Animated, AppState, BackHandler, Easing, Linking, Pressable, Text, View} from 'react-native';
 
+// Focus and press are different things and both have to be visible. Focus says where the
+// remote is pointing; press says the control is being held right now - which is the only
+// way to see, by eye, that a touch arrived and has not yet ended. Without the second, a
+// pointer that delivers touchStart and one that delivers nothing look identical.
 function Button({label, onPress}) {
     const [focused, setFocused] = useState(false);
     return (
@@ -12,13 +16,18 @@ function Button({label, onPress}) {
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             onPress={onPress}
-            style={{
+            style={({pressed}) => ({
                 width: 460, height: 78, marginBottom: 20, paddingLeft: 26, paddingTop: 20,
                 borderRadius: 12, borderWidth: 2,
-                borderColor: focused ? '#41cd52' : '#30363d',
-                backgroundColor: focused ? '#152b1a' : '#161b22',
-            }}>
-            <Text style={{fontSize: 26, color: focused ? '#41cd52' : '#c9d1d9'}}>{label}</Text>
+                borderColor: pressed ? '#f0f6fc' : focused ? '#41cd52' : '#30363d',
+                backgroundColor: pressed ? '#2ea043' : focused ? '#152b1a' : '#161b22',
+            })}>
+            {({pressed}) => (
+                <Text style={{fontSize: 26,
+                              color: pressed ? '#ffffff' : focused ? '#41cd52' : '#c9d1d9'}}>
+                    {pressed ? `${label}  (held)` : label}
+                </Text>
+            )}
         </Pressable>
     );
 }

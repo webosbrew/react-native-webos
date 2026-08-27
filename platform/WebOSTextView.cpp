@@ -70,7 +70,9 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
         QTextLayout layout(toQString(attributedString_));
         layout.setFont(fontFor(attributedString_.getFragments().front().textAttributes));
         layout.setFormats(formatsFor(attributedString_));
-        layoutText(layout, width(), paragraphAttributes_.maximumNumberOfLines);
+        const auto &attributes = attributedString_.getFragments().front().textAttributes;
+        layoutText(layout, width(), paragraphAttributes_.maximumNumberOfLines,
+                   attributes.alignment.value_or(TextAlignment::Natural));
         layout.draw(&painter, QPointF(0, 0));
         painter.end();
 

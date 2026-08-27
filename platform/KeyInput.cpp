@@ -35,6 +35,11 @@ enum WebOSKey {
     KeyWebOSTVGuide = 0x01200039,
 };
 
+bool KeyInput::isDirectional(int qtKey) {
+    return qtKey == Qt::Key_Up || qtKey == Qt::Key_Down || qtKey == Qt::Key_Left ||
+           qtKey == Qt::Key_Right;
+}
+
 std::string KeyInput::keyName(int qtKey) {
     switch (qtKey) {
         case Qt::Key_Up: return "ArrowUp";
@@ -86,7 +91,15 @@ bool KeyInput::eventFilter(QObject *watched, QEvent *event) {
     }
 
     auto *keyEvent = static_cast<QKeyEvent *>(event);
-    if (keyEvent->isAutoRepeat()) {
+    // Held keys repeat, but only the directional ones.
+    //
+    // Holding a direction to travel a long list is how every television is driven, and
+    // dropping auto-repeat outright meant one press per press - a list of forty rows took
+    // forty presses. Holding OK is the opposite: a repeat there fires onPress again and
+    // again, so a held button submits a form several times, which no remote-driven UI
+    // expects. Every other key follows OK rather than the arrows, because none of them is
+    // a thing anyone holds down on purpose.
+    if (keyEvent->isAutoRepeat() && !isDirectional(keyEvent->key())) {
         return QObject::eventFilter(watched, event);
     }
 
