@@ -45,25 +45,6 @@ bool anyBorderRadius(const BorderRadii &radii) {
            radii.bottomLeft.vertical > 0 || radii.bottomRight.vertical > 0;
 }
 
-// The hole a border leaves: the rectangle inside it, with each corner's radius reduced by
-// the border that runs along it. A corner whose radius is smaller than its border collapses
-// to a right angle, which is what a browser draws too.
-BorderRadii innerRadii(const BorderRadii &radii, const BorderWidths &widths) {
-    auto shrink = [](float radius, float width) {
-        return std::max(0.0f, radius - width);
-    };
-    BorderRadii inner{};
-    inner.topLeft = {shrink(radii.topLeft.horizontal, widths.left),
-                     shrink(radii.topLeft.vertical, widths.top)};
-    inner.topRight = {shrink(radii.topRight.horizontal, widths.right),
-                      shrink(radii.topRight.vertical, widths.top)};
-    inner.bottomRight = {shrink(radii.bottomRight.horizontal, widths.right),
-                         shrink(radii.bottomRight.vertical, widths.bottom)};
-    inner.bottomLeft = {shrink(radii.bottomLeft.horizontal, widths.left),
-                        shrink(radii.bottomLeft.vertical, widths.bottom)};
-    return inner;
-}
-
 }  // namespace
 
 WebOSView::WebOSView(QQuickItem *parent) : QQuickItem(parent) {
@@ -258,16 +239,21 @@ void WebOSView::applyProps(const ViewProps &props) {
     setOpacity(props.opacity);
     applyTransform(props);
 
-    // overflow: hidden, and only that.
+    // overflow: hidden - and now it respects the radius.
     //
-    // A border radius does *not* imply clipping here, though it should: a child painting
-    // over a rounded corner squares it off again. Two reasons. Qt clips items to a
-    // rectangle - QQuickItem::setClip takes no shape - so the corners would not be
-    // rounded anyway; and clipping a rotated item takes Qt 5.12.3 down the stencil path,
-    // where it crashes inside QSGBatchRenderer::Renderer::updateStencilClip. Asking for
-    // clipping only when the app asked for it keeps that path rare and the failure
-    // reachable only by a combination an app chose.
-    setClip(props.getClipsContentToBounds());
+    // Qt's own clip is a rectangle: QQuickItem::setClip takes no shape, so it squares off
+    // any rounded corner, and on a rotated item it stops being an axis-aligned scissor and
+    // takes Qt 5.12.3 down the stencil path - where it crashes inside
+    // QSGBatchRenderer::Renderer::updateStencilClip, on hardware that has no stencil
+    // buffer to begin with.
+    //
+    // So Qt's clip is used only where it is both correct and cheap: square corners, no
+    // rotation, where it is a scissor rectangle and costs nothing. Everything else is
+    // masked in the fragment shader instead, by descendants asking this view for its
+    // shape. See effectiveClip() below.
+    clipsToBounds_ = props.getClipsContentToBounds();
+    const bool rotated = !qFuzzyIsNull(rotation());
+    setClip(clipsToBounds_ && !anyBorderRadius(borderMetrics_.borderRadii) && !rotated);
 
     // `accessible` is React Native's cross-platform "this is an element a user interacts
     // with", and <Pressable> sets it by default - so an ordinary React Native app becomes
@@ -339,6 +325,7 @@ bool WebOSView::needsDecorationMaterial() const {
 
 DecorationState WebOSView::decorationState() const {
     DecorationState state;
+    state.clipped = effectiveClip(state.clip);
     state.width = static_cast<float>(width());
     state.height = static_cast<float>(height());
 
@@ -422,8 +409,48 @@ DecorationState WebOSView::decorationState() const {
     return state;
 }
 
+// The nearest ancestor that clips to a rounded shape, expressed in this view's own
+// coordinates.
+//
+// Only the nearest one: nesting two rounded clips is rare, and honouring both would mean
+// either a second set of uniforms or intersecting two distance fields, neither of which has
+// earned its cost yet. A rotated ancestor is approximated by the bounding box of its mapped
+// rectangle, which is what mapRectFromItem gives; that is wrong for a rotated rounded clip
+// and right for every other case.
+bool WebOSView::effectiveClip(RoundedRect &out) const {
+    for (QQuickItem *ancestor = parentItem(); ancestor != nullptr;
+         ancestor = ancestor->parentItem()) {
+        // dynamic_cast rather than qobject_cast: WebOSView has no Q_OBJECT of its own, so
+        // it shares QQuickItem's metaobject and qobject_cast would match every item.
+        const auto *view = dynamic_cast<const WebOSView *>(ancestor);
+        if (view == nullptr || !view->clipsToBounds_) {
+            continue;
+        }
+        if (!anyBorderRadius(view->borderMetrics_.borderRadii)) {
+            // Square corners are already handled by Qt's scissor, and cost nothing there.
+            return false;
+        }
+        // The padding box, not the border box: `overflow` clips inside the border, which
+        // is what leaves a border on a clipping container visible instead of letting the
+        // content paint over it. Same rule as CSS, and the same inner radii the border's
+        // own inside edge uses, so the two line up exactly.
+        const auto &widths = view->borderMetrics_.borderWidths;
+        const QRectF padding = view->boundingRect().adjusted(widths.left, widths.top,
+                                                             -widths.right, -widths.bottom);
+        const QRectF local = mapRectFromItem(view, padding);
+        out = roundedRectFrom(local, innerRadii(view->borderMetrics_.borderRadii, widths));
+        return !out.isEmpty();
+    }
+    return false;
+}
+
 void WebOSView::updateBackground(QSGNode *root) {
-    const bool decorated = needsDecorationMaterial();
+    // The state is computed first because whether this needs the material at all depends
+    // on part of it: a plain colour with square corners would otherwise be a rectangle
+    // node, which has nowhere to put a mask, so a view inside a rounded clipping ancestor
+    // has to go through the material even when it has no decoration of its own.
+    const DecorationState state = decorationState();
+    const bool decorated = needsDecorationMaterial() || state.clipped;
     const bool empty = width() <= 0 || height() <= 0 ||
                        (backgroundColor_.alpha() == 0 && !decorated);
 
@@ -487,7 +514,6 @@ void WebOSView::updateBackground(QSGNode *root) {
         points[3].set(r, b, r, b);
         node->markDirty(QSGNode::DirtyGeometry);
 
-        const DecorationState state = decorationState();
         if (backgroundDirty_ || state != backgroundMaterial_->state()) {
             backgroundMaterial_->setState(state);
             node->markDirty(QSGNode::DirtyMaterial);

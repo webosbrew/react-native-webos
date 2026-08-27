@@ -12,24 +12,40 @@ QSGMaterialType g_type;
 // Gaussian run into framebuffers of its own before this material ever binds - see
 // WebOSBlurPass - and reaches this file as an ordinary texture. A material cannot blur
 // well, because it only ever sees the pixels it was asked to produce.
+// aLocal carries the position within the item. It cannot be read back off aVertex.xy,
+// because the batch renderer rewrites vertex positions into root coordinates whenever it
+// merges nodes into one draw call - see docs/PORTING.md.
 constexpr char kVertexShader[] = R"(
 attribute highp vec4 aVertex;
 attribute highp vec2 aTexCoord;
+attribute highp vec2 aLocal;
 uniform highp mat4 qt_Matrix;
 varying highp vec2 vTexCoord;
+varying highp vec2 vPos;
 void main() {
     gl_Position = qt_Matrix * aVertex;
     vTexCoord = aTexCoord;
+    vPos = aLocal;
 }
 )";
 
-constexpr char kFragmentShader[] = R"(
+constexpr char kFragmentPrologue[] = R"(
 uniform sampler2D uTexture;
 uniform lowp float qt_Opacity;
 uniform lowp vec4 uTint;
 uniform lowp float uTintAmount;
+uniform highp vec4 uSelfRect;
+uniform highp vec4 uSelfRadiiH;
+uniform highp vec4 uSelfRadiiV;
+uniform highp vec4 uClipRect;
+uniform highp vec4 uClipRadiiH;
+uniform highp vec4 uClipRadiiV;
+uniform highp float uAA;
 varying highp vec2 vTexCoord;
+varying highp vec2 vPos;
+)";
 
+constexpr char kFragmentBody[] = R"(
 void main() {
     lowp vec4 colour = texture2D(uTexture, vTexCoord);
 
@@ -40,16 +56,32 @@ void main() {
         colour = vec4(uTint.rgb * colour.a * uTint.a, colour.a * uTint.a);
     }
     gl_FragColor = colour * qt_Opacity;
+
+    // A width of zero means the mask is not in use. Multiplying the premultiplied result
+    // by coverage cuts alpha and colour together, so a masked edge fades out instead of
+    // darkening towards black.
+    if (uSelfRect.z > 0.0) {
+        gl_FragColor *= rrCoverage(vPos, uSelfRect, uSelfRadiiH, uSelfRadiiV, uAA);
+    }
+    if (uClipRect.z > 0.0) {
+        gl_FragColor *= rrCoverage(vPos, uClipRect, uClipRadiiH, uClipRadiiV, uAA);
+    }
 }
 )";
 
+std::string buildFragment() {
+    return std::string(kFragmentPrologue) + kRoundedRectGLSL + kFragmentBody;
+}
+
 class Shader : public QSGMaterialShader {
 public:
+    Shader() : fragment_(buildFragment()) {}
+
     const char *vertexShader() const override { return kVertexShader; }
-    const char *fragmentShader() const override { return kFragmentShader; }
+    const char *fragmentShader() const override { return fragment_.c_str(); }
 
     char const *const *attributeNames() const override {
-        static char const *const names[] = {"aVertex", "aTexCoord", nullptr};
+        static char const *const names[] = {"aVertex", "aTexCoord", "aLocal", nullptr};
         return names;
     }
 
@@ -59,6 +91,13 @@ public:
         opacity_ = program()->uniformLocation("qt_Opacity");
         tint_ = program()->uniformLocation("uTint");
         tintAmount_ = program()->uniformLocation("uTintAmount");
+        selfRect_ = program()->uniformLocation("uSelfRect");
+        selfRadiiH_ = program()->uniformLocation("uSelfRadiiH");
+        selfRadiiV_ = program()->uniformLocation("uSelfRadiiV");
+        clipRect_ = program()->uniformLocation("uClipRect");
+        clipRadiiH_ = program()->uniformLocation("uClipRadiiH");
+        clipRadiiV_ = program()->uniformLocation("uClipRadiiV");
+        aa_ = program()->uniformLocation("uAA");
         program()->setUniformValue("uTexture", 0);
     }
 
@@ -80,6 +119,22 @@ public:
                                                         tint.blueF(), tint.alphaF()));
         }
 
+        auto uploadMask = [&](int rect, int rh, int rv, bool active, const RoundedRect &m) {
+            if (!active || m.isEmpty()) {
+                program()->setUniformValue(rect, QVector4D(0, 0, 0, 0));
+                return;
+            }
+            program()->setUniformValue(rect, QVector4D(m.x, m.y, m.width, m.height));
+            program()->setUniformValue(rh, QVector4D(m.radiiH[0], m.radiiH[1], m.radiiH[2],
+                                                     m.radiiH[3]));
+            program()->setUniformValue(rv, QVector4D(m.radiiV[0], m.radiiV[1], m.radiiV[2],
+                                                     m.radiiV[3]));
+        };
+        uploadMask(selfRect_, selfRadiiH_, selfRadiiV_, material->hasSelfMask(),
+                   material->selfMask());
+        uploadMask(clipRect_, clipRadiiH_, clipRadiiV_, material->hasClip(), material->clip());
+        program()->setUniformValue(aa_, antialiasWidth(state));
+
         QSGTexture *texture = material->texture();
         if (texture != nullptr) {
             texture->bind();
@@ -87,13 +142,49 @@ public:
     }
 
 private:
+    // How wide one device pixel is, in the item coordinates the masks are measured in.
+    // The combined matrix maps item coordinates to clip space and clip space spans the
+    // viewport, so a matrix column scaled by half the viewport is the device-pixel length
+    // of one item unit. Not fwidth(): derivatives are an extension on GLES 2.
+    static float antialiasWidth(const RenderState &renderState) {
+        const QMatrix4x4 m = renderState.combinedMatrix();
+        const QRectF viewport = renderState.viewportRect();
+        const float halfW = static_cast<float>(viewport.width()) * 0.5f;
+        const float halfH = static_cast<float>(viewport.height()) * 0.5f;
+        const float sx = QVector2D(m(0, 0) * halfW, m(1, 0) * halfH).length();
+        const float sy = QVector2D(m(0, 1) * halfW, m(1, 1) * halfH).length();
+        const float scale = std::max(sx, sy);
+        if (scale <= 0.0f || !std::isfinite(scale)) {
+            return 1.0f;
+        }
+        return 1.0f / scale;
+    }
+
+    const std::string fragment_;
     int matrix_{-1};
     int opacity_{-1};
     int tint_{-1};
     int tintAmount_{-1};
+    int selfRect_{-1};
+    int selfRadiiH_{-1};
+    int selfRadiiV_{-1};
+    int clipRect_{-1};
+    int clipRadiiH_{-1};
+    int clipRadiiV_{-1};
+    int aa_{-1};
 };
 
 }  // namespace
+
+const QSGGeometry::AttributeSet &maskedAttributes() {
+    static const QSGGeometry::Attribute attributes[] = {
+            QSGGeometry::Attribute::create(0, 2, GL_FLOAT, true),
+            QSGGeometry::Attribute::create(1, 2, GL_FLOAT),
+            QSGGeometry::Attribute::create(2, 2, GL_FLOAT),
+    };
+    static const QSGGeometry::AttributeSet set = {3, sizeof(MaskedVertex), attributes};
+    return set;
+}
 
 QSGMaterialType *WebOSImageMaterial::type() const {
     return &g_type;
@@ -113,6 +204,10 @@ int WebOSImageMaterial::compare(const QSGMaterial *other) const {
     if (tint_ != o->tint_) {
         return tint_.rgba() < o->tint_.rgba() ? -1 : 1;
     }
+    if (selfMaskActive_ != o->selfMaskActive_ || clipActive_ != o->clipActive_ ||
+        selfMask_ != o->selfMask_ || clip_ != o->clip_) {
+        return this < o ? -1 : 1;
+    }
     return 0;
 }
 
@@ -130,6 +225,16 @@ void WebOSImageMaterial::setTexture(QSGTexture *texture) {
 
 void WebOSImageMaterial::setTint(const QColor &tint) {
     tint_ = tint;
+}
+
+void WebOSImageMaterial::setSelfMask(bool active, const RoundedRect &shape) {
+    selfMaskActive_ = active;
+    selfMask_ = shape;
+}
+
+void WebOSImageMaterial::setClip(bool active, const RoundedRect &shape) {
+    clipActive_ = active;
+    clip_ = shape;
 }
 
 }  // namespace facebook::react::webos

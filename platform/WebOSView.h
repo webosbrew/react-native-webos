@@ -75,6 +75,12 @@ public:
     bool isFocused() const { return focused_; }
 
 protected:
+    // The nearest rounded clipping ancestor, in this view's coordinates. False when there
+    // is none, or when the only clipping ancestor has square corners and Qt's own scissor
+    // already handles it. Subclasses need it to mask their own content.
+    bool effectiveClip(RoundedRect &out) const;
+    const BorderMetrics &borderMetrics() const { return borderMetrics_; }
+
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
 
     // Pointer input, as touches.
@@ -121,6 +127,10 @@ private:
     // through the distance-field material instead.
     bool needsDecorationMaterial() const;
     DecorationState decorationState() const;
+    // The nearest rounded clipping ancestor, in this view's coordinates. False when there
+    // is none, or when the only clipping ancestor has square corners and Qt's own scissor
+    // already handles it.
+
 
     // Layout position and transform translation are added: Yoga decides where the box is
     // and the transform moves it from there, so keeping only the sum would lose the frame
@@ -139,6 +149,7 @@ private:
     bool touchActive_{false};
     QPointF pressScenePoint_;
     bool draggingToScroll_{false};
+    bool clipsToBounds_{false};
     bool focusable_{false};
     bool focused_{false};
     bool nodeWasRebuilt_{false};

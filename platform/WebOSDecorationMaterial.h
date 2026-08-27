@@ -27,8 +27,9 @@
 #include <QtGui/QColor>
 #include <QtQuick/QSGMaterial>
 
-#include <react/renderer/graphics/RectangleEdges.h>
-#include <react/renderer/graphics/RectangleCorners.h>
+#include "WebOSRoundedRect.h"
+
+#include <react/renderer/components/view/primitives.h>
 
 namespace facebook::react::webos {
 
@@ -64,6 +65,12 @@ struct DecorationState {
     // it exactly. Computed on the CPU because the arithmetic is per view, not per fragment.
     // Order: top, right, bottom, left.
     float apex[4][2]{};
+
+    // The nearest clipping ancestor's shape, in this view's own coordinates. Views inside
+    // a rounded, clipping ancestor are masked by it in the shader, because the television
+    // has no stencil buffer and Qt can only clip to a rectangle.
+    bool clipped{false};
+    RoundedRect clip;
 
     bool operator==(const DecorationState &other) const;
     bool operator!=(const DecorationState &other) const { return !(*this == other); }

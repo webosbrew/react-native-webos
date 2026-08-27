@@ -1454,6 +1454,59 @@ opacity clean while carrying uniforms this program has never been set. Guarding
 `qt_Opacity` behind the flag leaves it at zero and everything after the first batch is
 invisible. Two `setUniformValue` calls are cheaper than the bug.
 
+## Rounded clipping, without a stencil buffer
+
+`overflow: hidden` used to clip to a rectangle and square off any radius, and a border
+radius did not clip its content at all - an `<Image>` with `borderRadius` had square
+corners, and a child painting over a rounded corner squared it off again.
+
+Qt cannot fix this. `QQuickItem::setClip` takes no shape, and a non-rectangular clip in Qt
+5.12 is a stencil clip - on hardware that reports `stencil buffer support missing` at
+startup, and crashes inside `QSGBatchRenderer::Renderer::updateStencilClip` when a clipped
+item is also rotated. So clipping here is a **mask in the fragment shader**: every material
+that draws content can multiply its premultiplied result by the coverage of a rounded
+rectangle. Multiplying premultiplied output is the right operation - it cuts colour and
+alpha together, so a masked edge fades out instead of darkening towards black.
+
+`WebOSRoundedRect.h` holds the shape and the GLSL once. Three materials share it, and they
+must agree to the pixel or a border drawn by one will not line up with content masked by
+another.
+
+**Qt's own clip is still used where it is both correct and cheap**: square corners, no
+rotation, where it is an axis-aligned scissor rectangle and costs nothing. Everything else
+goes through the mask.
+
+**The clip is the padding box, not the border box.** That is the CSS rule, and it is what
+leaves a border on a clipping container visible instead of letting the content paint over
+it. It uses the same inner radii as the border's own inside edge, so the two line up
+exactly.
+
+**A clipped view cannot take the fast path.** A plain colour with square corners would
+otherwise be a `QSGRectangleNode`, which has nowhere to put a mask - so a view inside a
+rounded clipping ancestor is promoted to the decoration material even when it has no
+decoration of its own. Missing this is why the first attempt clipped nothing: the test
+child was a flat colour.
+
+**Text moved onto the same material.** It was a `QSGSimpleTextureNode`, whose material has
+no mask, so a label inside a rounded card leaked past the corner. It is now a geometry node
+with the image material, which also unifies the two texture-drawing paths.
+
+**Clipping is a shader variant, not a flag.** The decoration shader already used thirteen
+uniform vectors and GLES 2 guarantees only sixteen to a fragment shader, so the clip's three
+more are compiled in only when something is actually clipped. Two `QSGMaterialType`s, so Qt
+caches one shader per variant.
+
+### What it does not do
+
+* **Only the nearest clipping ancestor.** Nesting two rounded clips honours the inner one.
+  Both would mean either a second set of uniforms or intersecting two distance fields, and
+  neither has earned its cost.
+* **A rotated *ancestor* is approximated** by the bounding box of its mapped rectangle,
+  which is what `mapRectFromItem` returns. A rotated clipping container with rotated
+  children inside it is the case that suffers. A rotated container whose children share its
+  rotation - by far the common one - is exact, and no longer crashes.
+* **`<Video>` is not clipped.** It is a hardware plane, not a texture this renderer owns.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

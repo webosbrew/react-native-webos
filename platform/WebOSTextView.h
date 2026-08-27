@@ -14,7 +14,11 @@
 
 #include "WebOSView.h"
 
-#include <QtQuick/QSGSimpleTextureNode>
+#include "WebOSImageMaterial.h"
+
+#include <QtQuick/QSGGeometryNode>
+
+#include <memory>
 
 #include <react/renderer/attributedstring/AttributedString.h>
 #include <react/renderer/attributedstring/ParagraphAttributes.h>
@@ -40,7 +44,12 @@ private:
     ParagraphAttributes paragraphAttributes_;
     bool textDirty_{true};
     // See WebOSView::focusRing_ for why this is held rather than looked up.
-    QSGSimpleTextureNode *textureNode_{nullptr};
+    // A geometry node with the masking material rather than QSGSimpleTextureNode: a
+    // label inside a rounded clipping ancestor has to be cut by that shape, and the
+    // simple node's material has nowhere to put a mask.
+    QSGGeometryNode *textureNode_{nullptr};
+    WebOSImageMaterial *material_{nullptr};
+    std::unique_ptr<QSGTexture> texture_;
 };
 
 }  // namespace facebook::react::webos

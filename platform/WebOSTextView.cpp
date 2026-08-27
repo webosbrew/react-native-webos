@@ -36,6 +36,7 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
     QSGNode *root = WebOSView::updatePaintNode(oldNode, data);
     if (nodeWasRebuilt()) {
         textureNode_ = nullptr;
+        material_ = nullptr;
     }
 
     const bool hasText = !attributedString_.isEmpty() && width() > 0 && height() > 0;
@@ -49,8 +50,14 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
     }
 
     if (textureNode_ == nullptr) {
-        textureNode_ = new QSGSimpleTextureNode();
-        textureNode_->setOwnsTexture(true);
+        textureNode_ = new QSGGeometryNode();
+        auto *geometry = new QSGGeometry(maskedAttributes(), 4);
+        geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+        textureNode_->setGeometry(geometry);
+        textureNode_->setFlag(QSGNode::OwnsGeometry, true);
+        material_ = new WebOSImageMaterial();
+        textureNode_->setMaterial(material_);
+        textureNode_->setFlag(QSGNode::OwnsMaterial, true);
         insertContentNode(root, textureNode_);
         textDirty_ = true;
     }
@@ -76,11 +83,22 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
         layout.draw(&painter, QPointF(0, 0));
         painter.end();
 
-        textureNode_->setTexture(window()->createTextureFromImage(image));
+        texture_.reset(window()->createTextureFromImage(image));
+        material_->setTexture(texture_.get());
         textDirty_ = false;
     }
 
-    textureNode_->setRect(boundingRect());
+    RoundedRect ancestor;
+    material_->setClip(effectiveClip(ancestor), ancestor);
+    textureNode_->markDirty(QSGNode::DirtyMaterial);
+
+    const QRectF box = boundingRect();
+    auto *vertices = static_cast<MaskedVertex *>(textureNode_->geometry()->vertexData());
+    vertices[0].set(static_cast<float>(box.left()), static_cast<float>(box.top()), 0, 0);
+    vertices[1].set(static_cast<float>(box.right()), static_cast<float>(box.top()), 1, 0);
+    vertices[2].set(static_cast<float>(box.left()), static_cast<float>(box.bottom()), 0, 1);
+    vertices[3].set(static_cast<float>(box.right()), static_cast<float>(box.bottom()), 1, 1);
+    textureNode_->markDirty(QSGNode::DirtyGeometry);
     return root;
 }
 

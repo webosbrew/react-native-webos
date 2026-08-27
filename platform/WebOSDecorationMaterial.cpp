@@ -5,12 +5,14 @@
 
 #include <cmath>
 #include <cstring>
+#include <string>
 
 namespace facebook::react::webos {
 
 namespace {
 
-QSGMaterialType g_type;
+QSGMaterialType g_typePlain;
+QSGMaterialType g_typeClipped;
 
 // The local position travels as a texture coordinate rather than being read back off
 // aVertex, which would be the obvious thing and is a trap: when the batch renderer merges
@@ -33,7 +35,7 @@ void main() {
 // Thirteen uniform vectors plus qt_Opacity. GLES 2 guarantees only sixteen to a fragment
 // shader, so the scalars are packed rather than given slots of their own - uParams carries
 // the size, the antialiasing width and the uniform-colour flag together.
-constexpr char kFragmentShader[] = R"(
+constexpr char kFragmentPrologue[] = R"(
 uniform highp vec4 uParams;        // size.x, size.y, aa, uniformBorderColor
 uniform highp vec4 uRadiiH;        // tl, tr, br, bl
 uniform highp vec4 uRadiiV;
@@ -49,41 +51,18 @@ uniform highp vec4 uApexA;         // top.xy, right.xy
 uniform highp vec4 uApexB;         // bottom.xy, left.xy
 uniform lowp float qt_Opacity;
 varying highp vec2 vPos;
+)";
 
-// Which corner's radii apply, given a position relative to the centre. y runs down.
-highp vec2 cornerRadius(highp vec2 p, highp vec4 rh, highp vec4 rv) {
-    if (p.x < 0.0) {
-        if (p.y < 0.0) { return vec2(rh.x, rv.x); }
-        return vec2(rh.w, rv.w);
-    }
-    if (p.y < 0.0) { return vec2(rh.y, rv.y); }
-    return vec2(rh.z, rv.z);
-}
+// Only present in the clipping variant. Three more uniform vectors takes the total to
+// sixteen, which is all GLES 2 guarantees a fragment shader - so a view with no clipping
+// ancestor gets a shader without them rather than everything paying for the rare case.
+constexpr char kClipUniforms[] = R"(
+uniform highp vec4 uClipRect;
+uniform highp vec4 uClipRadiiH;
+uniform highp vec4 uClipRadiiV;
+)";
 
-// Signed distance to a rounded box whose corners are elliptical - React Native allows a
-// different horizontal and vertical radius per corner, and a circle would be wrong.
-//
-// Outside the corner quadrant this is the ordinary box distance. Inside it, the exact
-// distance to an ellipse has no closed form worth having in a fragment shader, so this
-// takes the implicit function f = |q/r| - 1 and divides by the length of its gradient.
-// That is the standard first-order approximation: exact on the axes, and within a fraction
-// of a pixel elsewhere, which is all an antialiased edge needs.
-highp float boxSDF(highp vec2 p, highp vec2 halfSize, highp vec2 r) {
-    highp vec2 ap = abs(p);
-    highp vec2 q = ap - (halfSize - r);
-    if (q.x <= 0.0 || q.y <= 0.0 || r.x <= 0.0 || r.y <= 0.0) {
-        return max(ap.x - halfSize.x, ap.y - halfSize.y);
-    }
-    highp vec2 n = q / r;
-    highp float k = length(n);
-    highp vec2 g = vec2(q.x / (r.x * r.x), q.y / (r.y * r.y));
-    highp float gl = length(g);
-    if (gl <= 0.0) {
-        return k - 1.0;
-    }
-    return (k - 1.0) * k / gl;
-}
-
+constexpr char kFragmentBody[] = R"(
 highp float cross2(highp vec2 a, highp vec2 b) {
     return a.x * b.y - a.y * b.x;
 }
@@ -119,15 +98,15 @@ void main() {
     highp vec2 halfSize = size * 0.5;
     highp vec2 p = vPos - halfSize;
 
-    highp vec2 rOuter = min(cornerRadius(p, uRadiiH, uRadiiV), halfSize);
-    highp float dOuter = boxSDF(p, halfSize, rOuter);
+    highp vec2 rOuter = min(rrCornerRadius(p, uRadiiH, uRadiiV), halfSize);
+    highp float dOuter = rrBoxSDF(p, halfSize, rOuter);
 
     highp vec2 innerHalf = uInnerRect.zw * 0.5;
     highp float dInner = 1.0e6;
     if (innerHalf.x > 0.0 && innerHalf.y > 0.0) {
         highp vec2 pi = vPos - (uInnerRect.xy + innerHalf);
-        highp vec2 rInner = min(cornerRadius(pi, uInnerRadiiH, uInnerRadiiV), innerHalf);
-        dInner = boxSDF(pi, innerHalf, rInner);
+        highp vec2 rInner = min(rrCornerRadius(pi, uInnerRadiiH, uInnerRadiiV), innerHalf);
+        dInner = rrBoxSDF(pi, innerHalf, rInner);
     }
 
     // Coverage from the distance: half a pixel either side of the boundary.
@@ -147,8 +126,29 @@ void main() {
     colour = ring + colour * (1.0 - ring.a);
 
     gl_FragColor = colour * qt_Opacity;
+CLIP_HOOK
 }
 )";
+
+// Substituted into the body above. Multiplying the premultiplied result by coverage is a
+// mask, and the right one: it cuts alpha and colour together, so a clipped edge fades out
+// rather than darkening towards black.
+constexpr char kClipApply[] = R"(
+    gl_FragColor *= rrCoverage(vPos, uClipRect, uClipRadiiH, uClipRadiiV, aa);
+)";
+
+std::string buildFragment(bool clipped) {
+    std::string source = kFragmentPrologue;
+    if (clipped) {
+        source += kClipUniforms;
+    }
+    source += kRoundedRectGLSL;
+    source += kFragmentBody;
+    const std::string hook = "CLIP_HOOK";
+    const size_t at = source.find(hook);
+    source.replace(at, hook.size(), clipped ? kClipApply : "");
+    return source;
+}
 
 void setVec4Array(QOpenGLShaderProgram *program, int location, const float (&values)[4]) {
     program->setUniformValue(location, QVector4D(values[0], values[1], values[2], values[3]));
@@ -161,8 +161,11 @@ QVector4D premultiplyFree(const QColor &color) {
 
 class Shader : public QSGMaterialShader {
 public:
+    explicit Shader(bool clipped)
+        : clipped_(clipped), fragment_(buildFragment(clipped)) {}
+
     const char *vertexShader() const override { return kVertexShader; }
-    const char *fragmentShader() const override { return kFragmentShader; }
+    const char *fragmentShader() const override { return fragment_.c_str(); }
 
     char const *const *attributeNames() const override {
         static char const *const names[] = {"aVertex", "aLocal", nullptr};
@@ -186,6 +189,11 @@ public:
         borderLeft_ = program()->uniformLocation("uBorderLeft");
         apexA_ = program()->uniformLocation("uApexA");
         apexB_ = program()->uniformLocation("uApexB");
+        if (clipped_) {
+            clipRect_ = program()->uniformLocation("uClipRect");
+            clipRadiiH_ = program()->uniformLocation("uClipRadiiH");
+            clipRadiiV_ = program()->uniformLocation("uClipRadiiV");
+        }
     }
 
     void updateState(const RenderState &renderState, QSGMaterial *newMaterial,
@@ -219,9 +227,18 @@ public:
                                                      s.apex[1][0], s.apex[1][1]));
         program()->setUniformValue(apexB_, QVector4D(s.apex[2][0], s.apex[2][1],
                                                      s.apex[3][0], s.apex[3][1]));
+        if (clipped_) {
+            const RoundedRect &c = s.clip;
+            program()->setUniformValue(clipRect_, QVector4D(c.x, c.y, c.width, c.height));
+            setVec4Array(program(), clipRadiiH_, c.radiiH);
+            setVec4Array(program(), clipRadiiV_, c.radiiV);
+        }
     }
 
 private:
+    const bool clipped_;
+    const std::string fragment_;
+
     // How wide one device pixel is, in the item coordinates the distance field is measured
     // in. Without this the corners would be antialiased by a fixed amount and a scaled view
     // would come out either aliased or blurred.
@@ -259,6 +276,9 @@ private:
     int borderLeft_{-1};
     int apexA_{-1};
     int apexB_{-1};
+    int clipRect_{-1};
+    int clipRadiiH_{-1};
+    int clipRadiiV_{-1};
 };
 
 }  // namespace
@@ -277,15 +297,17 @@ bool DecorationState::operator==(const DecorationState &other) const {
            borderColors[2] == other.borderColors[2] &&
            borderColors[3] == other.borderColors[3] &&
            uniformBorderColor == other.uniformBorderColor &&
-           std::memcmp(apex, other.apex, sizeof(apex)) == 0;
+           std::memcmp(apex, other.apex, sizeof(apex)) == 0 &&
+           clipped == other.clipped && clip == other.clip;
 }
 
 QSGMaterialType *WebOSDecorationMaterial::type() const {
-    return &g_type;
+    // A different type per variant, because Qt caches one shader per type.
+    return state_.clipped ? &g_typeClipped : &g_typePlain;
 }
 
 QSGMaterialShader *WebOSDecorationMaterial::createShader() const {
-    return new Shader();
+    return new Shader(state_.clipped);
 }
 
 int WebOSDecorationMaterial::compare(const QSGMaterial *other) const {

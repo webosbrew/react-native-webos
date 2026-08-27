@@ -18,6 +18,7 @@
 
 namespace facebook::react::webos {
 
+
 WebOSImageView::WebOSImageView(QQuickItem *parent) : WebOSView(parent) {}
 
 namespace {
@@ -158,7 +159,7 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
 
     if (imageNode_ == nullptr) {
         imageNode_ = new QSGGeometryNode();
-        auto *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_TexturedPoint2D(), 4);
+        auto *geometry = new QSGGeometry(maskedAttributes(), 4);
         geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
         imageNode_->setGeometry(geometry);
         imageNode_->setFlag(QSGNode::OwnsGeometry, true);
@@ -190,6 +191,31 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
     }
     material_->setTexture(drawn);
     material_->setTint(tintColor_);
+
+    // An image with a border radius is masked by it - the decoration material draws the
+    // background and border, but the picture is a separate node and would otherwise paint
+    // straight over the rounded corner. The padding box, so that a border stays visible.
+    const BorderMetrics &metrics = borderMetrics();
+    const bool rounded = metrics.borderRadii.topLeft.horizontal > 0 ||
+                         metrics.borderRadii.topRight.horizontal > 0 ||
+                         metrics.borderRadii.bottomLeft.horizontal > 0 ||
+                         metrics.borderRadii.bottomRight.horizontal > 0 ||
+                         metrics.borderRadii.topLeft.vertical > 0 ||
+                         metrics.borderRadii.topRight.vertical > 0 ||
+                         metrics.borderRadii.bottomLeft.vertical > 0 ||
+                         metrics.borderRadii.bottomRight.vertical > 0;
+    if (rounded) {
+        const auto &widths = metrics.borderWidths;
+        const QRectF padding = boundingRect().adjusted(widths.left, widths.top,
+                                                       -widths.right, -widths.bottom);
+        material_->setSelfMask(true, roundedRectFrom(padding,
+                                                     innerRadii(metrics.borderRadii, widths)));
+    } else {
+        material_->setSelfMask(false, {});
+    }
+
+    RoundedRect ancestor;
+    material_->setClip(effectiveClip(ancestor), ancestor);
     imageNode_->markDirty(QSGNode::DirtyMaterial);
 
     QRectF target;
@@ -206,7 +232,14 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
                     source.width() / imageSize.width(),
                     source.height() / imageSize.height());
     }
-    QSGGeometry::updateTexturedRectGeometry(imageNode_->geometry(), target, uv);
+    auto *vertices = static_cast<MaskedVertex *>(imageNode_->geometry()->vertexData());
+    const QPointF corners[4] = {target.topLeft(), target.topRight(), target.bottomLeft(),
+                                target.bottomRight()};
+    const QPointF uvs[4] = {uv.topLeft(), uv.topRight(), uv.bottomLeft(), uv.bottomRight()};
+    for (int i = 0; i < 4; ++i) {
+        vertices[i].set(static_cast<float>(corners[i].x()), static_cast<float>(corners[i].y()),
+                        static_cast<float>(uvs[i].x()), static_cast<float>(uvs[i].y()));
+    }
     imageNode_->markDirty(QSGNode::DirtyGeometry);
     return root;
 }
