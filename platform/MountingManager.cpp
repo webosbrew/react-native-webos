@@ -40,6 +40,53 @@ MountingManager::MountingManager(QQuickItem *rootItem) : rootItem_(rootItem) {
     focusManager_.setRootItem(rootItem);
 }
 
+// What the last commit said this view's props are. An animated frame merges onto this,
+// and a commit replaces whatever the animation had merged - which is the right order:
+// React is the authority, the animation is a per-frame overlay on top of it.
+void MountingManager::rememberProps(const ShadowView &shadowView) {
+    if (shadowView.props) {
+        mounted_[shadowView.tag] = Mounted{.surfaceId = shadowView.surfaceId,
+                                           .componentHandle = shadowView.componentHandle,
+                                           .props = shadowView.props};
+    }
+}
+
+void MountingManager::synchronouslyUpdateProps(Tag tag, const folly::dynamic &props) {
+    auto *view = viewForTag(tag);
+    const auto mounted = mounted_.find(tag);
+    if (view == nullptr || mounted == mounted_.end() || !mounted->second.props ||
+        !contextContainer_) {
+        return;
+    }
+
+    // Parsed by React Native rather than read key by key. The payload is the raw-props
+    // shape - AnimationBackend packs it straight out of RawProps - so the props class that
+    // normally consumes it can consume it here too, merged onto what the view was last
+    // mounted with. Which means this keeps working when the native driver is allowed to
+    // animate something it cannot animate today: nothing here names a property.
+    // The component's own descriptor does the work: cloneProps runs the raw props through
+    // the parser that belongs to this component and merges the result onto what is already
+    // there. Reading the payload directly is not an option - RawProps asserts it has been
+    // parsed before anything may be read out of it - and going through the descriptor is
+    // also what keeps this correct for props the native driver has not been allowed to
+    // animate yet. Nothing here names a property.
+    const auto *descriptor =
+            descriptorLookup_ ? descriptorLookup_(mounted->second.componentHandle) : nullptr;
+    if (descriptor == nullptr) {
+        return;
+    }
+
+    PropsParserContext context{mounted->second.surfaceId, *contextContainer_};
+    auto updated = descriptor->cloneProps(context, mounted->second.props, RawProps(props));
+    if (const auto *viewProps = dynamic_cast<const ViewProps *>(updated.get())) {
+        view->applyProps(*viewProps);
+    }
+
+    // Kept, because the next frame merges onto this one rather than onto the last
+    // committed shadow tree - otherwise every frame would start from the same place.
+    mounted->second.props = std::move(updated);
+}
+
 WebOSView *MountingManager::makeView(const ShadowView &shadowView) {
     if (isComponent(shadowView, "Paragraph")) {
         return new WebOSTextView();
@@ -121,6 +168,7 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                 const auto &shadowView = mutation.newChildShadowView;
                 auto *view = makeView(shadowView);
                 applyToView(view, shadowView);
+                rememberProps(shadowView);
                 views_.emplace(shadowView.tag, view);
                 focusManager_.viewMounted(shadowView.tag, view);
                 break;
@@ -155,6 +203,7 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                     break;
                 }
                 applyToView(view, mutation.newChildShadowView);
+                rememberProps(mutation.newChildShadowView);
                 focusManager_.viewUpdated(mutation.newChildShadowView.tag);
                 break;
             }
@@ -174,6 +223,7 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                     focusManager_.viewUnmounted(tag);
                     delete view;
                     views_.erase(tag);
+                    mounted_.erase(tag);
                 }
                 break;
             }

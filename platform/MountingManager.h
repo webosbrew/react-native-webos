@@ -13,9 +13,14 @@
  */
 #pragma once
 
+#include <react/renderer/components/view/ViewProps.h>
+#include <react/renderer/core/ComponentDescriptor.h>
+#include <react/renderer/core/PropsParserContext.h>
 #include <react/renderer/mounting/MountingTransaction.h>
 #include <react/renderer/mounting/ShadowView.h>
 
+#include <functional>
+#include <memory>
 #include <unordered_map>
 
 #include "FocusManager.h"
@@ -31,7 +36,30 @@ public:
     // The root is the surface's item - typically the window's contentItem.
     explicit MountingManager(QQuickItem *rootItem);
 
+    // Set once, after ReactHost has built it - the mounting manager is constructed before
+    // the container exists. Needed to parse an animated frame's props: PropsParserContext
+    // takes one, and without it a native-driven animation is silently dropped.
+    void setContextContainer(std::shared_ptr<const ContextContainer> contextContainer) {
+        contextContainer_ = std::move(contextContainer);
+    }
+
+    // How to find the component descriptor for a handle. A raw props payload cannot be
+    // read until the component's own parser has been over it, and the descriptor is what
+    // owns that parser - cloneProps does the parse and the merge together. Passed as a
+    // lookup rather than a registry because the Scheduler owns it and is built after this.
+    using DescriptorLookup = std::function<const ComponentDescriptor *(ComponentHandle)>;
+    void setDescriptorLookup(DescriptorLookup lookup) { descriptorLookup_ = std::move(lookup); }
+
     void performTransaction(const MountingTransaction &transaction);
+
+    // A frame of a native-driven animation.
+    //
+    // React Native's animated backend does not commit these through the shadow tree - that
+    // is the whole point of `useNativeDriver: true` - it calls the scheduler delegate once
+    // per frame with the tag and the props that changed, and expects the platform to put
+    // them on the view immediately. Dropping them is not a slow animation, it is no
+    // animation: the view only moves when JavaScript eventually commits the final value.
+    void synchronouslyUpdateProps(Tag tag, const folly::dynamic &props);
 
     // The remote's keys act on what is mounted, so focus lives with the mounted views.
     FocusManager &focusManager() { return focusManager_; }
@@ -44,9 +72,22 @@ private:
     // together so that Create and Update cannot drift apart.
     static WebOSView *makeView(const ShadowView &shadowView);
     static void applyToView(WebOSView *view, const ShadowView &shadowView);
+    void rememberProps(const ShadowView &shadowView);
 
     QQuickItem *rootItem_;
     std::unordered_map<Tag, WebOSView *> views_;
+
+    // The props each view was last mounted with, and the surface they belong to. An
+    // animated frame is a *partial* update - one or two properties - so merging it needs
+    // the full props it is merging onto, and parsing it needs the surface id.
+    struct Mounted {
+        SurfaceId surfaceId{};
+        ComponentHandle componentHandle{};
+        Props::Shared props;
+    };
+    std::unordered_map<Tag, Mounted> mounted_;
+    std::shared_ptr<const ContextContainer> contextContainer_;
+    DescriptorLookup descriptorLookup_;
     FocusManager focusManager_;
     // Start-up is reported once; everything after is a re-render.
     bool firstTransactionDone_{false};

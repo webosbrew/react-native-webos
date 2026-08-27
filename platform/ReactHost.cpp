@@ -120,8 +120,14 @@ public:
                                             const std::string & /*eventType*/) override {}
     void schedulerDidSetIsJSResponder(const ShadowView & /*shadowView*/, bool /*isJSResponder*/,
                                       bool /*blockNativeResponder*/) override {}
+    // One frame of a native-driven animation. This was an empty override, which is why
+    // `useNativeDriver: true` appeared to do nothing: the driver ran, produced a value per
+    // frame, handed it here and had it dropped - so the view only moved when JavaScript
+    // committed the end value, and the animation looked like a jump.
     void schedulerShouldSynchronouslyUpdateViewOnUIThread(
-            Tag /*tag*/, const folly::dynamic & /*props*/) override {}
+            Tag tag, const folly::dynamic &props) override {
+        mountingManager_.synchronouslyUpdateProps(tag, props);
+    }
     void schedulerDidUpdateShadowTree(
             const std::unordered_map<Tag, folly::dynamic> & /*tagToProps*/) override {}
     void schedulerDidCaptureViewSnapshot(Tag /*tag*/, SurfaceId /*surfaceId*/) override {}
@@ -163,6 +169,7 @@ ReactHost::ReactHost(QQuickItem *rootItem)
     runtimeExecutor_ = instance_->getUnbufferedRuntimeExecutor();
 
     contextContainer_ = std::make_shared<const ContextContainer>();
+    mountingManager_->setContextContainer(contextContainer_);
     // Scheduler's constructor looks the RuntimeScheduler up here by key rather than taking
     // it as an argument. Leave it out and the assertion that would say so is compiled out
     // of a release build; what happens instead is std::bad_optional_access from inside a
@@ -244,6 +251,15 @@ ReactHost::ReactHost(QQuickItem *rootItem)
     };
 
     scheduler_ = std::make_shared<Scheduler>(toolbox, nullptr, schedulerDelegate_.get());
+
+    // Named DO_NOT_USE_THIS_IS_BROKEN upstream because a handle is only unambiguous within
+    // one surface, and the registry it consults is global. This app has one surface, and
+    // the alternative - reading the animated payload by hand, property by property - is
+    // worse: it would silently stop working the moment the native driver is allowed to
+    // animate something new. Revisit if this ever runs more than one surface.
+    mountingManager_->setDescriptorLookup([this](ComponentHandle handle) {
+        return scheduler_->findComponentDescriptorByHandle_DO_NOT_USE_THIS_IS_BROKEN(handle);
+    });
 
     // A platform has to drive React: expired scheduler tasks, then the microtask
     // checkpoint React 19 renders inside. Neither happens on its own, and one pass is not

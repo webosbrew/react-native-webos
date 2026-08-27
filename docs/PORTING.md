@@ -1401,6 +1401,53 @@ The export and the window id were proven before any of Fabric was involved, by a
 probe - Qt and libhelpers, no React Native. That probe was removed once the real thing
 worked, so this paragraph is the record of it and `probes/` is not.
 
+## useNativeDriver animated nothing
+
+`Animated` with `useNativeDriver: true` did not animate. The view sat still and then jumped
+to the end position, which is what an animation looks like when only its final committed
+value is ever drawn.
+
+The driver was running. `AnimationBackend::start` was reached - confirmed under gdb on the
+host target - so the choreographer resumed and `ReactHost::tick` was calling
+`onAnimationFrame` sixty times a second. What happened to those frames is that
+`schedulerShouldSynchronouslyUpdateViewOnUIThread` was an empty override.
+
+That callback *is* the native driver. `useNativeDriver` means "do not commit this through
+the shadow tree" - the whole point is to avoid a React render per frame - so the backend
+calls the scheduler delegate once per frame with a tag and the props that changed, and the
+platform is expected to put them on the view immediately. React Native forwards it and
+decides nothing; Android turns it into a ReactStylesDiffMap for the ViewManager. Here the
+platform's prop system is `ViewProps`, so the frame has to be parsed into one.
+
+**Not by reading the payload.** `RawProps` asserts it has been parsed before anything may
+be read out of it, and the parser belongs to the component - so this goes through
+`ComponentDescriptor::cloneProps`, which parses and merges in one step, onto the props the
+view was last mounted with. Which means nothing in `MountingManager` names a property, and
+this keeps working when the native driver is allowed to animate something new. The payload
+is exactly what you would hope:
+
+```
+[anim] tag=34 {"opacity":0.35,"transform":[{"translateX":0}]}
+[anim] tag=34 {"opacity":0.3558,"transform":[{"translateX":3.748}]}
+[anim] tag=34 {"opacity":0.3583,"transform":[{"translateX":5.415}]}
+```
+
+Two things this needed that are worth knowing. The descriptor is found through
+`Scheduler::findComponentDescriptorByHandle_DO_NOT_USE_THIS_IS_BROKEN`, whose name warns
+that a component handle is only unambiguous within one surface while the registry it
+consults is global - true, and this app has one surface. And each mounted view's props and
+surface are remembered as commits go by, because an animated frame is a *partial* update
+and merging it needs the whole it merges onto; a commit then replaces whatever the
+animation had overlaid, which is the right order.
+
+Measured on a 65UP7560 by sampling the screen eight times and finding each dot, the native
+driver now tracks the JavaScript one instead of resting at the ends:
+
+| | | | | | | | | |
+|---|---|---|---|---|---|---|---|---|
+| JavaScript driver | 80 | 269 | 110 | 111 | 269 | 80 | 148 | 259 |
+| native driver | 71 | 267 | 128 | 92 | 270 | 96 | 115 | 269 |
+
 ## A second target, for working on the renderer
 
 The graphics work this port has left - `backgroundImage` gradients, `boxShadow`, `filter`,
