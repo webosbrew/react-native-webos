@@ -9,11 +9,10 @@ codegen/
 example/bundle*.js
 example/probe*.js
 
-# Metro output - built by `npx react-native bundle`, not source.
-example/bundle.webos.js
-example-official/bundle.webos.js
-example-official/assets/
-example/assets/
+# Metro output used to be written into the source tree by hand and packaged from there,
+# which is how example-official came to ship a bundle sixteen hours older than the
+# JavaScript it was built from. The build owns bundling now and writes to build/bundle,
+# so there is nothing here to ignore - and nothing here to go stale.
 
 # Autobahn writes an HTML report per run.
 tests/websocket/reports/

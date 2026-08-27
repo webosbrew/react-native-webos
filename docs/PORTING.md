@@ -1401,6 +1401,45 @@ The export and the window id were proven before any of Fabric was involved, by a
 probe - Qt and libhelpers, no React Native. That probe was removed once the real thing
 worked, so this paragraph is the record of it and `probes/` is not.
 
+## The bundle the build did not own
+
+`example-official` shipped a bundle sixteen hours older than the JavaScript it was built
+from, and the symptom was not a stale pixel: **the new-app screen's cards stopped
+answering the remote**. Focus moved across the grid, OK did nothing, and nothing was
+logged - not an error, not a network attempt, though `[net] enter` in Networking.cpp is an
+unconditional `fprintf`.
+
+It took a long time to believe the platform was not at fault. A probe app pressed
+`TouchableHighlight` from the remote and counted every press; another bisected the card's
+exact shape - a `Text` child, a `View` child, a `View` child inside a `ScrollView` - and
+all three fired. Rebuilding the bundle fixed the cards, and the two bundles differ by six
+modules: 507 against 501, with `focusable` appearing fifteen times in the old and twelve
+in the new, which points at view configs rather than at Touchable itself. **Which six is
+still unknown**, and worth finding out, because if that resolution is still reachable the
+bug is still out there.
+
+What made it possible was that both example bundles were built by hand into the source
+tree, gitignored, and packaged by `webos_add_ipk` as whatever file happened to be present.
+Nothing checked their age. Two measurement mistakes made it worse and are worth naming:
+deleting `/tmp/rn-<app>.log` while the process held it open, which sends every later line
+to a deleted inode, and testing against an app SAM had wedged - `LIFE_STATUS current:4
+next:2 unexpected transition`, where launch reports success, no process starts, and the
+compositor still shows the dead app's last frame.
+
+`cmake/Bundle.cmake` gives the build the bundling, which is what React Native's own Gradle
+plugin and Xcode build phase do. The output is in `build/bundle/`, there is nothing
+generated in the source tree, and the inputs are the app's JavaScript, the platform's,
+the Metro and Babel configuration, and the lockfile - so an `npm install` retriggers it
+too. Metro's own graph reaches into node_modules and cannot be expressed to CMake, so this
+errs toward rebuilding: the cost of a needless bundle is fifteen seconds and the cost of a
+missed one is this section.
+
+It also gave `example-official` bytecode, which it had never had:
+
+| | source bundle | bytecode |
+|---|---|---|
+| first mounted frame | 1205 ms | **221 ms** |
+
 ## RNTester, React Native's own gallery
 
 `example-rntester/` runs **RNTester** - the app React Native's own team uses to exercise

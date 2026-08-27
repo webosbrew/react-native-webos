@@ -4,12 +4,16 @@ The smallest React Native app - one `<View>` with three coloured children - and 
 scaffolding used to find out what React Native demands of a platform before it will
 render.
 
+The app's own bundle is built by the build - `cmake --build build --target rn-example-ipk`
+leaves it in `build/bundle/example/`. The probe below is a separate thing, built by hand
+because it is an instrument rather than something shipped:
+
 ```sh
 npx react-native bundle --platform webos --dev false \
-    --entry-file example/index.js --bundle-output example/bundle.webos.js
+    --entry-file example/index.js --bundle-output /tmp/example.bundle.js
 
-cat example/prelude.js example/bundle.webos.js example/epilogue.js > example/probe-bundle.js
-ares-push -d <tv> example/probe-bundle.js /media/developer/temp/hermes/probe-bundle.js
+cat example/prelude.js /tmp/example.bundle.js example/epilogue.js > /tmp/probe-bundle.js
+ares-push -d <tv> /tmp/probe-bundle.js /media/developer/temp/hermes/probe-bundle.js
 ares-do -d <tv> exec 'cd /media/developer/temp/hermes && LD_LIBRARY_PATH=$PWD/lib ./hermes -w probe-bundle.js'
 ```
 

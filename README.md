@@ -57,12 +57,16 @@ That is `example/index.js`, and it draws on a television: three rectangles at 90
 620x96, spaced 20 pixels apart.
 
 ```sh
-npx react-native bundle --platform webos --dev false \
-    --entry-file example/index.js --bundle-output example/bundle.webos.js
-cmake --build build --target rn-example-install
+cmake --build build --target rn-example-install   # bundles, compiles, packages, installs
 ares-do -d <tv> launch org.webosbrew.rn.example
-ares-do -d <tv> screenshot shot.png          # did it draw?
+ares-do -d <tv> screenshot shot.png               # did it draw?
 ```
+
+The build runs Metro itself and writes to `build/bundle/`, the way React Native's own
+Gradle plugin and Xcode build phase do. There is no bundle to build by hand and none in
+the source tree, because one that is built by hand is one that can be packaged stale -
+which is how `example-official` once shipped a bundle sixteen hours out of date and the
+new-app screen's cards quietly stopped answering the remote.
 
 Or serve the bundle from Metro, and edit while it runs:
 

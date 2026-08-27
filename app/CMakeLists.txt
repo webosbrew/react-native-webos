@@ -34,24 +34,32 @@ webos_add_ipk(
         APPID org.webosbrew.rn.example
         TITLE "React Native"
         COLOR "#00d8ff"
-        ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/../example/assets"
+        ASSETS "${CMAKE_BINARY_DIR}/bundle/example/assets"
         BUNDLE_LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
         "${RN_WEBOS_HERMES_VM}"
         # jsi is the one part of ReactCommon that is a shared library, because Hermes links
         # it too and two copies in one process is an ODR violation with a SIGBUS at the end.
         "$<TARGET_FILE:jsi>"
-        MEDIA "${CMAKE_CURRENT_SOURCE_DIR}/../example/bundle.webos.js"
+        MEDIA "${CMAKE_BINARY_DIR}/bundle/example/bundle.webos.js"
         "${CMAKE_BINARY_DIR}/bundle/example/bundle.webos.hbc")
+
+# Metro first, then hermesc. Both outputs are in the build directory, so neither can be
+# left behind by a checkout or go stale between one.
+webos_bundle_js(rn-example-bundle
+        ENTRY "${CMAKE_CURRENT_SOURCE_DIR}/../example/index.js"
+        OUT_DIR "${CMAKE_BINARY_DIR}/bundle/example")
+add_dependencies(rn-example-ipk rn-example-bundle)
 
 # Bytecode from the source bundle. app/main.cpp prefers the .hbc and falls back to the
 # .js, so a tree without hermesc still produces a working ipk - only a slower one. Both
 # are listed as MEDIA; webos_add_ipk packages only the .hbc when it exists, because the
 # .js beside it would be 834 KB the application never reads.
 webos_compile_bundle(rn-example-bundle-hbc
-        "${CMAKE_CURRENT_SOURCE_DIR}/../example/bundle.webos.js"
+        "${CMAKE_BINARY_DIR}/bundle/example/bundle.webos.js"
         "${CMAKE_BINARY_DIR}/bundle/example/bundle.webos.hbc")
 if (TARGET rn-example-bundle-hbc)
+    add_dependencies(rn-example-bundle-hbc rn-example-bundle)
     add_dependencies(rn-example-ipk rn-example-bundle-hbc)
 endif()
 
@@ -95,9 +103,24 @@ webos_add_ipk(
         # platform that only works under 2 would not know it - so one of the two apps here
         # runs under each, and the difference is exercised rather than assumed.
         LIFECYCLE_VERSION 1
-        ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/../example-official/assets"
+        ASSETS "${CMAKE_BINARY_DIR}/bundle/example-official/assets"
         BUNDLE_LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
         "${RN_WEBOS_HERMES_VM}"
         "$<TARGET_FILE:jsi>"
-        MEDIA "${CMAKE_CURRENT_SOURCE_DIR}/../example-official/bundle.webos.js")
+        MEDIA "${CMAKE_BINARY_DIR}/bundle/example-official/bundle.webos.js"
+        "${CMAKE_BINARY_DIR}/bundle/example-official/bundle.webos.hbc")
+
+# This one shipped source until now, and paid 453 ms of parsing for it at every launch.
+webos_bundle_js(rn-official-bundle
+        ENTRY "${CMAKE_CURRENT_SOURCE_DIR}/../example-official/index.js"
+        OUT_DIR "${CMAKE_BINARY_DIR}/bundle/example-official")
+add_dependencies(rn-official-ipk rn-official-bundle)
+
+webos_compile_bundle(rn-official-bundle-hbc
+        "${CMAKE_BINARY_DIR}/bundle/example-official/bundle.webos.js"
+        "${CMAKE_BINARY_DIR}/bundle/example-official/bundle.webos.hbc")
+if (TARGET rn-official-bundle-hbc)
+    add_dependencies(rn-official-bundle-hbc rn-official-bundle)
+    add_dependencies(rn-official-ipk rn-official-bundle-hbc)
+endif()

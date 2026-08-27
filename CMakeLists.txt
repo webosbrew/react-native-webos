@@ -37,6 +37,7 @@ add_subdirectory(qt5)
 
 include(platform)
 include(WebOSPackage)
+include(Bundle)
 include(Runtime)
 
 add_subdirectory(app)
