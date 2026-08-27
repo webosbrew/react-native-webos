@@ -72,6 +72,7 @@ private:
     // together so that Create and Update cannot drift apart.
     static WebOSView *makeView(const ShadowView &shadowView);
     static void applyToView(WebOSView *view, const ShadowView &shadowView);
+    void grantAutoFocus(WebOSView *view, Tag tag);
     void rememberProps(const ShadowView &shadowView);
 
     QQuickItem *rootItem_;

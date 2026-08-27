@@ -1862,6 +1862,55 @@ Worth noticing how that happened: nobody set out to lower the floor. Fixing the 
 properly happened to remove a dependency, and the verify target is what noticed. Running it
 after every change is what turns that into a result rather than a coincidence.
 
+## The rest of TextInput, and a way to type at it
+
+`autoCapitalize`, `autoFocus`, `readOnly`, `maxLength`, `submitBehavior`, `cursorColor` and
+`selectionColor` were all unread - and, like `multiline`, all missing from
+`js/TextInput.webos.js`'s `validAttributes`, so none of them could have reached C++ however
+the renderer behaved.
+
+**`autoFocus` cannot use Qt's focus.** `forceActiveFocus()` sets a flag nothing on this
+platform reads: focus here is `FocusManager`'s idea and nothing else's. The input records
+the wish and `MountingManager` grants it through `FocusManager::requestFocus`, *after*
+`viewMounted` - before that the tag is not registered and the request finds no view. It is
+also taken exactly once, so an input cannot pull focus back from wherever the viewer has
+since moved.
+
+**`readOnly` and `editable` are two spellings of one thing**, and either being false stops
+typing. **`submitBehavior`** decides what Enter does, falling back to newline in a multiline
+box and submit in a single-line field. **`cursorColor`** paints the caret, with
+`selectionColor` as the fallback an Android-written app expects.
+
+### Typing, as a host flag
+
+None of this can be checked by looking at a screenshot: they are all rules about what
+happens to a keystroke, and a field nobody has typed into proves none of them. So `rn-host`
+grew `--type`, which posts real key events to the window, with named keys in braces:
+
+    --type "ab{down}hello world{down}abcdefghij{down}nope"
+
+Focus on this platform moves by arrow key, so `{down}` is how a test reaches the second
+field in a form. That one line drives four inputs and the screenshot shows all four results,
+including what JavaScript received back. It is the same move as `--grab`: the instrument had
+to exist before the work could be checked, and it will be what tests caret movement next.
+
+It immediately found a bug that reading the code did not. `autoCapitalize: "words"` produced
+`hello World` - the first word uncapitalised, because the boundary test asked what the
+previous character was and there was no previous character. The start of an empty field is a
+boundary in both modes.
+
+### Two symbols the host build cannot see
+
+`QString::operator[]` returns a `QCharRef`, whose deprecation machinery calls
+`QtPrivate::DeprecatedRefClassBehavior::warn` - a symbol Qt 5.15 exports and the
+television's 5.12 does not. It links on the host and fails at link time on the device, which
+is precisely what the device build is for. `QString::replace(i, 1, ch)` has no such
+baggage.
+
+`QString::toUpper()` needs `QString::toUpper_helper`, which webOS 2.2.3 through 3.9.2 lack.
+`QChar::toUpper()` per character is inline and older than all of them, so the audit list did
+not grow.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

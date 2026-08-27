@@ -39,6 +39,12 @@ const WebOSTextInput = NativeComponentRegistry.get('WebOSTextInput', () => ({
         // which is the first thing to check when a prop appears to be ignored.
         multiline: true,
         numberOfLines: true,
+        autoCapitalize: true,
+        autoFocus: true,
+        readOnly: true,
+        submitBehavior: true,
+        cursorColor: {process: processColor},
+        selectionColor: {process: processColor},
         // React Native sends the text colour inside style, and the C++ reads it from the
         // props' text attributes - which is where colour ends up for a text component.
         color: {process: processColor},

@@ -47,6 +47,15 @@ void WebOSTextInputView::applyTextInputProps(const BaseTextInputProps &props) {
     // own class adds - so a password field shows its characters until this platform grows
     // its own prop for it.
     editable_ = props.editable;
+    readOnly_ = props.readOnly;
+    autoFocus_ = props.autoFocus;
+    // React Native's default is INT_MAX, which is its way of saying no limit.
+    maxLength_ = props.maxLength == std::numeric_limits<int>::max() ? -1 : props.maxLength;
+    autoCapitalize_ = QString::fromStdString(props.autoCapitalize);
+    submitBehavior_ = props.submitBehavior;
+    // cursorColor is the caret; selectionColor is Android's spelling and covers the caret
+    // too when cursorColor is absent, which is what an app written for Android expects.
+    caretColor_ = toQColor(props.cursorColor, toQColor(props.selectionColor, QColor()));
     multiline_ = props.multiline;
     maximumNumberOfLines_ = multiline_
                                     ? static_cast<int>(
@@ -60,6 +69,66 @@ void WebOSTextInputView::applyTextInputProps(const BaseTextInputProps &props) {
     if (incoming != text_) {
         setText(incoming, false);
     }
+
+    // autoFocus is recorded rather than acted on: focus belongs to FocusManager, and
+    // Qt's own forceActiveFocus() sets a flag nothing on this platform reads. MountingManager
+    // grants it after the transaction, which is also the only moment the view is certainly
+    // mounted and laid out.
+}
+
+// Enter's meaning. submitBehavior decides it outright when the app says so; otherwise a
+// multiline box takes a newline and a single-line field submits, which is what both other
+// platforms do.
+SubmitBehavior WebOSTextInputView::effectiveSubmitBehavior() const {
+    if (submitBehavior_ != SubmitBehavior::Default) {
+        return submitBehavior_;
+    }
+    return multiline_ ? SubmitBehavior::Newline : SubmitBehavior::Submit;
+}
+
+// autoCapitalize, applied as the text is typed. A physical keyboard has no shift state to
+// drive and the television's on-screen one does not expose its own, so the alternative is
+// nothing at all.
+QString WebOSTextInputView::capitalized(const QString &incoming) const {
+    if (incoming.isEmpty() || autoCapitalize_.isEmpty() ||
+        autoCapitalize_ == QLatin1String("none")) {
+        return incoming;
+    }
+    if (autoCapitalize_ == QLatin1String("characters")) {
+        // Per character rather than QString::toUpper(), which pulls in
+        // QString::toUpper_helper - a symbol webOS 2.2.3 through 3.9.2 lack. QChar's own
+        // toUpper is inline and older than all of them.
+        QString upper = incoming;
+        for (int i = 0; i < upper.length(); ++i) {
+            upper.replace(i, 1, upper.at(i).toUpper());
+        }
+        return upper;
+    }
+    // Both remaining modes capitalise the first letter after a boundary; they differ only
+    // in what counts as one.
+    const bool perWord = autoCapitalize_ == QLatin1String("words");
+    QString out = incoming;
+    for (int i = 0; i < out.length(); ++i) {
+        // The very start of an empty field is a boundary in both modes: "words"
+        // capitalises the first word as well as the rest, and a sentence starts a
+        // sentence. Only after that do the two rules differ.
+        const bool atStart = i == 0 && text_.isEmpty();
+        const QChar previous = i > 0 ? out.at(i - 1) : (text_.isEmpty() ? QChar() : text_.back());
+        const bool boundary = atStart ||
+                              (perWord ? previous.isSpace()
+                                       : (previous == QLatin1Char('.') ||
+                                          previous == QLatin1Char('!') ||
+                                          previous == QLatin1Char('?') ||
+                                          previous == QLatin1Char('\n')));
+        if (boundary) {
+            // replace(), not out[i] = ...: operator[] hands back a QCharRef, whose
+            // deprecation machinery calls QtPrivate::DeprecatedRefClassBehavior::warn -
+            // a symbol Qt 5.15 has and the television's 5.12 does not. It links on the
+            // host and fails on the device, which is what the device build is for.
+            out.replace(i, 1, out.at(i).toUpper());
+        }
+    }
+    return out;
 }
 
 // Where the caret sits within the laid-out text. Asking the layout rather than measuring a
@@ -113,6 +182,16 @@ QString WebOSTextInputView::displayText() const {
     QString shown = whole;
     shown.replace(QLatin1Char('\n'), QChar(0x2028));
     return shown;
+}
+
+// One place where typed text becomes stored text, so that autoCapitalize and maxLength
+// cannot be applied on one path and forgotten on another.
+void WebOSTextInputView::appendTyped(const QString &incoming) {
+    QString next = text_ + capitalized(incoming);
+    if (maxLength_ >= 0 && next.length() > maxLength_) {
+        next.truncate(maxLength_);
+    }
+    setText(next, true);
 }
 
 void WebOSTextInputView::setText(const QString &text, bool notify) {
@@ -190,7 +269,7 @@ QVariant WebOSTextInputView::inputMethodQuery(Qt::InputMethodQuery query) const 
 }
 
 void WebOSTextInputView::keyPressEvent(QKeyEvent *event) {
-    if (!editable_) {
+    if (!canEdit()) {
         QQuickItem::keyPressEvent(event);
         return;
     }
@@ -204,13 +283,22 @@ void WebOSTextInputView::keyPressEvent(QKeyEvent *event) {
             return;
         case Qt::Key_Return:
         case Qt::Key_Enter:
-            // In a multiline box Enter is a newline, not a submit. React Native's
-            // submitBehavior can override that in either direction, and is task #9; this
-            // is the default both other platforms use.
-            if (multiline_) {
-                setText(text_ + QLatin1Char('\n'), true);
-            } else if (const auto *events = emitter()) {
-                events->onSubmitEditing(text_.toStdString());
+            switch (effectiveSubmitBehavior()) {
+                case SubmitBehavior::Newline:
+                    setText(text_ + QLatin1Char('\n'), true);
+                    break;
+                case SubmitBehavior::BlurAndSubmit:
+                    if (const auto *events = emitter()) {
+                        events->onSubmitEditing(text_.toStdString());
+                    }
+                    setFocused(false);
+                    break;
+                case SubmitBehavior::Submit:
+                case SubmitBehavior::Default:
+                    if (const auto *events = emitter()) {
+                        events->onSubmitEditing(text_.toStdString());
+                    }
+                    break;
             }
             event->accept();
             return;
@@ -220,7 +308,7 @@ void WebOSTextInputView::keyPressEvent(QKeyEvent *event) {
 
     // A physical keyboard, or the parts of the on-screen one that arrive as plain keys.
     if (!event->text().isEmpty() && event->text().at(0).isPrint()) {
-        setText(text_ + event->text(), true);
+        appendTyped(event->text());
         event->accept();
         return;
     }
@@ -316,9 +404,13 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
                 return root;
             }
             const qreal caretTop = originY + caret.y();
+            const QColor caretColour = caretColor_.isValid()
+                                              ? caretColor_
+                                              : (isPlaceholder ? placeholderColor_
+                                                               : textColor_);
             painter.fillRect(QRectF(contentLeft + caret.x() + 1, caretTop, 2,
                                     metrics.height()),
-                             isPlaceholder ? placeholderColor_ : textColor_);
+                             caretColour);
         }
         painter.end();
 

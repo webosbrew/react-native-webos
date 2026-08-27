@@ -184,15 +184,17 @@ void auditTextInputProps(const char *component, const BaseTextInputProps &props)
     AUDIT(multiline, Status::Handled);
     AUDIT(paragraphAttributes, Status::Handled);
 
-    AUDIT(autoCapitalize, Status::Missing);
-    AUDIT(autoFocus, Status::Missing);
-    AUDIT(cursorColor, Status::Missing);
-    AUDIT(defaultValue, Status::Missing);
-    AUDIT(maxLength, Status::Missing);
+    AUDIT(autoCapitalize, Status::Handled);
+    AUDIT(autoFocus, Status::Handled);
+    AUDIT(cursorColor, Status::Handled);
+    // Resolved in JavaScript: TextInput.webos.js sends `value ?? defaultValue` as `text`,
+    // so it never reaches C++ as itself.
+    AUDIT(defaultValue, Status::Handled);
+    AUDIT(maxLength, Status::Handled);
     AUDIT(mostRecentEventCount, Status::Missing);
-    AUDIT(readOnly, Status::Missing);
-    AUDIT(selectionColor, Status::Missing);
-    AUDIT(submitBehavior, Status::Missing);
+    AUDIT(readOnly, Status::Handled);
+    AUDIT(selectionColor, Status::Handled);
+    AUDIT(submitBehavior, Status::Handled);
 
     AUDIT(acceptDragAndDropTypes, Status::NotApplicable);
     AUDIT(disableKeyboardShortcuts, Status::NotApplicable);

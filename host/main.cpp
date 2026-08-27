@@ -21,6 +21,7 @@
 //
 #include <QtCore/QCommandLineParser>
 #include <QtCore/QTimer>
+#include <QtCore/QMap>
 #include <QtGui/QImage>
 #include <QtCore/QFileInfo>
 #include <QtGui/QGuiApplication>
@@ -65,6 +66,16 @@ int main(int argc, char *argv[]) {
                                              "ms", QStringLiteral("2000"));
     parser.addOption(grabOption);
     parser.addOption(grabAfterOption);
+
+    // Typing, for the same reason as --grab: a text input cannot be checked by looking at
+    // it. autoCapitalize, maxLength and readOnly are all rules about what happens to a
+    // keystroke, and a screenshot of a field nobody has typed into proves none of them.
+    // Keys go to the window, which is where a real one would arrive.
+    const QCommandLineOption typeOption("type", "Type this text before grabbing.", "text");
+    const QCommandLineOption typeAfterOption("type-after", "Milliseconds to wait first.",
+                                             "ms", QStringLiteral("1500"));
+    parser.addOption(typeOption);
+    parser.addOption(typeAfterOption);
     parser.process(app);
 
     const QStringList wh = parser.value(sizeOption).split(QLatin1Char('x'));
@@ -120,6 +131,47 @@ int main(int argc, char *argv[]) {
     // The same surface name the television starts, so an app needs no host-specific entry.
     host.startSurface("WebOSExample", width, height);
     host.enableFastRefresh();
+
+    if (parser.isSet(typeOption)) {
+        const QString text = parser.value(typeOption);
+        QTimer::singleShot(parser.value(typeAfterOption).toInt(), &window, [&window, text]() {
+            // Named keys in braces, so that one flag can move focus and type:
+            //   --type "abc{down}def{enter}"
+            // Focus on this platform moves by arrow key, so reaching the second field in a
+            // form is {down} and nothing else.
+            static const QMap<QString, int> named{
+                    {QStringLiteral("down"), Qt::Key_Down},
+                    {QStringLiteral("up"), Qt::Key_Up},
+                    {QStringLiteral("left"), Qt::Key_Left},
+                    {QStringLiteral("right"), Qt::Key_Right},
+                    {QStringLiteral("enter"), Qt::Key_Return},
+                    {QStringLiteral("back"), Qt::Key_Backspace},
+                    {QStringLiteral("tab"), Qt::Key_Tab},
+            };
+            auto send = [&window](int key, const QString &payload) {
+                QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, payload);
+                QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier, payload);
+                QCoreApplication::sendEvent(&window, &press);
+                QCoreApplication::sendEvent(&window, &release);
+            };
+
+            for (int i = 0; i < text.length(); ++i) {
+                if (text.at(i) == QLatin1Char('{')) {
+                    const int close = text.indexOf(QLatin1Char('}'), i);
+                    if (close > i) {
+                        const QString name = text.mid(i + 1, close - i - 1).toLower();
+                        if (named.contains(name)) {
+                            send(named.value(name), QString());
+                            i = close;
+                            continue;
+                        }
+                    }
+                }
+                const QChar character = text.at(i);
+                send(QKeySequence(character)[0], QString(character));
+            }
+        });
+    }
 
     if (parser.isSet(grabOption)) {
         const QString path = parser.value(grabOption);

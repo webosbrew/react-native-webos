@@ -42,12 +42,18 @@ protected:
 
 private:
     void setText(const QString &text, bool notify);
+    void appendTyped(const QString &incoming);
     const WebOSTextInputEventEmitter *emitter() const;
     QString displayText() const;
     // Where the caret sits, in content coordinates, given a laid-out text.
     QPointF caretPosition(const QTextLayout &layout, int position) const;
     // Scrolls so the caret is inside the visible box. Multiline only.
     void revealCaret(qreal caretTop, qreal caretBottom, qreal viewportHeight);
+    // What Enter should do, once submitBehavior and multiline have both had their say.
+    SubmitBehavior effectiveSubmitBehavior() const;
+    // autoCapitalize, applied to text about to be appended.
+    QString capitalized(const QString &incoming) const;
+    bool canEdit() const { return editable_ && !readOnly_; }
 
     QString text_;
     QString preedit_;
@@ -64,6 +70,30 @@ private:
     int maximumNumberOfLines_{0};
     // How far the content is scrolled up, so that a caret past the bottom stays visible.
     qreal scrollOffset_{0};
+    // readOnly and editable are two spellings of the same thing; either one being false
+    // means the viewer cannot type.
+    bool readOnly_{false};
+    bool autoFocus_{false};
+    bool autoFocusRequested_{false};
+
+public:
+    // Whether this input still wants the focus it asked for. Answers true exactly once, so
+    // that an input cannot take focus back from wherever the viewer has since moved.
+    bool takeAutoFocusRequest() {
+        if (!autoFocus_ || autoFocusRequested_) {
+            return false;
+        }
+        autoFocusRequested_ = true;
+        return true;
+    }
+
+private:
+    int maxLength_{-1};
+    // "none", "sentences", "words" or "characters" - applied as the text is typed, since
+    // there is no on-screen keyboard shift state this can drive instead.
+    QString autoCapitalize_;
+    SubmitBehavior submitBehavior_{SubmitBehavior::Default};
+    QColor caretColor_;
     bool textDirty_{true};
     QSGSimpleTextureNode *textureNode_{nullptr};
 };

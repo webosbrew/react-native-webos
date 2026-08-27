@@ -117,6 +117,18 @@ WebOSView *MountingManager::makeView(const ShadowView &shadowView) {
     return new WebOSView();
 }
 
+// A <TextInput autoFocus> asks for focus through the focus manager rather than Qt's, since
+// on a television focus is the focus manager's idea and nothing else's. Granted here rather
+// than in applyProps because this is the first moment the view is certainly mounted, and
+// because applyToView is static and has no manager to ask.
+void MountingManager::grantAutoFocus(WebOSView *view, Tag tag) {
+    if (auto *input = dynamic_cast<WebOSTextInputView *>(view)) {
+        if (input->takeAutoFocusRequest()) {
+            focusManager_.requestFocus(tag);
+        }
+    }
+}
+
 void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView) {
     view->applyLayoutMetrics(shadowView.layoutMetrics);
     // Re-set on every update: a mutation carries a fresh emitter, and holding the old one
@@ -212,6 +224,9 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                 rememberProps(shadowView);
                 views_.emplace(shadowView.tag, view);
                 focusManager_.viewMounted(shadowView.tag, view);
+                // After viewMounted, not before: requestFocus looks the tag up, and at
+                // Create time it is not registered yet.
+                grantAutoFocus(view, shadowView.tag);
                 break;
             }
 
@@ -246,6 +261,7 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
                 applyToView(view, mutation.newChildShadowView);
                 rememberProps(mutation.newChildShadowView);
                 focusManager_.viewUpdated(mutation.newChildShadowView.tag);
+                grantAutoFocus(view, mutation.newChildShadowView.tag);
                 break;
             }
 

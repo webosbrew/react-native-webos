@@ -64,6 +64,11 @@ public:
 
     Tag focusedTag() const { return focusedTag_; }
 
+    // Asked for by a view that wants focus on its own account - a <TextInput autoFocus>,
+    // which has to be granted through the focus manager rather than Qt's own focus,
+    // because on a television focus is this class's idea and nothing else's.
+    void requestFocus(Tag tag);
+
 private:
     void focus(Tag tag);
     // Scrolls whatever containers are needed so that a newly focused view is on screen.

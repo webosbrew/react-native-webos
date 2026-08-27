@@ -49,6 +49,14 @@ void FocusManager::viewUnmounted(Tag tag) {
     }
 }
 
+void FocusManager::requestFocus(Tag tag) {
+    auto *view = viewForTag(tag);
+    if (view == nullptr || !view->isFocusable() || focusedTag_ == tag) {
+        return;
+    }
+    focus(tag);
+}
+
 void FocusManager::viewUpdated(Tag tag) {
     // A view that stopped being focusable while holding focus would trap every key.
     if (focusedTag_ == tag) {
