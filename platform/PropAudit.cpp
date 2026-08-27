@@ -116,18 +116,18 @@ void auditViewProps(const char *component, const ViewProps &props) {
     // keep; the rest is unread.
     AUDIT(accessible, Status::Handled);
     AUDIT(accessibilityActions, Status::Missing);
-    AUDIT(accessibilityElementsHidden, Status::Missing);
+    AUDIT(accessibilityElementsHidden, Status::Handled);
     AUDIT(accessibilityHint, Status::Missing);
     AUDIT(accessibilityLabel, Status::Missing);
     AUDIT(accessibilityLabelledBy, Status::Missing);
     AUDIT(accessibilityLanguage, Status::Missing);
     AUDIT(accessibilityLiveRegion, Status::Missing);
     AUDIT(accessibilityOrder, Status::Missing);
-    AUDIT(accessibilityRole, Status::Missing);
-    AUDIT(accessibilityState, Status::Missing);
+    AUDIT(accessibilityRole, Status::Handled);
+    AUDIT(accessibilityState, Status::Handled);
     AUDIT(accessibilityValue, Status::Missing);
     AUDIT(accessibilityViewIsModal, Status::Missing);
-    AUDIT(importantForAccessibility, Status::Missing);
+    AUDIT(importantForAccessibility, Status::Handled);
     AUDIT(onAccessibilityAction, Status::Missing);
     AUDIT(onAccessibilityEscape, Status::Missing);
     AUDIT(onAccessibilityTap, Status::Missing);

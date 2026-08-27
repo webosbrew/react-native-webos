@@ -1706,6 +1706,41 @@ constructed runs *after* that static's destructor. The findings container theref
 outlive normal static destruction - it is deliberately leaked - or the report prints
 garbage component names read out of freed memory.
 
+## What the remote is allowed to land on
+
+Focusability was one line: `focusable_ = props.accessible`. React Native's `accessible`
+means "this is an element a user interacts with", `<Pressable>` sets it by default, and that
+is what makes an ordinary React Native app navigable by remote with no webOS-specific prop -
+so it is the right foundation. On its own it let focus land on things that cannot be used.
+
+The prop audit is what surfaced this: `accessibilityState` is set by **every** example in
+this repository, and none of it was read. On a television these are not really accessibility
+props - they are focus behaviour, because the remote *is* the pointer.
+
+* **`accessibilityState.disabled`** stops a view being focusable. A disabled control that
+  still takes focus is worse than one that is skipped: the remote lands on it, nothing
+  happens, and the app reads as broken.
+* **`accessibilityElementsHidden`** and **`importantForAccessibility`** of `no` or
+  `no-hide-descendants` do the same. Hidden from assistive technology and hidden from the
+  remote are the same thing here.
+* **`accessibilityRole`** excludes a short list of roles that describe content rather than a
+  control: `none`, `text`, `header`, `image`, `summary`, `alert`, `progressbar`, `timer`,
+  `list`, `paragraph`, `heading`.
+
+That list is deliberately short. Wrongly excluding a role gives an app that cannot be
+navigated; wrongly including one gives a remote that stops somewhere useless - and only the
+first is serious. Anything not named keeps the old behaviour, so this cannot make an app
+less navigable than it was.
+
+Nothing extra was needed to drop focus from a control that becomes disabled while holding
+it: `MountingManager` already calls `FocusManager::viewUpdated` after every `applyToView`,
+and that is exactly what it is for.
+
+`accessibilityState`'s other members - `selected`, `checked`, `expanded`, `busy` - are
+parsed and unused. They are what a control should look like and announce, and with no
+screen reader to announce to and the look being the app's own styling, there is nothing yet
+for the platform to do with them.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

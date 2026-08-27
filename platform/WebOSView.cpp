@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <array>
+#include <string>
 #include <utility>
 
 namespace facebook::react::webos {
@@ -34,6 +35,15 @@ QColor toQColor(const SharedColor &color) {
     const auto components = colorComponentsFromColor(color);
     return QColor::fromRgbF(components.red, components.green, components.blue,
                             components.alpha);
+}
+
+// Roles that describe content rather than something a viewer can act on. Kept short on
+// purpose - the cost of wrongly excluding a role is an app that cannot be navigated, and
+// the cost of wrongly including one is a remote that stops somewhere useless.
+bool isNonInteractiveRole(const std::string &role) {
+    return role == "none" || role == "text" || role == "header" || role == "image" ||
+           role == "summary" || role == "alert" || role == "progressbar" ||
+           role == "timer" || role == "list" || role == "paragraph" || role == "heading";
 }
 
 bool anyBorderWidth(const BorderWidths &widths) {
@@ -320,10 +330,42 @@ void WebOSView::applyProps(const ViewProps &props) {
     const bool rotated = !qFuzzyIsNull(rotation());
     setClip(clipsToBounds_ && !anyBorderRadius(borderMetrics_.borderRadii) && !rotated);
 
+    // Whether the remote can land here.
+    //
     // `accessible` is React Native's cross-platform "this is an element a user interacts
     // with", and <Pressable> sets it by default - so an ordinary React Native app becomes
-    // navigable by remote without a single webOS-specific prop.
-    focusable_ = props.accessible;
+    // navigable by remote without a single webOS-specific prop. That alone was the whole
+    // rule, and it let focus land on things that cannot be used.
+    bool focusable = props.accessible;
+
+    // A disabled control that still takes focus is worse than one that is skipped: the
+    // remote lands on it, nothing happens, and the app reads as broken. Every example in
+    // this repository sets accessibilityState, which is how the prop audit found this.
+    if (props.accessibilityState && props.accessibilityState->disabled) {
+        focusable = false;
+    }
+
+    // Hidden from assistive technology means hidden from the remote too - on a television
+    // they are the same thing, because the remote IS the pointer.
+    if (props.accessibilityElementsHidden ||
+        props.importantForAccessibility == ImportantForAccessibility::NoHideDescendants ||
+        props.importantForAccessibility == ImportantForAccessibility::No) {
+        focusable = false;
+    }
+
+    // A role that describes content rather than a control. Deliberately a short list of
+    // roles that are unambiguously not interactive: an app that marks a heading
+    // `accessible` wants a screen reader to read it, not a remote to stop on it. Anything
+    // not named here keeps the old behaviour, so this cannot make an app less navigable
+    // than it was.
+    if (isNonInteractiveRole(props.accessibilityRole)) {
+        focusable = false;
+    }
+
+    // Assigned rather than compared-and-notified: MountingManager already calls
+    // FocusManager::viewUpdated after every applyToView, and that is what drops focus from
+    // a control which has just become disabled while holding it.
+    focusable_ = focusable;
 }
 
 void WebOSView::applyTransform(const ViewProps &props) {
