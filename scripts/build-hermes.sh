@@ -79,11 +79,18 @@ for patch in "$here"/patches/hermes-*.patch; do
     fi
 done
 
-cmake -S "$src" -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release -DHERMES_ENABLE_DEBUGGER=OFF
+# The debugger is ON for the host and OFF for the television. It costs size, which a TV
+# cares about and a development machine does not - and React Native's own CMake asks for
+# -DHERMES_ENABLE_DEBUGGER=1 whenever CMAKE_BUILD_TYPE matches Debug, so without it here
+# the host target cannot be built as Debug at all. Verified not to change what hermesc
+# emits: the bytecode is byte-identical to the npm compiler's either way.
+cmake -S "$src" -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release -DHERMES_ENABLE_DEBUGGER=ON
 # hermesc compiles bundles; shermes compiles Hermes' own built-in JavaScript into the lean
 # VM's internal unit, so it is needed to build libhermesvmlean.so even though nothing here
 # compiles anything with it.
-ninja -C "$host" hermesc shermes
+# libhermesvm.so for the host as well as the target: cmake/hermes.cmake uses it for the
+# host build (-DRN_WEBOS_HOST=ON), which renders the same tree on a desktop.
+ninja -C "$host" hermesc shermes libhermesvm.so
 
 cmake -S "$src" -B "$target" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain" \

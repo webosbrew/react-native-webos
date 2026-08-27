@@ -3,7 +3,9 @@
 #include "CoreModules.h"
 #include "DevServer.h"
 #include "TextInputComponent.h"
+#if RN_WEBOS_HAVE_VIDEO
 #include "VideoComponent.h"
+#endif
 #include "ExceptionsManager.h"
 #include "JSRuntimeFactory.h"
 #include "KeyInput.h"
@@ -14,6 +16,7 @@
 #include "QtEventLoop.h"
 #include "Startup.h"
 
+#include <atomic>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QByteArray>
 #include "WebOSEventBeat.h"
@@ -81,7 +84,12 @@ public:
     bool running() const { return running_; }
 
 private:
-    bool running_{false};
+    // Atomic because the two sides are different threads: AnimationBackend::start and
+    // ::stop resume and pause this from whichever thread began the animation, while
+    // ReactHost::tick reads it on the message queue thread sixty times a second. As a
+    // plain bool that is a data race, and the read is exactly the shape an optimiser is
+    // free to hoist out of the loop it sits in.
+    std::atomic<bool> running_{false};
 };
 
 // The delegate is how Fabric reaches a platform. Every finished transaction arrives here
@@ -196,8 +204,10 @@ ReactHost::ReactHost(QQuickItem *rootItem)
         providerRegistry->add(concreteComponentDescriptorProvider<ScrollViewComponentDescriptor>());
         providerRegistry->add(
                 concreteComponentDescriptorProvider<WebOSTextInputComponentDescriptor>());
+#if RN_WEBOS_HAVE_VIDEO
         providerRegistry->add(
                 concreteComponentDescriptorProvider<WebOSVideoComponentDescriptor>());
+#endif
         // Dev-only, and mounted by AppContainer in every development bundle whether an app
         // asks for it or not - so leaving it out is not a choice about debugging tools, it
         // is a choice about whether a dev bundle renders at all.
@@ -698,6 +708,12 @@ void ReactHost::startSurface(const std::string &moduleName, double width, double
     auto layoutConstraints = LayoutConstraints{};
     layoutConstraints.minimumSize = layoutConstraints.maximumSize = {
             static_cast<Float>(width), static_cast<Float>(height)};
+    // LayoutConstraints defaults this to Undefined and SurfaceHandler::start() asserts it
+    // is not - so this was a contract violation that only a build with assertions on could
+    // see, and the television's is Release. The host target caught it on its first run.
+    // Left-to-right because nothing here reads a locale yet; when something does, this is
+    // where it belongs.
+    layoutConstraints.layoutDirection = LayoutDirection::LeftToRight;
     surfaceHandler_->constraintLayout(layoutConstraints, LayoutContext{});
 
     scheduler_->registerSurface(*surfaceHandler_);

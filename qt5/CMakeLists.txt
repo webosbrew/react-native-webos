@@ -1,3 +1,31 @@
+# On the host target there is no firmware to link against and no compatibility floor to
+# enforce - the point of that build is to iterate on the renderer with a debugger and a
+# resizable window, not to produce something shippable. So qt5-tv becomes the desktop's
+# own Qt and everything downstream is unchanged, because qt5-tv is the only name the rest
+# of the project knows.
+#
+# This is also why the host target must never be the one that decides: the desktop here is
+# Qt 5.15 and the television is 5.12.3, so an API that arrived in between builds cleanly
+# here and fails at link time on the target - which is exactly what the stubs below are
+# for. A green host build is not a green build.
+if (RN_WEBOS_HOST)
+    find_package(Qt5 REQUIRED COMPONENTS Core Gui Qml Quick Network)
+    # Optional here alone: <Video> is the television's hardware plane, reached through
+    # wl_webos_foreign, and a desktop has no equivalent to iterate on. A host without
+    # qtmultimedia5-dev builds everything else rather than refusing to configure.
+    find_package(Qt5Multimedia QUIET)
+    add_library(qt5-tv INTERFACE)
+    target_link_libraries(qt5-tv INTERFACE
+            Qt5::Core Qt5::Gui Qt5::Qml Qt5::Quick Qt5::Network)
+    if (Qt5Multimedia_FOUND)
+        target_link_libraries(qt5-tv INTERFACE Qt5::Multimedia)
+    else ()
+        message(STATUS "No Qt5Multimedia: the host build leaves <Video> out")
+    endif ()
+    message(STATUS "Qt for the host target: ${Qt5Core_VERSION} (the TV is 5.12.3)")
+    return()
+endif ()
+
 # The Qt that is already on the TV: headers from upstream, symbols from the firmware.
 #
 # Ported from the webosbrew samples repository (qt/libqt5), which is where this technique

@@ -14,9 +14,34 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-if (NOT CMAKE_C_COMPILER MATCHES "arm-webos-linux-gnueabi")
+# The host target: the same renderer, on a desktop, so that work on it does not need a
+# television in the loop. Everything in platform/ is portable Qt except LunaService, and
+# qt5/ becomes the desktop's own Qt - see those files for what changes and what does not.
+#
+# It builds no ipk and runs no lifecycle. It is for iterating, and it does not get a vote:
+# the desktop is Qt 5.15 and the TV is 5.12.3, so only the target build proves anything.
+option(RN_WEBOS_HOST "Build for this machine instead of a television, for development" OFF)
+
+# Assertions on by default here, and that is the point rather than an oversight: the
+# television build is Release, so react_native_assert is compiled out of it and React
+# Native's own checks never run. The first thing this target ever did was fail one of
+# them - SurfaceHandler::start() asserting a layout direction that ReactHost had never
+# set - which the TV had been quietly getting away with.
+#
+# Debug, which needs one thing to be true elsewhere:
+# ReactCommon/hermes/{executor,inspector-modern}/CMakeLists.txt read CMAKE_BUILD_TYPE
+# directly - `if(${CMAKE_BUILD_TYPE} MATCHES Debug)` asks for -DHERMES_ENABLE_DEBUGGER=1 -
+# so a Debug build only compiles against a Hermes that has the debugger in it.
+# scripts/build-hermes.sh builds the host VM with it and the television's without, because
+# a TV pays for the size and a development machine does not.
+if (RN_WEBOS_HOST AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Debug CACHE STRING "Assertions on, and a JavaScript debugger" FORCE)
+endif ()
+
+if (NOT RN_WEBOS_HOST AND NOT CMAKE_C_COMPILER MATCHES "arm-webos-linux-gnueabi")
     message(WARNING "This is meant to be cross-compiled with the openlgtv buildroot NDK; "
-            "building for the host will not get far.")
+            "building for the host will not get far. For a desktop build, configure with "
+            "-DRN_WEBOS_HOST=ON.")
 endif ()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -40,14 +65,21 @@ include(WebOSPackage)
 include(Bundle)
 include(Runtime)
 
-add_subdirectory(app)
+if (RN_WEBOS_HOST)
+    # No app/, because an ipk is a television's idea and ares-package is not on a desktop.
+    # No tests/ or probes/ either: both are about what a TV does, and both link things
+    # this build deliberately does not have.
+    add_subdirectory(host)
+else ()
+    add_subdirectory(app)
 
-option(RN_WEBOS_BUILD_TESTS "Build React Native's own C++ test suites for the TV" ON)
-if (RN_WEBOS_BUILD_TESTS)
-    add_subdirectory(tests)
-endif ()
+    option(RN_WEBOS_BUILD_TESTS "Build React Native's own C++ test suites for the TV" ON)
+    if (RN_WEBOS_BUILD_TESTS)
+        add_subdirectory(tests)
+    endif ()
 
-option(RN_WEBOS_BUILD_PROBES "Build the probe programs that establish what works" ON)
-if (RN_WEBOS_BUILD_PROBES)
-    add_subdirectory(probes)
+    option(RN_WEBOS_BUILD_PROBES "Build the probe programs that establish what works" ON)
+    if (RN_WEBOS_BUILD_PROBES)
+        add_subdirectory(probes)
+    endif ()
 endif ()

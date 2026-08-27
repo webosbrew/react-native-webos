@@ -21,6 +21,35 @@ set(RN_WEBOS_COMPAT_DIR "${CMAKE_CURRENT_LIST_DIR}/../compat" CACHE INTERNAL "")
 # Every one of these is a compiler flag, and the assembler is not a compiler: the Qt link
 # stubs in qt5/ are .S files, and a -include of a C header makes the assembler try to
 # assemble <sys/socket.h>. Hence the COMPILE_LANGUAGE guards throughout.
+# -Wchanges-meaning is GCC 14, which is what the NDK ships. A development host is often
+# older - Debian 12 is GCC 12 - and GCC treats -Wno-error= for a warning it does not know
+# as an error itself, so asking for it unconditionally breaks the host build on the first
+# file. Gated by version rather than by target: it is a fact about the compiler.
+# ReactCommon has several of these - `using ConcreteState = ConcreteState<StateDataT>`
+# inside a template, and ConcreteShadowNode::Props beside class Props - and clang accepts
+# them all. GCC does not, and the two GCC generations disagree about how loudly:
+#
+#   GCC 14   a named warning, -Wchanges-meaning, which can be downgraded
+#   GCC 12   an error by default, downgraded only by -fpermissive
+#
+# Asking for the 14 flag on 12 is itself an error ("no option -Wchanges-meaning"), so this
+# is by version rather than by target - the NDK is 14, a development desktop is often not.
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    if (CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14)
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=changes-meaning>")
+    else ()
+        add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fpermissive>")
+        # Six ReactCommon headers write `class RN_EXPORT [[deprecated(...)]] Name`, which
+        # puts a C++ attribute after a GNU one. GCC 14 and clang parse it; GCC 12 does not,
+        # and the result is a wall of errors that look like a broken header rather than a
+        # dialect difference. RN_EXPORT is only ever visibility("default"), and upstream
+        # already defines it empty on platforms that do not want it - so emptying it moves
+        # the attribute into the position every compiler accepts. Nothing is being shipped
+        # from a build that needs this.
+        add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-DRN_EXPORT=>")
+    endif ()
+endif ()
+
 add_compile_options(
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=class-memaccess>"
@@ -29,7 +58,6 @@ add_compile_options(
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=pragmas>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=return-type>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=sign-compare>"
-        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=changes-meaning>"
         # SHELL: stops CMake de-duplicating the two -include flags into one; cstdint is
         # C++-only, so the C sources must not see it.
         "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cstdint>"

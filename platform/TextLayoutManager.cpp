@@ -32,7 +32,10 @@ TextMeasurement TextLayoutManager::measure(
 
     TextMeasurement::Attachments attachments;
     if (attributedString.isEmpty()) {
-        return TextMeasurement{.size = {.width = 0, .height = 0}, .attachments = attachments};
+        // Clamped rather than zero: ParagraphShadowNode asserts that whatever comes back
+        // lies within the constraints, and a minimum width above zero is perfectly legal.
+        return TextMeasurement{.size = layoutConstraints.clamp({.width = 0, .height = 0}),
+                               .attachments = attachments};
     }
 
     const QString text = webos::toQString(attributedString);
@@ -64,9 +67,15 @@ TextMeasurement TextLayoutManager::measure(
         characterIndex += 1;
     }
 
+    // Rounded up so a fractional advance never clips the last glyph - and then clamped,
+    // because rounding up is exactly what can push a width past the maximum it was just
+    // laid out against. ParagraphShadowNode::measureContent asserts the result is inside
+    // the constraints; the television's Release build compiles that assert away, so this
+    // was only ever going to be found by a build with assertions on.
     return TextMeasurement{
-            .size = {.width = static_cast<Float>(std::ceil(size.width())),
-                     .height = static_cast<Float>(std::ceil(size.height()))},
+            .size = layoutConstraints.clamp(
+                    {.width = static_cast<Float>(std::ceil(size.width())),
+                     .height = static_cast<Float>(std::ceil(size.height()))}),
             .attachments = attachments};
 }
 

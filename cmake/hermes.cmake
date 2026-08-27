@@ -7,8 +7,15 @@
 # Android.
 
 set(HERMES_SRC_DIR "${CMAKE_CURRENT_LIST_DIR}/../hermes/src" CACHE PATH "Hermes checkout")
-set(HERMES_BUILD_DIR "${CMAKE_CURRENT_LIST_DIR}/../hermes/build-webos" CACHE PATH
-        "Hermes cross build")
+# The host target renders the same tree on a desktop, so it wants the host VM - same
+# source, same bytecode version, built for x86-64 by the same script.
+if (RN_WEBOS_HOST)
+    set(_hermes_build "build-host")
+else ()
+    set(_hermes_build "build-webos")
+endif ()
+set(HERMES_BUILD_DIR "${CMAKE_CURRENT_LIST_DIR}/../hermes/${_hermes_build}" CACHE PATH
+        "Hermes build to link against")
 
 if (NOT EXISTS "${HERMES_BUILD_DIR}/lib/libhermesvm.so")
     message(FATAL_ERROR

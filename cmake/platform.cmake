@@ -9,6 +9,22 @@
 # onto QQuickItems, measuring text with QTextLayout, turning remote-control keys into React
 # Native events. None of that exists yet.
 
+# <Video> needs Qt Multimedia, which every television has and a development desktop may
+# not - see qt5/CMakeLists.txt. RN_WEBOS_HAVE_VIDEO is read by MountingManager.cpp and
+# ReactHost.cpp, which are the only two files that name the component.
+if (TARGET Qt5::Multimedia OR NOT RN_WEBOS_HOST)
+    set(RN_WEBOS_HAVE_VIDEO 1)
+    set(RN_WEBOS_VIDEO_SRCS_COMPONENT
+            "${CMAKE_CURRENT_LIST_DIR}/../platform/VideoComponent.cpp")
+    set(RN_WEBOS_VIDEO_SRCS_VIEW
+            "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSVideoView.cpp")
+else ()
+    set(RN_WEBOS_HAVE_VIDEO 0)
+    set(RN_WEBOS_VIDEO_SRCS_COMPONENT "")
+    set(RN_WEBOS_VIDEO_SRCS_VIEW "")
+endif ()
+add_compile_definitions(RN_WEBOS_HAVE_VIDEO=${RN_WEBOS_HAVE_VIDEO})
+
 add_library(react_webos_platform OBJECT
         # bindHasComponentProvider - installs __nativeComponentRegistry__hasComponent, the
         # global RN's JS calls before it will resolve any host component.
@@ -63,11 +79,11 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ImageLoader.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebSocketModule.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextInputComponent.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/../platform/VideoComponent.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/../platform/LunaService.cpp"
+        ${RN_WEBOS_VIDEO_SRCS_COMPONENT}
+        "$<IF:$<BOOL:${RN_WEBOS_HOST}>,${CMAKE_CURRENT_LIST_DIR}/../platform/LunaService.host.cpp,${CMAKE_CURRENT_LIST_DIR}/../platform/LunaService.cpp>"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/DevServer.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSTextInputView.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSVideoView.cpp"
+        ${RN_WEBOS_VIDEO_SRCS_VIEW}
         # BaseTextInputProps is the cross-platform half of React Native's text input, and
         # its own target compiles the Android half beside it - so this one source is taken
         # directly rather than by linking rrc_textinput.
@@ -82,8 +98,10 @@ target_include_directories(react_webos_qt PUBLIC
 
 target_link_libraries(react_webos_qt
         # webOS' own helper library, header and all, straight from the NDK - which is why
-        # nothing here has to declare LSError's layout or run a GMainLoop.
-        helpers
+        # nothing here has to declare LSError's layout or run a GMainLoop. It is the
+        # service bus, so the host build has no use for it and no copy of it: see
+        # platform/LunaService.host.cpp, which is what replaces everything it provided.
+        $<$<NOT:$<BOOL:${RN_WEBOS_HOST}>>:helpers>
         qt5-tv
         react_webos_platform
         react_codegen_rncore

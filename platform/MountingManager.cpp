@@ -7,7 +7,9 @@
 #include "WebOSImageView.h"
 #include "WebOSScrollView.h"
 #include "WebOSTextInputView.h"
+#if RN_WEBOS_HAVE_VIDEO
 #include "WebOSVideoView.h"
+#endif
 #include "WebOSTextView.h"
 #include "WebOSView.h"
 
@@ -51,9 +53,11 @@ WebOSView *MountingManager::makeView(const ShadowView &shadowView) {
     if (isComponent(shadowView, "WebOSTextInput")) {
         return new WebOSTextInputView();
     }
+#if RN_WEBOS_HAVE_VIDEO
     if (isComponent(shadowView, "WebOSVideo")) {
         return new WebOSVideoView();
     }
+#endif
     if (qEnvironmentVariableIsSet("RN_WEBOS_COMPONENTS")) {
         fprintf(stderr, "[mount] plain view for <%s>\n",
                 shadowView.componentName != nullptr ? shadowView.componentName : "?");
@@ -77,11 +81,13 @@ void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView)
         }
     }
 
+#if RN_WEBOS_HAVE_VIDEO
     if (auto *video = dynamic_cast<WebOSVideoView *>(view)) {
         if (const auto *props = dynamic_cast<const WebOSVideoProps *>(shadowView.props.get())) {
             video->applyVideoProps(*props);
         }
     }
+#endif
 
     if (auto *imageView = dynamic_cast<WebOSImageView *>(view)) {
         if (const auto *props = dynamic_cast<const ImageProps *>(shadowView.props.get())) {

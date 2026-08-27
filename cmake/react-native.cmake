@@ -18,5 +18,16 @@ set(REACT_COMMON_DIR "${RN_DIR}/ReactCommon")
 set(REACT_ANDROID_DIR "${RN_DIR}/ReactAndroid")
 
 include("${REACT_COMMON_DIR}/cmake-utils/internal/react-native-platform-selector.cmake")
+# This port builds against the Hermes that sdks/.hermesv1version names - "hermes v1" - and
+# React Native has a flag for saying so. target_compile_reactnative_options turns it into
+# HERMES_V1_ENABLED=1, which switches ReactCommon off the legacy inspector API that this
+# Hermes no longer ships: without it, anything that enables the debugger fails on a missing
+# <hermes/inspector/RuntimeAdapter.h>.
+#
+# Every use of the macro is nested inside #ifdef HERMES_ENABLE_DEBUGGER, so this is a no-op
+# for the television build - which is Release, and has no debugger - and is what makes the
+# host target buildable as Debug.
+set(HERMES_V1_ENABLED ON)
+
 include("${REACT_COMMON_DIR}/cmake-utils/react-native-flags.cmake")
 

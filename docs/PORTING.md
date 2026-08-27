@@ -1401,6 +1401,71 @@ The export and the window id were proven before any of Fabric was involved, by a
 probe - Qt and libhelpers, no React Native. That probe was removed once the real thing
 worked, so this paragraph is the record of it and `probes/` is not.
 
+## A second target, for working on the renderer
+
+The graphics work this port has left - `backgroundImage` gradients, `boxShadow`, `filter`,
+`mixBlendMode`, none of which `WebOSView::applyProps` reads yet, though ReactCommon has
+already parsed all four onto the props object it is handed - is the kind of work that is
+paced by how long it takes to see the result. Cross-compile, package an ipk, push it,
+install it through luna, launch it, take a screenshot: minutes per attempt, and no
+debugger.
+
+Almost none of that code is webOS. Of the 22 sources in `platform/`, **one** mentions the
+service bus - `LunaService.cpp` - and `ReactHost.cpp`'s nine webOS references are all
+calls into it. `WebOSView`, `TextLayoutManager`, `FocusManager`, `MountingManager`,
+`KeyInput`, `Networking`, `ImageLoader` are Qt and ReactCommon and nothing else. So
+`-DRN_WEBOS_HOST=ON` builds the same renderer for the development machine:
+
+* `qt5/` stops generating firmware stubs and `qt5-tv` becomes the desktop's own Qt, which
+  works because `qt5-tv` is the only name anything downstream knows.
+* `platform/LunaService.host.cpp` implements the same class against no bus, reporting each
+  call rather than dropping it - a renderer bug and a missing luna reply must not look
+  alike.
+* Hermes comes from `hermes/build-host`, which the same script builds; bytecode is
+  architecture-neutral, so a `.hbc` compiled for the television loads here unchanged.
+* `host/main.cpp` is a window, a bundle and the remote's keys. No lifecycle, no shell
+  surface, no ipk.
+
+### What it found immediately
+
+Three things, in the first hour, and the first two were failures of React Native's own
+assertions - which the television has never run, because its build is Release and NDEBUG
+compiles `react_native_assert` away:
+
+* **`SurfaceHandler::start()`** asserts a layout direction. `LayoutConstraints` defaults
+  `layoutDirection` to `Undefined` and `ReactHost::startSurface` never set it.
+* **`ParagraphShadowNode::measureContent`** asserts the measured size lies inside the
+  constraints it was given, and `TextLayoutManager` never clamped: `std::ceil` can push a
+  width past the maximum it was just laid out against, and the empty-string path returned
+  `{0, 0}` however large the minimum was.
+* **`WebOSAnimationChoreographer::running_`** was a plain `bool`, written by
+  `AnimationBackend::start`/`stop` from whichever thread began an animation and read sixty
+  times a second from the message queue thread. A data race, and the shape an optimiser
+  may hoist out of the loop it sits in.
+
+The build type is Debug, which needs `HERMES_V1_ENABLED` and a Hermes with the debugger in
+it. React Native's CMake asks for `-DHERMES_ENABLE_DEBUGGER=1` whenever the build type
+matches Debug, and its inspector then reaches for `<hermes/inspector/RuntimeAdapter.h>` -
+an API the pinned Hermes no longer ships. `HERMES_V1_ENABLED` is React Native's own switch
+for exactly that, and every use of it is nested inside `#ifdef HERMES_ENABLE_DEBUGGER`, so
+setting it changes nothing for the television. `scripts/build-hermes.sh` builds the host VM
+with the debugger and the TV's without: a TV pays for the size and a desktop does not.
+Verified that this does not change what `hermesc` emits - byte-identical to the npm
+compiler's either way.
+
+**It settles nothing.** The desktop is Qt 5.15 and the television 5.12.3, and Qt's
+compatibility promise runs one way, so an API that arrived in between builds here and
+fails at link time against the firmware symbol table - which is what `qt5/` is for. A
+green host build is not a green build.
+
+Two things had to change for any host to compile at all, and both are facts about GCC
+rather than about either target. `-Wno-error=changes-meaning` names a warning that only
+exists in GCC 14, and GCC treats `-Wno-error=` for an unknown warning as an error itself,
+so a GCC 12 host failed on its first file; below 14 the same constructs need `-fpermissive`,
+because that generation makes them errors outright rather than downgradeable warnings.
+And `<Video>` is excluded when Qt Multimedia is absent, guarded by `RN_WEBOS_HAVE_VIDEO`
+in the only two files that name the component.
+
 ## The bundle the build did not own
 
 `example-official` shipped a bundle sixteen hours older than the JavaScript it was built

@@ -222,6 +222,33 @@ component, still needs this repository and the NDK - `react_codegen_rncore` is g
 from JavaScript specs and the component registry is a link-time closure, so a JavaScript-only
 app is free and anything else is a rebuild.
 
+## Developing the renderer, without a television
+
+Most of what this project is - the views, text layout, focus, mounting, networking - is Qt
+and ReactCommon with nothing webOS about it. Of the 22 sources in `platform/`, exactly one
+mentions the service bus. So there is a second target that builds the same renderer for
+this machine:
+
+```sh
+cmake -B build-host -G Ninja -DRN_WEBOS_HOST=ON
+cmake --build build-host --target rn-host
+./build-host/host/rn-host --bundle build/bundle/example/bundle.webos.js
+```
+
+or `--dev-server 127.0.0.1:8081` to load from Metro. `--size 1280x720` sets the window,
+because layout depends on it and a bug that only appears at one size is worth reaching.
+
+It is a window, a bundle, and the remote's keys mapped to the arrow keys and Enter. There
+is no lifecycle, no shell surface, no ipk, no `<Video>` - that one needs the TV's hardware
+plane, and Qt Multimedia is optional here for the same reason. `platform/LunaService.host.cpp`
+answers for the service bus by reporting every call rather than dropping it, because a
+renderer bug and a missing luna reply should not look alike.
+
+**The host target does not get a vote.** This desktop's Qt is 5.15 and the television's is
+5.12.3, so an API that arrived in between compiles cleanly here and fails against the
+firmware symbol table on the target - which is exactly what `qt5/` exists to catch. Build
+the real target before believing anything.
+
 ## Layout
 
 ```
