@@ -1507,6 +1507,53 @@ caches one shader per variant.
   rotation - by far the common one - is exact, and no longer crashes.
 * **`<Video>` is not clipped.** It is a hardware plane, not a texture this renderer owns.
 
+## Drop shadows, without a blur pass
+
+`boxShadow`, `shadowColor`/`shadowOffset`/`shadowOpacity`/`shadowRadius` and `elevation`
+were all unread; all of them rendered nothing at all.
+
+`WebOSBlurPass` exists and would work - render the shape to a texture, blur it separably,
+draw the result - but a shadow's shape is known analytically, and there is no reason to
+compute a Gaussian blur of a known shape by sampling it. **The blurred coverage of a
+straight edge at signed distance d is exactly the Gaussian CDF of -d/sigma**, and the
+logistic function with a scale of 1.702 approximates that CDF to better than half a
+percent. So a shadow is one `exp()` per fragment: no render target, no second pass, no
+texture, and a cost that does not grow with the blur radius.
+
+Corners are approximate - the true blur of a corner is not the blur of its distance - but
+the error is well under a pixel at the radii and blurs interfaces use, and it is the
+approximation every real-time renderer makes.
+
+**One node per shadow.** React Native takes a list of them, and the alternative is a set of
+uniforms per shadow in one shader: GLES 2 guarantees sixteen uniform vectors to a fragment
+shader and the view decoration already uses thirteen.
+
+**The iOS quartet folds into the same list** rather than getting its own path. One
+conversion is worth knowing: CSS blurs over a *radius* and a Gaussian standard deviation is
+half of it, while iOS's `shadowRadius` is already the standard deviation - so it is doubled
+on the way in to arrive at the same place after the halving.
+
+**`elevation` is not implemented, and cannot be.** It is not in `BaseViewProps`: it lives in
+Android's `HostPlatformViewProps` and never reaches a C++ renderer on any other platform.
+An app that wants a shadow on a television writes `boxShadow` or the iOS props.
+
+**Spread grows the corner radius too.** A shape grown by n has corners n larger, which is
+what keeps a spread shadow parallel to the edge it came from rather than bulging at the
+corners.
+
+### Ordering, which took two attempts
+
+An outer shadow goes behind the background and an inset one in front of it, and both are
+prepended - so `updateBackground` has to run *first*, or it prepends itself in front of its
+own shadows and every card comes out with its shadow painted over it.
+
+Getting that wrong the other way is quieter: an inset shadow drawn behind an opaque
+background is not visible at all. It is inside the surface it is meant to be inside, so it
+has to be in front of it.
+
+CSS paints an inset shadow above the background and below the border. This draws background
+and border in one node, so an inset shadow sits over the border too.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

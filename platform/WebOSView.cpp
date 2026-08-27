@@ -205,6 +205,34 @@ void WebOSView::applyProps(const ViewProps &props) {
         update();
     }
 
+    // boxShadow is the CSS-style list. The iOS quartet - shadowColor, shadowOffset,
+    // shadowOpacity, shadowRadius - is the older spelling of a single shadow, so it is
+    // folded into the same list rather than given a second code path. React Native gives
+    // boxShadow precedence when both are set, and so does this.
+    //
+    // `elevation` is not here because it is not in BaseViewProps: it lives in Android's
+    // HostPlatformViewProps and never reaches a C++ renderer on any other platform. An app
+    // that wants a shadow on a television writes boxShadow or the iOS props.
+    std::vector<BoxShadow> shadows = props.boxShadow;
+    if (shadows.empty() && props.shadowOpacity > 0 && props.shadowColor) {
+        BoxShadow ios{};
+        ios.offsetX = props.shadowOffset.width;
+        ios.offsetY = props.shadowOffset.height;
+        // CSS blurs over the radius; a standard deviation is half of it. iOS's
+        // shadowRadius is already the standard deviation, so it is doubled here to arrive
+        // at the same place after the halving below.
+        ios.blurRadius = props.shadowRadius * 2;
+        ios.spreadDistance = 0;
+        auto components = colorComponentsFromColor(props.shadowColor);
+        components.alpha *= static_cast<Float>(props.shadowOpacity);
+        ios.color = colorFromComponents(components);
+        shadows.push_back(ios);
+    }
+    if (shadows != shadows_) {
+        shadows_ = std::move(shadows);
+        update();
+    }
+
     // pointerEvents, which nothing here honoured. React Native uses a full-window view
     // with `box-none` to lay things over an app - the development bundle mounts one - and
     // treating that as an ordinary target meant it took every press in the window and the
@@ -444,6 +472,133 @@ bool WebOSView::effectiveClip(RoundedRect &out) const {
     return false;
 }
 
+std::vector<ShadowState> WebOSView::shadowStates() const {
+    std::vector<ShadowState> out;
+    if (shadows_.empty() || width() <= 0 || height() <= 0) {
+        return out;
+    }
+
+    const QRectF bounds(0, 0, width(), height());
+    const BorderRadii &radii = borderMetrics_.borderRadii;
+    RoundedRect ancestor;
+    const bool clipped = effectiveClip(ancestor);
+
+    out.reserve(shadows_.size());
+    for (const BoxShadow &shadow : shadows_) {
+        const QColor colour = toQColor(shadow.color);
+        if (colour.alpha() == 0) {
+            continue;
+        }
+        ShadowState state;
+        // CSS blurs over the radius, and a Gaussian standard deviation is half of it.
+        state.sigma = static_cast<float>(shadow.blurRadius) * 0.5f;
+        state.color = colour;
+        state.inset = shadow.inset;
+        state.clipped = clipped;
+        state.clip = ancestor;
+        state.outline = roundedRectFrom(bounds, radii);
+
+        // An outer shadow grows by the spread; an inset one shrinks by it, because it is
+        // the hole that is being shrunk rather than the shape.
+        const qreal grow = shadow.inset ? -shadow.spreadDistance : shadow.spreadDistance;
+        const QRectF shape = bounds.translated(shadow.offsetX, shadow.offsetY)
+                                     .adjusted(-grow, -grow, grow, grow);
+        // The corner radius follows the spread: a shape grown by n has corners n larger,
+        // which is what keeps a spread shadow parallel to the edge it came from.
+        BorderRadii grown = radii;
+        auto adjust = [grow](CornerRadii corner) {
+            return CornerRadii{std::max(0.0f, corner.horizontal + static_cast<float>(grow)),
+                               std::max(0.0f, corner.vertical + static_cast<float>(grow))};
+        };
+        grown.topLeft = adjust(radii.topLeft);
+        grown.topRight = adjust(radii.topRight);
+        grown.bottomRight = adjust(radii.bottomRight);
+        grown.bottomLeft = adjust(radii.bottomLeft);
+        state.shape = roundedRectFrom(shape, grown);
+        if (state.shape.isEmpty()) {
+            continue;
+        }
+        out.push_back(state);
+    }
+    return out;
+}
+
+void WebOSView::updateShadows(QSGNode *root) {
+    const std::vector<ShadowState> states = shadowStates();
+
+    // The node count only changes when the style does, so this rebuilds rather than
+    // trying to reconcile: a view with shadows at all is uncommon, and one whose number of
+    // shadows changes is rarer still.
+    if (states.size() != shadowNodes_.size()) {
+        for (QSGGeometryNode *node : shadowNodes_) {
+            root->removeChildNode(node);
+            delete node;
+        }
+        shadowNodes_.clear();
+        shadowMaterials_.clear();
+        for (size_t i = 0; i < states.size(); ++i) {
+            auto *node = new QSGGeometryNode();
+            auto *geometry = new QSGGeometry(shadowAttributes(), 4);
+            geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+            node->setGeometry(geometry);
+            node->setFlag(QSGNode::OwnsGeometry, true);
+            auto *material = new WebOSShadowMaterial();
+            node->setMaterial(material);
+            node->setFlag(QSGNode::OwnsMaterial, true);
+            shadowNodes_.push_back(node);
+            shadowMaterials_.push_back(material);
+            // An outer shadow goes behind the background; an inset one goes in front of
+            // it, or it would be hidden by the very surface it is supposed to be inside.
+            // CSS paints an inset shadow above the background and below the border, and
+            // this draws both in one node, so an inset shadow sits over the border too.
+            if (states[i].inset) {
+                if (backgroundNode_ != nullptr) {
+                    root->insertChildNodeAfter(node, backgroundNode_);
+                } else if (root->firstChild() != nullptr) {
+                    root->insertChildNodeBefore(node, root->firstChild());
+                } else {
+                    root->appendChildNode(node);
+                }
+            } else {
+                QSGNode *before =
+                        backgroundNode_ != nullptr ? backgroundNode_ : root->firstChild();
+                if (before != nullptr) {
+                    root->insertChildNodeBefore(node, before);
+                } else {
+                    root->appendChildNode(node);
+                }
+            }
+        }
+    }
+
+    for (size_t i = 0; i < states.size(); ++i) {
+        const ShadowState &state = states[i];
+        QSGGeometryNode *node = shadowNodes_[i];
+
+        // The quad has to cover where the blur reaches, which is about three standard
+        // deviations past the shape. An inset shadow never leaves the view, so its quad is
+        // just the view.
+        QRectF quad(state.shape.x, state.shape.y, state.shape.width, state.shape.height);
+        if (state.inset) {
+            quad = boundingRect();
+        } else {
+            const qreal reach = state.sigma * 3 + 2;
+            quad = quad.adjusted(-reach, -reach, reach, reach);
+        }
+        auto *vertices = static_cast<ShadowVertex *>(node->geometry()->vertexData());
+        vertices[0].set(static_cast<float>(quad.left()), static_cast<float>(quad.top()));
+        vertices[1].set(static_cast<float>(quad.right()), static_cast<float>(quad.top()));
+        vertices[2].set(static_cast<float>(quad.left()), static_cast<float>(quad.bottom()));
+        vertices[3].set(static_cast<float>(quad.right()), static_cast<float>(quad.bottom()));
+        node->markDirty(QSGNode::DirtyGeometry);
+
+        if (state != shadowMaterials_[i]->state()) {
+            shadowMaterials_[i]->setState(state);
+            node->markDirty(QSGNode::DirtyMaterial);
+        }
+    }
+}
+
 void WebOSView::updateBackground(QSGNode *root) {
     // The state is computed first because whether this needs the material at all depends
     // on part of it: a plain colour with square corners would otherwise be a rectangle
@@ -574,6 +729,8 @@ QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*da
     // is safe to touch both sides.
     nodeWasRebuilt_ = oldNode == nullptr;
     if (nodeWasRebuilt_) {
+        shadowNodes_.clear();
+        shadowMaterials_.clear();
         backgroundNode_ = nullptr;
         // With the node goes the material it owned, so this must go too - it is read
         // below to decide whether the decoration changed.
@@ -583,7 +740,11 @@ QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*da
     }
 
     auto *root = oldNode != nullptr ? oldNode : new QSGNode();
+    // Background first, so that updateShadows has a node to insert itself in front of.
+    // Both prepend, so doing it the other way round puts the background in front of its
+    // own shadows.
     updateBackground(root);
+    updateShadows(root);
     updateFocusRing(root);
     return root;
 }

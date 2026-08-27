@@ -26,10 +26,14 @@
 #pragma once
 
 #include "WebOSDecorationMaterial.h"
+#include "WebOSShadowMaterial.h"
 
 #include <QtCore/QMarginsF>
+
+#include <vector>
 #include <QtGui/QMouseEvent>
 #include <QtQuick/QQuickItem>
+#include <QtQuick/QSGGeometryNode>
 
 #include <react/renderer/components/view/ViewEventEmitter.h>
 #include <react/renderer/components/view/ViewProps.h>
@@ -122,6 +126,11 @@ private:
     // position. This takes the part of the matrix that maps onto those.
     void applyTransform(const ViewProps &props);
     void updateBackground(QSGNode *root);
+    // One node per shadow, behind the background for outer shadows and in front of it for
+    // inset ones. Rebuilt when the list changes; the shapes are recomputed every pass
+    // because they depend on the size.
+    void updateShadows(QSGNode *root);
+    std::vector<ShadowState> shadowStates() const;
     void updateFocusRing(QSGNode *root);
     // Radii or borders mean the background cannot be a plain rectangle node, and goes
     // through the distance-field material instead.
@@ -155,6 +164,9 @@ private:
     bool nodeWasRebuilt_{false};
     // Held rather than found by walking the root's children: which child is which depends
     // on the order they happened to be created in.
+    std::vector<BoxShadow> shadows_;
+    std::vector<QSGGeometryNode *> shadowNodes_;
+    std::vector<WebOSShadowMaterial *> shadowMaterials_;
     QSGNode *backgroundNode_{nullptr};
     QSGNode *focusRing_{nullptr};
     // Owned by backgroundNode_ when it is a decoration node; null when the background is a
