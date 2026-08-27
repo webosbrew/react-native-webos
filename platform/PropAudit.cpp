@@ -1,0 +1,248 @@
+#include "PropAudit.h"
+
+#include <QtCore/QtGlobal>
+
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <string>
+
+namespace facebook::react::webos {
+
+namespace {
+
+// Why a prop is not reported as a gap.
+enum class Status {
+    Handled,        // the renderer reads it
+    Missing,        // it does not, and it should
+    NotApplicable,  // meaningless on a television, and saying so beats silence
+};
+
+struct Finding {
+    std::string component;
+    std::string prop;
+    Status status;
+
+    bool operator<(const Finding &o) const {
+        return component != o.component ? component < o.component : prop < o.prop;
+    }
+};
+
+// Deliberately leaked. The report runs from std::atexit, and an atexit handler registered
+// before a static is constructed runs AFTER that static's destructor - so a set with normal
+// storage duration is already destroyed by the time it would be printed, and the strings
+// come out as garbage. Never destroying it is the fix, and the process is ending anyway.
+std::set<Finding> &findings() {
+    static auto *set = new std::set<Finding>();
+    return *set;
+}
+
+void record(const char *component, const char *prop, Status status) {
+    if (status == Status::Handled) {
+        return;
+    }
+    findings().insert(Finding{component != nullptr ? component : "?", prop, status});
+}
+
+// Compares one field against the same field of a default-constructed instance. A field that
+// still holds its default was never set by the app, so it is not evidence of anything.
+#define AUDIT(field, status)                                    \
+    do {                                                        \
+        if (!(props.field == defaults.field)) {                 \
+            record(component, #field, status);                  \
+        }                                                       \
+    } while (false)
+
+}  // namespace
+
+bool propAuditEnabled() {
+    // Registered on first use rather than at a call site, so that the report happens
+    // however the process ends - the host target exits straight after --grab, and an app
+    // on a television is closed by SAM.
+    static const bool enabled = [] {
+        const bool on = qEnvironmentVariableIsSet("RN_WEBOS_PROPS");
+        if (on) {
+            std::atexit(reportPropAudit);
+        }
+        return on;
+    }();
+    return enabled;
+}
+
+void auditViewProps(const char *component, const ViewProps &props) {
+    static const ViewProps defaults{};
+
+    // Drawn.
+    AUDIT(backgroundColor, Status::Handled);
+    AUDIT(borderColors, Status::Handled);
+    AUDIT(borderRadii, Status::Handled);
+    AUDIT(boxShadow, Status::Handled);
+    AUDIT(backgroundImage, Status::Handled);
+    AUDIT(filter, Status::Handled);
+    AUDIT(shadowColor, Status::Handled);
+    AUDIT(shadowOffset, Status::Handled);
+    AUDIT(shadowOpacity, Status::Handled);
+    AUDIT(shadowRadius, Status::Handled);
+    AUDIT(opacity, Status::Handled);
+    AUDIT(transform, Status::Handled);
+    AUDIT(pointerEvents, Status::Handled);
+    AUDIT(collapsable, Status::Handled);
+    AUDIT(events, Status::Handled);
+
+    // Not drawn.
+    AUDIT(backfaceVisibility, Status::Missing);
+    AUDIT(backgroundPosition, Status::Missing);
+    AUDIT(backgroundRepeat, Status::Missing);
+    AUDIT(backgroundSize, Status::Missing);
+    AUDIT(borderCurves, Status::Missing);
+    AUDIT(borderStyles, Status::Missing);
+    AUDIT(collapsableChildren, Status::Missing);
+    AUDIT(cursor, Status::NotApplicable);  // a remote has no cursor to change
+    AUDIT(hitSlop, Status::Missing);
+    AUDIT(isolation, Status::Missing);
+    AUDIT(mixBlendMode, Status::Missing);
+    AUDIT(onLayout, Status::Missing);
+    AUDIT(outlineColor, Status::Missing);
+    AUDIT(outlineOffset, Status::Missing);
+    AUDIT(outlineStyle, Status::Missing);
+    AUDIT(outlineWidth, Status::Missing);
+    AUDIT(removeClippedSubviews, Status::Missing);
+    AUDIT(shouldRasterize, Status::Missing);
+    AUDIT(transformOrigin, Status::Missing);
+    AUDIT(zIndex, Status::Missing);
+
+    // Accessibility. `accessible` is what makes an app navigable by remote, so it earns its
+    // keep; the rest is unread.
+    AUDIT(accessible, Status::Handled);
+    AUDIT(accessibilityActions, Status::Missing);
+    AUDIT(accessibilityElementsHidden, Status::Missing);
+    AUDIT(accessibilityHint, Status::Missing);
+    AUDIT(accessibilityLabel, Status::Missing);
+    AUDIT(accessibilityLabelledBy, Status::Missing);
+    AUDIT(accessibilityLanguage, Status::Missing);
+    AUDIT(accessibilityLiveRegion, Status::Missing);
+    AUDIT(accessibilityOrder, Status::Missing);
+    AUDIT(accessibilityRole, Status::Missing);
+    AUDIT(accessibilityState, Status::Missing);
+    AUDIT(accessibilityValue, Status::Missing);
+    AUDIT(accessibilityViewIsModal, Status::Missing);
+    AUDIT(importantForAccessibility, Status::Missing);
+    AUDIT(onAccessibilityAction, Status::Missing);
+    AUDIT(onAccessibilityEscape, Status::Missing);
+    AUDIT(onAccessibilityTap, Status::Missing);
+    AUDIT(role, Status::Missing);
+    AUDIT(testId, Status::Missing);
+    AUDIT(accessibilityIgnoresInvertColors, Status::NotApplicable);
+    AUDIT(accessibilityLargeContentTitle, Status::NotApplicable);
+    AUDIT(accessibilityRespondsToUserInteraction, Status::NotApplicable);
+    AUDIT(accessibilityShowsLargeContentViewer, Status::NotApplicable);
+    AUDIT(accessibilityTraits, Status::NotApplicable);  // iOS's own spelling
+    AUDIT(onAccessibilityMagicTap, Status::NotApplicable);
+}
+
+void auditImageProps(const char *component, const ImageProps &props) {
+    static const ImageProps defaults{};
+
+    AUDIT(sources, Status::Handled);
+    AUDIT(resizeMode, Status::Handled);
+    AUDIT(tintColor, Status::Handled);
+    AUDIT(blurRadius, Status::Handled);
+
+    AUDIT(capInsets, Status::Missing);
+    AUDIT(defaultSource, Status::Missing);
+    AUDIT(fadeDuration, Status::Missing);
+    AUDIT(loadingIndicatorSource, Status::Missing);
+    AUDIT(overlayColor, Status::Missing);
+    AUDIT(shouldNotifyLoadEvents, Status::Missing);
+    AUDIT(internal_analyticTag, Status::NotApplicable);
+    AUDIT(progressiveRenderingEnabled, Status::NotApplicable);
+    AUDIT(resizeMethod, Status::NotApplicable);
+    AUDIT(resizeMultiplier, Status::NotApplicable);
+}
+
+void auditParagraphProps(const char *component, const ParagraphProps &props) {
+    static const ParagraphProps defaults{};
+
+    AUDIT(paragraphAttributes, Status::Handled);
+    AUDIT(isSelectable, Status::Missing);
+    AUDIT(onTextLayout, Status::Missing);
+}
+
+void auditScrollViewProps(const char *component, const ScrollViewProps &props) {
+    static const ScrollViewProps defaults{};
+
+    AUDIT(contentOffset, Status::Handled);
+    AUDIT(horizontal, Status::Handled);
+
+    AUDIT(automaticallyAdjustContentInsets, Status::Missing);
+    AUDIT(automaticallyAdjustKeyboardInsets, Status::Missing);
+    AUDIT(automaticallyAdjustsScrollIndicatorInsets, Status::Missing);
+    AUDIT(centerContent, Status::Missing);
+    AUDIT(contentInset, Status::Missing);
+    AUDIT(contentInsetAdjustmentBehavior, Status::Missing);
+    AUDIT(decelerationRate, Status::Missing);
+    AUDIT(directionalLockEnabled, Status::Missing);
+    AUDIT(disableIntervalMomentum, Status::Missing);
+    AUDIT(indicatorStyle, Status::Missing);
+    AUDIT(isInvertedVirtualizedList, Status::Missing);
+    AUDIT(keyboardDismissMode, Status::Missing);
+    AUDIT(maintainVisibleContentPosition, Status::Missing);
+    AUDIT(pagingEnabled, Status::Missing);
+    AUDIT(persistentScrollbar, Status::Missing);
+    AUDIT(scrollEnabled, Status::Missing);
+    AUDIT(scrollEventThrottle, Status::Missing);
+    AUDIT(scrollIndicatorInsets, Status::Missing);
+    AUDIT(scrollToOverflowEnabled, Status::Missing);
+    AUDIT(scrollsToTop, Status::Missing);
+    AUDIT(showsHorizontalScrollIndicator, Status::Missing);
+    AUDIT(showsVerticalScrollIndicator, Status::Missing);
+    AUDIT(snapToAlignment, Status::Missing);
+    AUDIT(snapToEnd, Status::Missing);
+    AUDIT(snapToInterval, Status::Missing);
+    AUDIT(snapToOffsets, Status::Missing);
+    AUDIT(snapToStart, Status::Missing);
+
+    // A television has no rubber band to stretch, no pinch to zoom, and no mouse whose
+    // drag could be cancelled. Named rather than left silent, so that nobody implements
+    // them and nobody wonders why they were skipped.
+    AUDIT(alwaysBounceHorizontal, Status::NotApplicable);
+    AUDIT(alwaysBounceVertical, Status::NotApplicable);
+    AUDIT(bounces, Status::NotApplicable);
+    AUDIT(bouncesZoom, Status::NotApplicable);
+    AUDIT(canCancelContentTouches, Status::NotApplicable);
+    AUDIT(endDraggingSensitivityMultiplier, Status::NotApplicable);
+    AUDIT(maximumZoomScale, Status::NotApplicable);
+    AUDIT(minimumZoomScale, Status::NotApplicable);
+    AUDIT(pinchGestureEnabled, Status::NotApplicable);
+    AUDIT(zoomScale, Status::NotApplicable);
+}
+
+void reportPropAudit() {
+    if (!propAuditEnabled() || findings().empty()) {
+        return;
+    }
+    std::map<Status, int> counts;
+    for (const Finding &finding : findings()) {
+        ++counts[finding.status];
+    }
+
+    fprintf(stderr, "\n[props] %d set by the app and not implemented",
+            counts[Status::Missing]);
+    if (counts[Status::NotApplicable] > 0) {
+        fprintf(stderr, ", %d not applicable to this platform",
+                counts[Status::NotApplicable]);
+    }
+    fprintf(stderr, "\n");
+
+    for (const Finding &finding : findings()) {
+        const char *note = finding.status == Status::NotApplicable
+                                   ? " (not applicable on a television)"
+                                   : "";
+        fprintf(stderr, "[props] %s: %s%s\n", finding.component.c_str(),
+                finding.prop.c_str(), note);
+    }
+    fflush(stderr);
+}
+
+}  // namespace facebook::react::webos

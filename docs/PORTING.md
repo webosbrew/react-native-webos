@@ -1662,6 +1662,50 @@ there, this stops being hard.
 `isolation: isolate` is meaningless until blending exists - it bounds a stacking context so
 that blending cannot reach further up, and there is nothing yet for it to bound.
 
+## Asking the app what it wanted
+
+There was a check for unimplemented *components* - `RN_WEBOS_COMPONENTS=1` prints
+`plain view for <X>` when one falls back to a plain view - and nothing for props. Props are
+where the gaps are: a component either exists or it does not, but a component can exist and
+quietly ignore two thirds of what is set on it.
+
+Reading the source to find those does not work well. Grepping `platform/` for a prop name
+matches comments as readily as code, so it over-reports - every "N of M props" figure
+produced that way is an upper bound. Worse, it cannot see the case that matters most: an app
+using a prop nobody thought to look for.
+
+`PropAudit` asks the app instead. For every mounted view it compares the props against a
+**default-constructed instance of the same type**; anything that differs is something the
+app deliberately set. That is checked against an explicit table of what this platform reads,
+and anything set-but-not-read is reported once per component and prop:
+
+    [props] 9 set by the app and not implemented, 1 not applicable to this platform
+    [props] Image: zIndex
+    [props] ScrollView: alwaysBounceVertical (not applicable on a television)
+    [props] ScrollView: keyboardDismissMode
+    [props] View: accessibilityState
+
+The table is written by hand, because there is no way to observe "the renderer read this
+field". That is a small maintenance cost with a useful property: implementing a prop means
+**deleting** a line, and a line that should have been deleted shows up as a prop reported
+missing when it is not.
+
+Three states, not two. `NotApplicable` is for props a television cannot honour - `bounces`,
+`pinchGestureEnabled`, `cursor` - and naming them is the point: it stops someone
+implementing them and stops the next person wondering why they were skipped.
+
+**What it found immediately.** `accessibilityState` is set by every single example in this
+repository, and `onLayout` by most - both of which had been filed as low-priority work
+because a static scan gives no sense of how often anything is used. `zIndex` shows up in the
+navigation example, where sibling paint order actually matters. That reordering is the
+point of the tool.
+
+**One trap in writing it**, worth knowing because it produces convincing nonsense: the
+report runs from `std::atexit`, and an atexit handler registered *before* a static is
+constructed runs *after* that static's destructor. The findings container therefore has to
+outlive normal static destruction - it is deliberately leaked - or the report prints
+garbage component names read out of freed memory.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

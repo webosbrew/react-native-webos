@@ -2,6 +2,7 @@
 
 #include <QtCore/QtGlobal>
 #include <cstdio>
+#include "PropAudit.h"
 #include "Startup.h"
 
 #include "WebOSImageView.h"
@@ -124,6 +125,25 @@ void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView)
             std::static_pointer_cast<const ViewEventEmitter>(shadowView.eventEmitter));
     if (const auto *props = dynamic_cast<const ViewProps *>(shadowView.props.get())) {
         view->applyProps(*props);
+        if (propAuditEnabled()) {
+            auditViewProps(shadowView.componentName, *props);
+        }
+    }
+
+    // The per-component props, audited where they are already being cast. Each is only
+    // reached for the component that actually carries it.
+    if (propAuditEnabled()) {
+        if (const auto *image = dynamic_cast<const ImageProps *>(shadowView.props.get())) {
+            auditImageProps(shadowView.componentName, *image);
+        }
+        if (const auto *paragraph =
+                    dynamic_cast<const ParagraphProps *>(shadowView.props.get())) {
+            auditParagraphProps(shadowView.componentName, *paragraph);
+        }
+        if (const auto *scroll =
+                    dynamic_cast<const ScrollViewProps *>(shadowView.props.get())) {
+            auditScrollViewProps(shadowView.componentName, *scroll);
+        }
     }
 
     if (auto *modal = dynamic_cast<WebOSModalView *>(view)) {
