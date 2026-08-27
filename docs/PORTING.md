@@ -1412,12 +1412,38 @@ stencil-clip crash lives.
 **tintColor** is `CompositionMode_SourceIn` with the colour, which replaces every channel
 and keeps the alpha - the operation that makes one white icon usable at any colour.
 
-**blurRadius** is a box blur run three times, which is what every platform's blurRadius
-approximates. It keeps a running sum along each line, so the cost is one add and one
-subtract per pixel whatever the radius is. The first version re-summed the window at every
-pixel, which is imperceptible on a 64-pixel icon and takes seconds on a full-screen image -
-which is precisely what a blurred backdrop is. Edges clamp rather than reading transparent,
-so an image that runs to its own border does not darken there.
+**blurRadius** is nine taps in a 3x3 binomial grid spaced by the radius, in one pass. A true
+Gaussian is separable and wants two passes through a render target, which from C++ means an
+FBO of this port's own; nine taps is what fits in one pass without one, and at the radii
+interfaces actually use - a scrim behind text, a de-emphasised backdrop - the difference is
+not visible. It is a fixed cost per pixel however large the radius, which the CPU version
+was not. The texture clamps at its edges, so an image that runs to its own border does not
+darken there.
+
+These began as a pass over `QImage` scanlines on the CPU and were moved to a scene graph
+material, which is where effects belong: an armv7 core doing per-pixel work on a 1080p image
+while the GPU that is about to draw it sits idle is the wrong trade, and a CPU result does
+not compose with a renderer made of scene graph nodes. `WebOSImageMaterial` is a
+`QSGMaterial` with a GLSL ES 1.00 shader, and the image view draws a `QSGGeometryNode` with
+it rather than a `QSGSimpleTextureNode`. Changing a tint or a radius now costs a uniform
+rather than an upload.
+
+**Which needed the NDK's Qt config to be corrected.** The NDK's Qt was built without
+OpenGL - `QT_FEATURE_opengl -1` and `#define QT_NO_OPENGL` in its own qtgui-config.h - and
+this build uses the NDK only for headers, so every OpenGL declaration in QSGMaterialShader
+was compiled out: `vertexShader()`, `fragmentShader()` and `program()` all vanish, and
+overriding them fails to compile. The television's Qt is nothing of the sort. Its
+libQt5Quick exports `QSGMaterialShader::vertexShader`, `::fragmentShader` and `::compile`,
+and its libQt5Gui exports the QOpenGLShaderProgram class entire - 504 symbols. So
+`qt5/config/QtGui/qtgui-config.h` corrects three things and `#include_next`s the rest:
+the feature, the QT_NO_ macro that guards every OpenGL header, and `QT_OPENGL_ES_2`, which
+`qopengl.h` branches on and without which it reaches for a desktop `GL/gl.h` the sysroot
+does not have. It also has to be searched *before* the NDK's, which means a plain include
+directory rather than another `-isystem` - GCC searches every `-I` first.
+
+`webosbrew-ipk-verify` then says the material links on every firmware from webOS 2.2.3
+upward. `QSGMaterialShader` is missing only on webOS 1.2 and 1.4, which are Qt 5.0 and 5.2
+and were never reachable anyway.
 
 **Qt has three blurs and none of them is reachable.** `qt_blurImage()` is exported by
 libQt5Widgets alone - zero symbols in Gui or Quick - and is private API besides;

@@ -8,11 +8,9 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QString>
 #include <QtCore/QUrl>
-#include <QtGui/QPainter>
 
 #include <react/renderer/graphics/ColorComponents.h>
 #include <QtQuick/QQuickWindow>
-#include <QtQuick/QSGSimpleTextureNode>
 
 #include <algorithm>
 #include <vector>
@@ -22,9 +20,6 @@ namespace facebook::react::webos {
 
 WebOSImageView::WebOSImageView(QQuickItem *parent) : WebOSView(parent) {}
 
-// A box blur run three times, which is the standard approximation of a Gaussian and is
-// what every platform's blurRadius is in practice. Three passes because two still show
-// their corners at a large radius and four cost more than they improve.
 namespace {
 
 // A local copy, as WebOSTextInputView also keeps: the one in WebOSView.cpp is in an
@@ -38,77 +33,7 @@ QColor toQColor(const SharedColor &color) {
                             components.alpha);
 }
 
-QImage blurred(const QImage &source, int radius) {
-    if (radius <= 0 || source.isNull()) {
-        return source;
-    }
-    QImage image = source.convertToFormat(QImage::Format_ARGB32);
-    const int width = image.width();
-    const int height = image.height();
-    if (width == 0 || height == 0) {
-        return image;
-    }
-    QImage scratch(width, height, QImage::Format_ARGB32);
-
-    // A running sum, so the cost is one add and one subtract per pixel whatever the radius
-    // is. The naive form - re-summing the window at every pixel - is fine on an icon and
-    // takes seconds on a full-screen image, which is exactly the case a blurred backdrop
-    // is used for.
-    const auto pass = [radius](const QImage &in, QImage &out, int length, int lines,
-                               bool horizontal) {
-        const int window = radius * 2 + 1;
-        std::vector<int> a(length), r(length), g(length), b(length);
-        for (int line = 0; line < lines; ++line) {
-            for (int i = 0; i < length; ++i) {
-                const QRgb px = horizontal ? reinterpret_cast<const QRgb *>(in.constScanLine(line))[i]
-                                           : reinterpret_cast<const QRgb *>(in.constScanLine(i))[line];
-                a[i] = qAlpha(px); r[i] = qRed(px); g[i] = qGreen(px); b[i] = qBlue(px);
-            }
-            int sa = 0, sr = 0, sg = 0, sb = 0;
-            // Edges are clamped rather than treated as transparent, which is what keeps a
-            // blur from darkening the border of an image that runs to its own edge.
-            for (int k = -radius; k <= radius; ++k) {
-                const int j = std::clamp(k, 0, length - 1);
-                sa += a[j]; sr += r[j]; sg += g[j]; sb += b[j];
-            }
-            for (int i = 0; i < length; ++i) {
-                const QRgb avg = qRgba(sr / window, sg / window, sb / window, sa / window);
-                if (horizontal) {
-                    reinterpret_cast<QRgb *>(out.scanLine(line))[i] = avg;
-                } else {
-                    reinterpret_cast<QRgb *>(out.scanLine(i))[line] = avg;
-                }
-                const int add = std::clamp(i + radius + 1, 0, length - 1);
-                const int drop = std::clamp(i - radius, 0, length - 1);
-                sa += a[add] - a[drop]; sr += r[add] - r[drop];
-                sg += g[add] - g[drop]; sb += b[add] - b[drop];
-            }
-        }
-    };
-
-    // Three passes, which is the standard approximation of a Gaussian: two still show
-    // their corners at a large radius and four cost more than they improve.
-    for (int i = 0; i < 3; ++i) {
-        pass(image, scratch, width, height, true);
-        pass(scratch, image, height, width, false);
-    }
-    return image;
-}
-
 }  // namespace
-
-// tintColor replaces every colour while keeping the alpha, which is what makes a
-// single-colour icon usable at more than one colour. SourceIn is exactly that operation.
-QImage WebOSImageView::effectsApplied(const QImage &source) const {
-    QImage image = blurred(source, static_cast<int>(blurRadius_));
-    if (tintColor_.isValid() && tintColor_.alpha() != 0) {
-        image = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-        QPainter painter(&image);
-        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(image.rect(), tintColor_);
-    }
-    return image;
-}
 
 void WebOSImageView::applyImageProps(const ImageProps &props) {
     resizeMode_ = props.resizeMode;
@@ -232,23 +157,46 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
     }
 
     if (imageNode_ == nullptr) {
-        imageNode_ = new QSGSimpleTextureNode();
-        imageNode_->setOwnsTexture(true);
-        imageNode_->setFiltering(QSGTexture::Linear);
+        imageNode_ = new QSGGeometryNode();
+        auto *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_TexturedPoint2D(), 4);
+        geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+        imageNode_->setGeometry(geometry);
+        imageNode_->setFlag(QSGNode::OwnsGeometry, true);
+
+        material_ = new WebOSImageMaterial();
+        imageNode_->setMaterial(material_);
+        imageNode_->setFlag(QSGNode::OwnsMaterial, true);
+
         insertContentNode(root, imageNode_);
         imageDirty_ = true;
     }
 
     if (imageDirty_) {
-        imageNode_->setTexture(window()->createTextureFromImage(effectsApplied(image_)));
+        // The texture is the image as it was decoded. Nothing is baked into it, so
+        // changing a tint or a radius costs an upload of nothing and a uniform.
+        texture_.reset(window()->createTextureFromImage(image_));
+        material_->setTexture(texture_.get());
         imageDirty_ = false;
     }
+
+    material_->setTint(tintColor_);
+    material_->setBlurRadius(blurRadius_);
+    imageNode_->markDirty(QSGNode::DirtyMaterial);
 
     QRectF target;
     QRectF source;
     computeGeometry(target, source);
-    imageNode_->setRect(target);
-    imageNode_->setSourceRect(source);
+
+    // Texture coordinates are the source rectangle scaled into 0..1.
+    const QSize textureSize = texture_ ? texture_->textureSize() : QSize();
+    QRectF uv(0, 0, 1, 1);
+    if (!textureSize.isEmpty()) {
+        uv = QRectF(source.x() / textureSize.width(), source.y() / textureSize.height(),
+                    source.width() / textureSize.width(),
+                    source.height() / textureSize.height());
+    }
+    QSGGeometry::updateTexturedRectGeometry(imageNode_->geometry(), target, uv);
+    imageNode_->markDirty(QSGNode::DirtyGeometry);
     return root;
 }
 

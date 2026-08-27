@@ -20,6 +20,8 @@
 //   ./build-host/host/rn-host --bundle build/bundle/example/bundle.webos.js
 //
 #include <QtCore/QCommandLineParser>
+#include <QtCore/QTimer>
+#include <QtGui/QImage>
 #include <QtCore/QFileInfo>
 #include <QtGui/QGuiApplication>
 #include <QtQuick/QQuickItem>
@@ -54,6 +56,15 @@ int main(int argc, char *argv[]) {
     parser.addOption(serverOption);
     parser.addOption(entryOption);
     parser.addOption(sizeOption);
+    // Grabbing the window is how this target proves what it drew. Effects now live in
+    // scene graph materials, so there is no QImage to inspect on the way past - the only
+    // honest check is the rendered frame, and on a headless or Wayland desktop no external
+    // screenshot tool can reach it.
+    const QCommandLineOption grabOption("grab", "Save a PNG of the window and exit.", "path");
+    const QCommandLineOption grabAfterOption("grab-after", "Milliseconds to wait first.",
+                                             "ms", QStringLiteral("2000"));
+    parser.addOption(grabOption);
+    parser.addOption(grabAfterOption);
     parser.process(app);
 
     const QStringList wh = parser.value(sizeOption).split(QLatin1Char('x'));
@@ -109,6 +120,22 @@ int main(int argc, char *argv[]) {
     // The same surface name the television starts, so an app needs no host-specific entry.
     host.startSurface("WebOSExample", width, height);
     host.enableFastRefresh();
+
+    if (parser.isSet(grabOption)) {
+        const QString path = parser.value(grabOption);
+        QTimer::singleShot(parser.value(grabAfterOption).toInt(), &window, [&window, path]() {
+            // grabWindow renders the scene into an image, which is the material's real
+            // output rather than anything on the way to it.
+            const QImage frame = window.grabWindow();
+            if (frame.save(path)) {
+                fprintf(stderr, "[host] grabbed %dx%d to %s\n", frame.width(), frame.height(),
+                        qPrintable(path));
+            } else {
+                fprintf(stderr, "[host] could not write %s\n", qPrintable(path));
+            }
+            QCoreApplication::quit();
+        });
+    }
 
     return app.exec();
 }

@@ -17,7 +17,11 @@
 #include <react/renderer/components/image/ImageProps.h>
 
 #include <QtGui/QImage>
-#include <QtQuick/QSGSimpleTextureNode>
+#include <QtQuick/QSGGeometryNode>
+
+#include <memory>
+
+#include "WebOSImageMaterial.h"
 
 namespace facebook::react::webos {
 
@@ -37,17 +41,16 @@ private:
 
     QImage image_;
     // See WebOSView::focusRing_ for why child nodes are held rather than looked up.
-    QSGSimpleTextureNode *imageNode_{nullptr};
+    // A geometry node rather than QSGSimpleTextureNode, because the effects live in the
+    // material and a simple texture node owns its own.
+    QSGGeometryNode *imageNode_{nullptr};
+    WebOSImageMaterial *material_{nullptr};
+    std::unique_ptr<QSGTexture> texture_;
     std::string uri_;
     ImageResizeMode resizeMode_{ImageResizeMode::Stretch};
 
-    // tintColor and blurRadius, applied to the decoded image rather than to the texture.
-    // Both are cheap enough at a television's image sizes and neither needs a shader, which
-    // matters here: Qt 5.12's scene graph has no post-processing pass a QQuickItem can join
-    // without becoming a layer, and layers on this hardware are where the stencil-clip
-    // crash lives.
-    QImage effectsApplied(const QImage &source) const;
-
+    // tintColor and blurRadius are the material's, not this view's - see
+    // WebOSImageMaterial. Kept here only to hand over and to notice a change.
     QColor tintColor_;
     qreal blurRadius_{0};
     bool imageDirty_{true};

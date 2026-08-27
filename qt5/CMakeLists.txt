@@ -256,10 +256,16 @@ target_include_directories(qt5-headers SYSTEM INTERFACE
         "${_qtmultimedia_include}/include/QtMultimedia"
         "${_qtdeclarative_include}/include/QtQml"
         "${_qtdeclarative_include}/include/QtQuick"
-        # configure writes these two, and it is not being run - see config/.
-        "${CMAKE_CURRENT_SOURCE_DIR}/config"
         # webos_shell.h, which is this directory's own
         "${CMAKE_CURRENT_SOURCE_DIR}")
+# configure writes these, and it is not being run - see config/.
+#
+# BEFORE, and deliberately not SYSTEM: config/QtGui/qtgui-config.h has to be found ahead of
+# the NDK's own, and every Qt directory here is a -isystem path. GCC searches every -I
+# before any -isystem, so a plain include directory is what puts ours first - and
+# #include_next inside it then still reaches the NDK's for everything it does not correct.
+target_include_directories(qt5-headers BEFORE INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/config")
+
 target_compile_definitions(qt5-headers INTERFACE ${Qt5Core_DEFINITIONS} ${Qt5Gui_DEFINITIONS})
 # QT_NO_KEYWORDS, because Qt and React Native both want the word `emit`.
 #
