@@ -1911,6 +1911,48 @@ baggage.
 `QChar::toUpper()` per character is inline and older than all of them, so the audit list did
 not grow.
 
+## A caret a remote can move, and why there is no selection
+
+The caret was always drawn at the end of the text, because that is the only place it could
+be: typing appended, backspace took from the end, and nothing moved it. Now it is an index,
+and the arrow keys move it.
+
+**The interaction is "caret first, focus escapes at the boundary".** Left and right move
+within the field; at either end the key is declined and the focus manager moves the
+highlight out of it. Up and down do the same between lines in a multiline box. There is no
+mode to enter or leave, and no key the viewer has to learn - pressing right repeatedly walks
+to the end of the field and then out of it, which is what a television text field does
+everywhere.
+
+That needed a hook, because `FocusManager` sees keys first - it has to, since directional
+keys are what make an ordinary React Native app navigable by remote. `WebOSView` now has
+`handleFocusKey`, offered to the focused view before the manager acts, and every view but
+this one declines.
+
+**Enter goes through the same hook, and that fixed a bug nobody had noticed.** The focus
+manager treats Enter as "activate what is focused", which is right for a `<Pressable>` and
+wrong for a text field - and because it consumed the key first, a multiline box could never
+take a newline and **`onSubmitEditing` could never fire at all**. The field claims Enter now
+and decides for itself: a newline when `submitBehavior` says so or the box is multiline, a
+submit otherwise.
+
+Moving up or down keeps the caret's horizontal position rather than jumping to the start of
+the line, which is what a caret does in every text box - `QTextLine::cursorToX` on the way
+out and `xToCursor` on the way in.
+
+### Selection is deliberately absent
+
+A selection needs a gesture, and a remote has none to spare. There is no shift key to hold
+with an arrow, no drag over glyphs, and no long-press convention for text on a television.
+React Native's `selection` prop is not in the shared props either - it is a platform command
+on iOS and Android - so nothing arrives from JavaScript to render even if there were a way
+to show it.
+
+So `selectionColor` serves as the caret colour when `cursorColor` is absent, which is what
+an app written for Android expects, and text selection is not implemented rather than being
+half-implemented behind a gesture nobody would find. If it is ever wanted, the honest
+starting point is deciding what the viewer would press - not what the renderer would draw.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

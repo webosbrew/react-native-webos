@@ -78,6 +78,16 @@ public:
     // resting on a control nobody can see is a remote that appears to have stopped working.
     // isVisible() accounts for ancestors, so hiding a screen hides everything in it.
     bool isFocusable() const { return focusable_ && isVisible(); }
+
+    // Offered a key before the focus manager acts on it. Returning true keeps the key: a
+    // text field uses this to move its caret, and lets go at the ends so that the next
+    // press leaves the field. Every other view declines.
+    //
+    // Enter goes through here too. The focus manager treats Enter as "activate what is
+    // focused", which is right for a button and wrong for a text field - a multiline box
+    // wants a newline and a single-line one wants to submit, and neither can happen if the
+    // key is consumed before the field sees it.
+    virtual bool handleFocusKey(const std::string &) { return false; }
     void setFocused(bool focused);
     bool isFocused() const { return focused_; }
 

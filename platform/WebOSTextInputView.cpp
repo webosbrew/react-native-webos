@@ -134,6 +134,76 @@ QString WebOSTextInputView::capitalized(const QString &incoming) const {
 // Where the caret sits within the laid-out text. Asking the layout rather than measuring a
 // substring is what makes this correct on a wrapped line: the caret after the last
 // character of a wrapped word belongs at the end of that line, not the start of the next.
+void WebOSTextInputView::buildLayout(QTextLayout &layout, qreal contentWidth) const {
+    QTextOption option = layout.textOption();
+    option.setWrapMode(multiline_ ? QTextOption::WrapAtWordBoundaryOrAnywhere
+                                  : QTextOption::NoWrap);
+    layout.setTextOption(option);
+    layoutText(layout, multiline_ ? contentWidth : 1.0e7, multiline_ ? maximumNumberOfLines_ : 1,
+               textAttributes_.alignment.value_or(TextAlignment::Natural));
+}
+
+// Where the caret lands one line up or down, keeping its horizontal position - the way a
+// caret behaves in every text box, rather than jumping to the start of the next line.
+int WebOSTextInputView::caretLineDelta(int delta) const {
+    const QMarginsF &insets = contentInsets();
+    const qreal contentWidth = std::max(0.0, width() - insets.left() - insets.right());
+    QTextLayout layout(displayText(), fontFor(textAttributes_));
+    buildLayout(layout, contentWidth);
+    if (layout.lineCount() == 0) {
+        return caret_;
+    }
+    const QTextLine line = layout.lineForTextPosition(caret_);
+    if (!line.isValid()) {
+        return caret_;
+    }
+    const int target = line.lineNumber() + delta;
+    if (target < 0 || target >= layout.lineCount()) {
+        return -1;  // no line that way: let the key move focus instead
+    }
+    const qreal x = line.cursorToX(caret_);
+    return layout.lineAt(target).xToCursor(x);
+}
+
+bool WebOSTextInputView::handleFocusKey(const std::string &key) {
+    if (!isFocused()) {
+        return false;
+    }
+    const int length = text_.length();
+
+    // Enter belongs to the field, not to the focus manager's "activate this" - otherwise a
+    // multiline box can never take a newline and onSubmitEditing never fires at all.
+    if (key == "Enter") {
+        if (!canEdit()) {
+            return false;
+        }
+        applySubmit();
+        return true;
+    }
+    if (key == "ArrowLeft") {
+        if (caret_ <= 0) {
+            return false;
+        }
+        --caret_;
+    } else if (key == "ArrowRight") {
+        if (caret_ >= length) {
+            return false;
+        }
+        ++caret_;
+    } else if (multiline_ && (key == "ArrowUp" || key == "ArrowDown")) {
+        const int moved = caretLineDelta(key == "ArrowUp" ? -1 : 1);
+        if (moved < 0) {
+            return false;
+        }
+        caret_ = std::clamp(moved, 0, length);
+    } else {
+        return false;
+    }
+    textDirty_ = true;
+    update();
+    return true;
+}
+
 QPointF WebOSTextInputView::caretPosition(const QTextLayout &layout, int position) const {
     if (layout.lineCount() == 0) {
         return {};
@@ -184,13 +254,46 @@ QString WebOSTextInputView::displayText() const {
     return shown;
 }
 
+// What Enter does, in one place - it arrives by two routes, from the focus manager and
+// from an ordinary key event, and they must not disagree.
+void WebOSTextInputView::applySubmit() {
+    switch (effectiveSubmitBehavior()) {
+        case SubmitBehavior::Newline:
+            appendTyped(QStringLiteral("\n"));
+            break;
+        case SubmitBehavior::BlurAndSubmit:
+            if (const auto *events = emitter()) {
+                events->onSubmitEditing(text_.toStdString());
+            }
+            setFocused(false);
+            break;
+        case SubmitBehavior::Submit:
+        case SubmitBehavior::Default:
+            if (const auto *events = emitter()) {
+                events->onSubmitEditing(text_.toStdString());
+            }
+            break;
+    }
+}
+
 // One place where typed text becomes stored text, so that autoCapitalize and maxLength
 // cannot be applied on one path and forgotten on another.
 void WebOSTextInputView::appendTyped(const QString &incoming) {
-    QString next = text_ + capitalized(incoming);
-    if (maxLength_ >= 0 && next.length() > maxLength_) {
-        next.truncate(maxLength_);
+    const QString piece = capitalized(incoming);
+    if (maxLength_ >= 0 && text_.length() + piece.length() > maxLength_) {
+        const int room = maxLength_ - text_.length();
+        if (room <= 0) {
+            return;
+        }
+        QString next = text_;
+        next.insert(caret_, piece.left(room));
+        caret_ += room;
+        setText(next, true);
+        return;
     }
+    QString next = text_;
+    next.insert(caret_, piece);
+    caret_ += piece.length();
     setText(next, true);
 }
 
@@ -199,6 +302,7 @@ void WebOSTextInputView::setText(const QString &text, bool notify) {
         return;
     }
     text_ = text;
+    caret_ = std::clamp(caret_, 0, text_.length());
     textDirty_ = true;
     update();
     if (notify) {
@@ -276,30 +380,19 @@ void WebOSTextInputView::keyPressEvent(QKeyEvent *event) {
 
     switch (event->key()) {
         case Qt::Key_Backspace:
-            if (!text_.isEmpty()) {
-                setText(text_.left(text_.length() - 1), true);
+            // Deletes what is before the caret, not what is at the end - the difference
+            // only shows once the caret can move, which it now can.
+            if (caret_ > 0) {
+                QString next = text_;
+                next.remove(caret_ - 1, 1);
+                --caret_;
+                setText(next, true);
             }
             event->accept();
             return;
         case Qt::Key_Return:
         case Qt::Key_Enter:
-            switch (effectiveSubmitBehavior()) {
-                case SubmitBehavior::Newline:
-                    setText(text_ + QLatin1Char('\n'), true);
-                    break;
-                case SubmitBehavior::BlurAndSubmit:
-                    if (const auto *events = emitter()) {
-                        events->onSubmitEditing(text_.toStdString());
-                    }
-                    setFocused(false);
-                    break;
-                case SubmitBehavior::Submit:
-                case SubmitBehavior::Default:
-                    if (const auto *events = emitter()) {
-                        events->onSubmitEditing(text_.toStdString());
-                    }
-                    break;
-            }
+            applySubmit();
             event->accept();
             return;
         default:
@@ -391,7 +484,9 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
         // The caret, drawn only while this input has focus - on a television the focus
         // ring says which field is active, and the caret says where the next letter goes.
         if (isFocused()) {
-            const int caretIndex = isPlaceholder ? 0 : (text_ + preedit_).length();
+            // preedit sits at the caret while the on-screen keyboard is composing, so the
+            // caret shows at the end of what is being composed.
+            const int caretIndex = isPlaceholder ? 0 : caret_ + preedit_.length();
             const QPointF caret = caretPosition(layout, caretIndex);
             // Typing past the bottom of a multiline box scrolls it, which is the only way
             // a box with more text than height stays usable.

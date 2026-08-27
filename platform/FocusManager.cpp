@@ -428,6 +428,16 @@ void FocusManager::activate() {
 }
 
 bool FocusManager::handleKey(const std::string &key) {
+    // The focused view gets first refusal on everything. A <TextInput> moves its caret
+    // with left and right and takes Enter for a newline or a submit; it declines at the
+    // ends, which is what lets one arrow key mean "move within this field" and then
+    // "leave this field" with no mode the viewer has to know about.
+    if (auto *focused = viewForTag(focusedTag_)) {
+        if (focused->handleFocusKey(key)) {
+            return true;
+        }
+    }
+
     if (key == "Enter") {
         if (focusedTag_ == 0) {
             return false;

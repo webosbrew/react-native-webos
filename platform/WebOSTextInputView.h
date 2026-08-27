@@ -33,6 +33,11 @@ public:
     // follows it rather than waiting for a separate tap.
     void setFocused(bool focused);
 
+    // Left and right move the caret; up and down move between lines in a multiline box.
+    // Declined at the ends, so the key falls through to the focus manager and the viewer
+    // leaves the field.
+    bool handleFocusKey(const std::string &key) override;
+
 protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
     void inputMethodEvent(QInputMethodEvent *event) override;
@@ -43,6 +48,7 @@ protected:
 private:
     void setText(const QString &text, bool notify);
     void appendTyped(const QString &incoming);
+    void applySubmit();
     const WebOSTextInputEventEmitter *emitter() const;
     QString displayText() const;
     // Where the caret sits, in content coordinates, given a laid-out text.
@@ -53,6 +59,10 @@ private:
     SubmitBehavior effectiveSubmitBehavior() const;
     // autoCapitalize, applied to text about to be appended.
     QString capitalized(const QString &incoming) const;
+    // Builds the layout the way the paint pass does, so that caret arithmetic outside
+    // updatePaintNode agrees with what is on screen.
+    void buildLayout(QTextLayout &layout, qreal contentWidth) const;
+    int caretLineDelta(int delta) const;
     bool canEdit() const { return editable_ && !readOnly_; }
 
     QString text_;
@@ -70,6 +80,9 @@ private:
     int maximumNumberOfLines_{0};
     // How far the content is scrolled up, so that a caret past the bottom stays visible.
     qreal scrollOffset_{0};
+    // Where the next character goes, as an index into text_. There is no selection: see
+    // docs/PORTING.md for why a remote has no gesture for one.
+    int caret_{0};
     // readOnly and editable are two spellings of the same thing; either one being false
     // means the viewer cannot type.
     bool readOnly_{false};
