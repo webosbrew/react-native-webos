@@ -1401,6 +1401,37 @@ The export and the window id were proven before any of Fabric was involved, by a
 probe - Qt and libhelpers, no React Native. That probe was removed once the real thing
 worked, so this paragraph is the record of it and `probes/` is not.
 
+## Image effects
+
+`WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and
+`blurRadius` did nothing. Both are now applied to the decoded image before it becomes a
+texture, rather than to the texture: Qt 5.12's scene graph offers no post-processing pass a
+`QQuickItem` can join without becoming a layer, and layers on this hardware are where the
+stencil-clip crash lives.
+
+**tintColor** is `CompositionMode_SourceIn` with the colour, which replaces every channel
+and keeps the alpha - the operation that makes one white icon usable at any colour.
+
+**blurRadius** is a box blur run three times, which is what every platform's blurRadius
+approximates. It keeps a running sum along each line, so the cost is one add and one
+subtract per pixel whatever the radius is. The first version re-summed the window at every
+pixel, which is imperceptible on a 64-pixel icon and takes seconds on a full-screen image -
+which is precisely what a blurred backdrop is. Edges clamp rather than reading transparent,
+so an image that runs to its own border does not darken there.
+
+Verified on the pixels rather than by eye, with four images through the same view:
+
+| | centre rgba | distinct alphas |
+|---|---|---|
+| plain | (80,200,120,255) | 2 |
+| `tintColor="#ff4444"` | (255,68,68,255) | 2 |
+| `blurRadius={6}` | (80,200,120,255) | 169 |
+| tint `#44aaff` + `blurRadius={4}` | (68,170,255,255) | 138 |
+
+Tint reproduces the requested colour exactly and leaves alpha alone; blur turns two hard
+edges into a gradient; the two compose. Still unimplemented from `ImageProps`:
+`overlayColor`, `fadeDuration`, `resizeMultiplier` and `capInsets`.
+
 ## Metro's own asset URLs, broken by Metro's own URL parsing
 
 RNTester rendered with holes in it - no icons in the tab bar, an empty box where the header

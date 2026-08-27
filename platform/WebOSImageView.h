@@ -40,6 +40,16 @@ private:
     QSGSimpleTextureNode *imageNode_{nullptr};
     std::string uri_;
     ImageResizeMode resizeMode_{ImageResizeMode::Stretch};
+
+    // tintColor and blurRadius, applied to the decoded image rather than to the texture.
+    // Both are cheap enough at a television's image sizes and neither needs a shader, which
+    // matters here: Qt 5.12's scene graph has no post-processing pass a QQuickItem can join
+    // without becoming a layer, and layers on this hardware are where the stencil-clip
+    // crash lives.
+    QImage effectsApplied(const QImage &source) const;
+
+    QColor tintColor_;
+    qreal blurRadius_{0};
     bool imageDirty_{true};
 };
 
