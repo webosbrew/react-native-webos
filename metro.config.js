@@ -18,9 +18,48 @@ const RN_TESTER = path.resolve(
 );
 const haveRnTester = fs.existsSync(RN_TESTER);
 
+// Metro's own asset URLs escape the project, and its own URL parsing then breaks them.
+//
+// An asset's URL is `/assets/<path from the project root>`, so an asset outside the project
+// - RNTester's are, because rn-tester is a checkout beside this repo - gets a URL full of
+// `..`:
+//
+//     /assets/../../../../rn-src/packages/rn-tester/js/assets/search-icon.png
+//
+// The WHATWG URL parser collapses those segments before routing, so the path arrives as
+// `/tmp/...` or `/home/...`, no longer begins with `/assets/`, and Metro's asset handler
+// never sees it. Connect answers "Cannot GET" and every icon in the gallery is missing -
+// 25 of them on one page.
+//
+// The alternative fix is to move the project root up to a directory containing both trees,
+// which is what a monorepo does. That would change what every bundle entry is named -
+// `-p bundleEntry=example-rntester/index` becomes a path through the parent - for the sake
+// of one example's icons. This serves the collapsed URLs instead, and only for a file that
+// is genuinely inside a watch folder and genuinely an image.
+function serveEscapedAssets(middleware) {
+    const imageTypes = {
+        '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+        '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
+    };
+
+    return (req, res, next) => {
+        const filePath = decodeURIComponent((req.url || '').split('?')[0]);
+        const type = imageTypes[path.extname(filePath).toLowerCase()];
+        const insideWatchFolder =
+            haveRnTester && path.resolve(filePath).startsWith(RN_TESTER + path.sep);
+
+        if (!type || !insideWatchFolder || !fs.existsSync(filePath)) {
+            return middleware(req, res, next);
+        }
+        res.setHeader('Content-Type', type);
+        fs.createReadStream(filePath).pipe(res);
+    };
+}
+
 const config = {
     // Metro only reads files under the project root unless told otherwise.
     watchFolders: haveRnTester ? [RN_TESTER] : [],
+    server: {enhanceMiddleware: serveEscapedAssets},
     resolver: {
         // `rn-tester` is not a dependency and never will be - it is a directory somewhere
         // else on disk, named so that example-rntester can import it without hard-coding

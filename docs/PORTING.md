@@ -1401,6 +1401,35 @@ The export and the window id were proven before any of Fabric was involved, by a
 probe - Qt and libhelpers, no React Native. That probe was removed once the real thing
 worked, so this paragraph is the record of it and `probes/` is not.
 
+## Metro's own asset URLs, broken by Metro's own URL parsing
+
+RNTester rendered with holes in it - no icons in the tab bar, an empty box where the header
+button should be - and 25 failed image loads on a single page. The cause is a shape problem
+rather than a permissions one.
+
+An asset's URL is `/assets/<path from the project root>`. RNTester's sources are a checkout
+beside this repo rather than inside it, so its assets are outside the project root and the
+URL Metro generates for them climbs out:
+
+```
+/assets/../../../../rn-src/packages/rn-tester/js/assets/search-icon.png
+```
+
+The WHATWG URL parser collapses those segments before anything routes on them, so the path
+arrives as `/home/...`, no longer begins with `/assets/`, and Metro's asset handler never
+sees it. Connect answers `Cannot GET /home/...`. Metro would have served the file happily -
+`getAsset` checks `pathBelongsToRoots(absolutePath, [projectRoot, ...watchFolders])` and the
+file is inside a watch folder - if the request had still looked like an asset request.
+
+The textbook fix is to move the project root up to a directory containing both trees, which
+is what a monorepo does. That would rename every bundle entry: `-p
+bundleEntry=example-rntester/index` becomes a path through the parent, for the sake of one
+example's icons. So `metro.config.js` serves the collapsed URLs instead, through
+`server.enhanceMiddleware`, and only for a path that is inside a watch folder and has an
+image extension.
+
+Failed image loads went from 25 to 0, and all seven examples still bundle.
+
 ## Modal had no component descriptor
 
 `<Modal>` was see-through: everything behind it stayed visible. The reason was that
