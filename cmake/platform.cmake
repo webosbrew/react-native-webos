@@ -55,6 +55,17 @@ target_compile_reactnative_options(react_webos_platform PRIVATE)
 # implementation it ships is a stub that answers with the constraint's minimum size - so
 # every string measures as nothing. Swap the file out of React Native's own target rather
 # than fork the target: the rest of what it compiles is cross-platform and wanted.
+# The same swap for <Modal>. React Native asks the platform how big a modal's surface is
+# through a free function, and the cross-platform implementation it ships answers {0, 0} -
+# so a modal lays its children out at nothing. platform/ModalHostViewScreenSize.cpp answers
+# with the surface ReactHost was given.
+get_target_property(_modal_srcs rrc_modal SOURCES)
+list(FILTER _modal_srcs EXCLUDE REGEX "platform/cxx/ModalHostViewUtils\\.cpp$")
+list(APPEND _modal_srcs "${CMAKE_CURRENT_LIST_DIR}/../platform/ModalHostViewScreenSize.cpp")
+set_target_properties(rrc_modal PROPERTIES SOURCES "${_modal_srcs}")
+target_include_directories(rrc_modal PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../platform"
+        "${CMAKE_CURRENT_LIST_DIR}/../codegen")
+
 get_target_property(_textlayout_srcs react_renderer_textlayoutmanager SOURCES)
 list(FILTER _textlayout_srcs EXCLUDE REGEX "platform/cxx/.*/TextLayoutManager\\.cpp$")
 list(APPEND _textlayout_srcs "${CMAKE_CURRENT_LIST_DIR}/../platform/TextLayoutManager.cpp")
@@ -75,6 +86,7 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/CoreModules.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSImageView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSScrollView.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSModalView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/Networking.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ImageLoader.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebSocketModule.cpp"
@@ -136,7 +148,8 @@ target_compile_reactnative_options(react_webos_qt PRIVATE)
 # object files do not, so everything compiles, links, and fails with undefined references
 # to the very sources that were built.
 set(RN_WEBOS_LIBS
-        rrc_root rrc_view rrc_text rrc_scrollview rrc_image rrc_legacyviewmanagerinterop
+        rrc_root rrc_view rrc_text rrc_scrollview rrc_image rrc_modal
+        rrc_legacyviewmanagerinterop
         react_renderer_core react_renderer_graphics react_renderer_debug
         react_renderer_attributedstring react_renderer_mounting
         react_renderer_componentregistry react_renderer_telemetry

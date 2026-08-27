@@ -6,6 +6,7 @@
 
 #include "WebOSImageView.h"
 #include "WebOSScrollView.h"
+#include "WebOSModalView.h"
 #include "WebOSTextInputView.h"
 #if RN_WEBOS_HAVE_VIDEO
 #include "WebOSVideoView.h"
@@ -97,6 +98,9 @@ WebOSView *MountingManager::makeView(const ShadowView &shadowView) {
     if (isComponent(shadowView, "ScrollView")) {
         return new WebOSScrollView();
     }
+    if (isComponent(shadowView, "ModalHostView")) {
+        return new WebOSModalView();
+    }
     if (isComponent(shadowView, "WebOSTextInput")) {
         return new WebOSTextInputView();
     }
@@ -120,6 +124,12 @@ void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView)
             std::static_pointer_cast<const ViewEventEmitter>(shadowView.eventEmitter));
     if (const auto *props = dynamic_cast<const ViewProps *>(shadowView.props.get())) {
         view->applyProps(*props);
+    }
+
+    if (auto *modal = dynamic_cast<WebOSModalView *>(view)) {
+        if (const auto *props = dynamic_cast<const ModalHostViewProps *>(shadowView.props.get())) {
+            modal->applyModalProps(*props);
+        }
     }
 
     if (auto *input = dynamic_cast<WebOSTextInputView *>(view)) {

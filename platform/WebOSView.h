@@ -54,6 +54,7 @@ public:
     // content should stay inside this rather than inside the frame.
     const QMarginsF &contentInsets() const { return contentInsets_; }
 
+
     void setTag(Tag tag) { tag_ = tag; }
     Tag tag() const { return tag_; }
 

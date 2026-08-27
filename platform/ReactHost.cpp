@@ -1,4 +1,6 @@
 #include "ReactHost.h"
+#include "ModalHostViewScreenSize.h"
+#include <react/renderer/components/modal/ModalHostViewComponentDescriptor.h>
 
 #include "CoreModules.h"
 #include "DevServer.h"
@@ -215,6 +217,10 @@ ReactHost::ReactHost(QQuickItem *rootItem)
         providerRegistry->add(
                 concreteComponentDescriptorProvider<WebOSVideoComponentDescriptor>());
 #endif
+        // <Modal>. Without this the component has no descriptor, mounts as a plain view
+        // laid out inline, and everything behind it stays visible through it.
+        providerRegistry->add(
+                concreteComponentDescriptorProvider<ModalHostViewComponentDescriptor>());
         // Dev-only, and mounted by AppContainer in every development bundle whether an app
         // asks for it or not - so leaving it out is not a choice about debugging tools, it
         // is a choice about whether a dev bundle renders at all.
@@ -372,7 +378,11 @@ void ReactHost::installBindings() {
                                 return std::make_shared<DeviceInfo>(callInvoker, screenSize);
                             }
                             if (name == Appearance::kModuleName) {
-                                return std::make_shared<Appearance>(callInvoker);
+                                return std::make_shared<Appearance>(
+                                        callInvoker,
+                                        [this](const std::string &event, folly::dynamic payload) {
+                                            emitDeviceEvent(event, std::move(payload));
+                                        });
                             }
                             if (name == LunaService::kModuleName) {
                                 return std::make_shared<LunaService>(callInvoker,
@@ -714,6 +724,12 @@ bool ReactHost::loadBundleFromServer(const std::string &url) {
 }
 
 void ReactHost::startSurface(const std::string &moduleName, double width, double height) {
+    // React Native asks for this through a free function with nowhere to pass context, so
+    // it has to be told before anything can lay a modal out. See
+    // platform/ModalHostViewScreenSize.cpp.
+    webos::setModalHostViewScreenSize(
+            Size{static_cast<Float>(width), static_cast<Float>(height)});
+
     // Starting a surface is what calls AppRegistry.runApplication on the JavaScript side,
     // with a shadow tree behind it for the commit to land in. Calling runApplication
     // directly instead renders into a root the C++ side never registered, and no mutation

@@ -48,19 +48,34 @@ jsi::Object DeviceInfo::getConstants(jsi::Runtime &runtime) {
     return constants;
 }
 
-Appearance::Appearance(std::shared_ptr<CallInvoker> jsInvoker)
-    : NativeAppearanceCxxSpec<Appearance>(std::move(jsInvoker)) {}
+Appearance::Appearance(std::shared_ptr<CallInvoker> jsInvoker, EventEmitter emitEvent)
+    : NativeAppearanceCxxSpec<Appearance>(std::move(jsInvoker)),
+      emitEvent_(std::move(emitEvent)) {}
 
 std::optional<jsi::String> Appearance::getColorScheme(jsi::Runtime &runtime) {
-    return jsi::String::createFromUtf8(runtime, "dark");
+    return jsi::String::createFromUtf8(runtime, override_.empty() ? "dark" : override_);
 }
 
-void Appearance::setColorScheme(jsi::Runtime & /*runtime*/, const jsi::String & /*colorScheme*/) {
-    // An app may ask; there is nothing system-wide to change on webOS.
+// Appearance.setColorScheme is an *app-level* override on every platform - it never
+// reaches into the system - so there is something real to do here even though webOS has no
+// setting to change. Remembering it is what makes a later getColorScheme agree with what
+// the app asked for; the event is what tells everything already listening, through
+// RCTDeviceEventEmitter, which is where NativeEventEmitter is looking.
+void Appearance::setColorScheme(jsi::Runtime &runtime, const jsi::String &colorScheme) {
+    const std::string requested = colorScheme.utf8(runtime);
+    // "unspecified" means stop overriding, which is what an empty override is here.
+    override_ = requested == "unspecified" ? std::string() : requested;
+
+    if (emitEvent_) {
+        emitEvent_("appearanceChanged",
+                   folly::dynamic::object("colorScheme",
+                                          override_.empty() ? "dark" : override_));
+    }
 }
 
 void Appearance::addListener(jsi::Runtime & /*runtime*/, const jsi::String & /*eventName*/) {
-    // The scheme never changes, so a listener would never fire.
+    // Nothing to subscribe to here: the events come from setColorScheme, and the method
+    // exists because the generated spec requires it.
 }
 
 void Appearance::removeListeners(jsi::Runtime & /*runtime*/, double /*count*/) {}

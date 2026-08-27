@@ -31,17 +31,26 @@ private:
 
 // Light or dark. webOS has no system-wide setting an app can read, and a television is a
 // bright object in a dark room, so this answers dark - which is what a TV UI wants and
-// what every LG app does.
+// what every LG app does. An app can still override it for itself with
+// Appearance.setColorScheme, which is what that API means everywhere; there is no
+// system-wide setting on webOS to follow or to change.
 class Appearance : public NativeAppearanceCxxSpec<Appearance> {
 public:
     // Written out rather than inherited with `using`: the generated spec's constructor is
     // protected, so a using-declaration leaves it inaccessible to make_shared.
-    explicit Appearance(std::shared_ptr<CallInvoker> jsInvoker);
+    using EventEmitter = std::function<void(const std::string &, folly::dynamic)>;
+
+    Appearance(std::shared_ptr<CallInvoker> jsInvoker, EventEmitter emitEvent);
 
     std::optional<jsi::String> getColorScheme(jsi::Runtime &runtime);
     void setColorScheme(jsi::Runtime &runtime, const jsi::String &colorScheme);
     void addListener(jsi::Runtime &runtime, const jsi::String &eventName);
     void removeListeners(jsi::Runtime &runtime, double count);
+
+private:
+    EventEmitter emitEvent_;
+    // What the app asked for, if it asked. Empty means the television's own answer.
+    std::string override_;
 };
 
 // Where the bundle came from. resolveAssetSource needs it: `require('./logo.png')` is

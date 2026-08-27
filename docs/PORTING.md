@@ -1401,6 +1401,41 @@ The export and the window id were proven before any of Fabric was involved, by a
 probe - Qt and libhelpers, no React Native. That probe was removed once the real thing
 worked, so this paragraph is the record of it and `probes/` is not.
 
+## Modal had no component descriptor
+
+`<Modal>` was see-through: everything behind it stayed visible. The reason was that
+`ModalHostView` was never registered - `[fabric] no component descriptor for
+<ModalHostView>` - so it mounted as an ordinary inline view, and the container React Native
+renders inside it was laid out at nothing. Four pieces were missing:
+
+* `rrc_modal` was built by cmake/reactcommon.cmake and then neither linked nor registered.
+* `ModalHostViewScreenSize()` is how React Native asks the platform how large a modal's
+  surface is, through a free function with nowhere to pass context. The cross-platform
+  implementation it ships answers `{0, 0}`, so a modal lays out at nothing however it is
+  mounted. platform/ModalHostViewScreenSize.cpp answers with the surface ReactHost was
+  given, swapped in the way TextLayoutManager already is.
+* The descriptor's `adopt()` then sizes the node from that state and sets
+  `YGPositionTypeAbsolute`.
+* `WebOSModalView` mounts it and raises it above its siblings.
+
+Verified at runtime: `visible=1 transparent=0 size=900x600 z=1000` in a 900x600 window.
+
+**The background is React Native's to choose, not this platform's.** A first attempt painted
+an opaque black backdrop natively, on the reasoning that a modal stands in for a window and
+a television's window is black. That was wrong: `Modal.js` sets `backgroundColor: 'white'`
+in `styles.container`, overridden to transparent when `transparent` is set and to
+`backdropColor` when that is, and its own comment says the default lives there. Painting one
+natively puts a second, differently coloured surface underneath React Native's own and
+quietly beats an app that set `backdropColor`.
+
+Nor does that white say anything about the platform's theme. `Appearance::getColorScheme`
+answers **dark**, deliberately - these sets are watched in dim rooms - and the two are
+independent: iOS and Android give an app the same white modal inside a dark theme.
+`Appearance.setColorScheme` is an app-level override on every platform rather than a system
+setting, so it now remembers what the app asked for and emits `appearanceChanged` through
+RCTDeviceEventEmitter, where NativeEventEmitter is already listening. `"unspecified"` clears
+the override and the television's own answer comes back.
+
 ## A pointer, and the overlay that ate every press
 
 Nothing in this port handled a mouse or a touch. The only touches that existed were the
