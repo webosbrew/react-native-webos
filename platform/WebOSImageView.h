@@ -21,6 +21,7 @@
 
 #include <memory>
 
+#include "WebOSBlurPass.h"
 #include "WebOSImageMaterial.h"
 
 namespace facebook::react::webos {
@@ -46,11 +47,14 @@ private:
     QSGGeometryNode *imageNode_{nullptr};
     WebOSImageMaterial *material_{nullptr};
     std::unique_ptr<QSGTexture> texture_;
+    // Holds the framebuffers the blur renders through, and the blurred texture itself.
+    // Idle - no allocation at all - until something asks for a radius.
+    WebOSBlurPass blur_;
     std::string uri_;
     ImageResizeMode resizeMode_{ImageResizeMode::Stretch};
 
-    // tintColor and blurRadius are the material's, not this view's - see
-    // WebOSImageMaterial. Kept here only to hand over and to notice a change.
+    // tintColor is the material's and blurRadius is the blur pass's, not this view's.
+    // Kept here only to hand over and to notice a change.
     QColor tintColor_;
     qreal blurRadius_{0};
     bool imageDirty_{true};

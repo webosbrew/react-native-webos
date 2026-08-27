@@ -1412,21 +1412,51 @@ stencil-clip crash lives.
 **tintColor** is `CompositionMode_SourceIn` with the colour, which replaces every channel
 and keeps the alpha - the operation that makes one white icon usable at any colour.
 
-**blurRadius** is nine taps in a 3x3 binomial grid spaced by the radius, in one pass. A true
-Gaussian is separable and wants two passes through a render target, which from C++ means an
-FBO of this port's own; nine taps is what fits in one pass without one, and at the radii
-interfaces actually use - a scrim behind text, a de-emphasised backdrop - the difference is
-not visible. It is a fixed cost per pixel however large the radius, which the CPU version
-was not. The texture clamps at its edges, so an image that runs to its own border does not
-darken there.
+**blurRadius** is a separable Gaussian in two passes through framebuffers of this port's
+own, in `WebOSBlurPass`. It began as nine taps in a 3x3 binomial grid in one pass, on the
+argument that a render target was more machinery than the effect was worth. Driving RNTester
+on the television settled that: at `blurRadius={5}` the nine taps are fine, and from 10
+upward they stop blurring and start *ghosting* - the taps are spaced by the radius, so at a
+large radius they sample nine places far enough apart to read as nine copies of the image
+rather than as one smeared one. The zigzag in RNTester's test image becomes several zigzags.
+No weighting fixes that; the kernel is simply undersampled.
 
-These began as a pass over `QImage` scanlines on the CPU and were moved to a scene graph
-material, which is where effects belong: an armv7 core doing per-pixel work on a 1080p image
+So the FBO got written after all, and the shape of it is:
+
+* sigma is `0.4 * radius + 0.6`, which is what Android's `ScriptIntrinsicBlur` uses. React
+  Native's radii were chosen against that, so it is the number an app's stylesheet means.
+* the kernel is folded into **bilinear taps** - each pair of neighbouring texels becomes one
+  sample taken between them, weighted so the hardware's own interpolation does the addition.
+  Half the samples for the same kernel, which is what makes 30 texels affordable.
+* 16 taps is the cap, which reaches a sigma of 10. Beyond that the blur is widened by
+  **rendering smaller** rather than by sampling more: halving the target halves the sigma it
+  has to express, and the result is drawn back through a linear filter, which is itself a
+  blur, so the error goes the right way. `blurRadius={25}` - React Native's maximum - is
+  sigma 10.6 and runs at half size.
+* three passes, not two: a copy into a target of our own first. That pass is also the only
+  one that has to know about texture atlases, which means every pass after it reads a
+  texture whose whole area is ours.
+
+It runs inside `updatePaintNode`, which is the one place in a `QQuickItem` where the scene
+graph's GL context is current and no frame is being recorded, and only when the image or the
+radius actually changed - so a blurred image that is merely being re-rendered costs what an
+unblurred one costs. Every piece of GL state it touches is saved and restored, because it is
+borrowing the scene graph's own context mid-sync.
+
+The texture clamps at its edges, so an image that runs to its own border does not darken
+there.
+
+The one thing this changed elsewhere: texture coordinates are now normalised against the
+*image's* size rather than the texture's, because a blurred image is drawn from a smaller
+target than it was decoded into.
+
+Both began as a pass over `QImage` scanlines on the CPU and were moved onto the GPU, which
+is where effects belong: an armv7 core doing per-pixel work on a 1080p image
 while the GPU that is about to draw it sits idle is the wrong trade, and a CPU result does
 not compose with a renderer made of scene graph nodes. `WebOSImageMaterial` is a
 `QSGMaterial` with a GLSL ES 1.00 shader, and the image view draws a `QSGGeometryNode` with
-it rather than a `QSGSimpleTextureNode`. Changing a tint or a radius now costs a uniform
-rather than an upload.
+it rather than a `QSGSimpleTextureNode`. Changing a tint now costs a uniform rather than an
+upload.
 
 **Which needed the NDK's Qt config to be corrected.** The NDK's Qt was built without
 OpenGL - `QT_FEATURE_opengl -1` and `#define QT_NO_OPENGL` in its own qtgui-config.h - and
@@ -1450,8 +1480,8 @@ libQt5Widgets alone - zero symbols in Gui or Quick - and is private API besides;
 `QGraphicsBlurEffect` is QtWidgets too; and the television ships no libQt5Widgets at all.
 The third is QtGraphicalEffects' `FastBlur`/`GaussianBlur`, which the TV *does* have, but it
 is a QML module and this renderer is QQuickItems built from C++ with no QML engine
-instantiated. FastBlur is itself a downsampled box blur, so the algorithm here is the same
-one, on the CPU.
+instantiated. FastBlur is itself a downsampled blur, which is what `WebOSBlurPass` ends up
+doing for large radii - so the algorithm here is the same one, written out.
 
 That module is worth remembering rather than dismissing: alongside the blurs it carries
 `ColorOverlay` - which is tintColor - and `BrightnessContrast`, `HueSaturation` and
@@ -1469,7 +1499,18 @@ Verified on the pixels rather than by eye, with four images through the same vie
 | tint `#44aaff` + `blurRadius={4}` | (68,170,255,255) | 138 |
 
 Tint reproduces the requested colour exactly and leaves alpha alone; blur turns two hard
-edges into a gradient; the two compose. Still unimplemented from `ImageProps`:
+edges into a gradient; the two compose.
+
+The blur was then checked again after the rewrite, on the television, against RNTester's own
+Blur Radius row - `blurRadius` 0, 5, 10, 15, 20, 25 side by side. The progression is smooth
+and monotonic with no repeated copies at any radius, which is the thing the nine-tap version
+got wrong. `--grab` on the host target gives the same ladder without a television, and that
+is the cheaper way to check it.
+
+A note for whoever reads the tint row and expects a silhouette: on a source with no
+transparency, `tintColor` correctly produces a solid rectangle. It replaces the colour of
+every non-transparent pixel and keeps alpha, so an opaque image has nothing left to show.
+Test it with a source that actually has an alpha channel or the result looks like a bug. Still unimplemented from `ImageProps`:
 `overlayColor`, `fadeDuration`, `resizeMultiplier` and `capInsets`.
 
 ## Metro's own asset URLs, broken by Metro's own URL parsing

@@ -173,27 +173,38 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
 
     if (imageDirty_) {
         // The texture is the image as it was decoded. Nothing is baked into it, so
-        // changing a tint or a radius costs an upload of nothing and a uniform.
+        // changing a tint costs an upload of nothing and a uniform.
         texture_.reset(window()->createTextureFromImage(image_));
-        material_->setTexture(texture_.get());
+        blur_.invalidate();
         imageDirty_ = false;
     }
 
+    // The blur runs here rather than in the material because it needs a render target
+    // between its two passes. It redraws only when the image or the radius changed, and
+    // hands back a texture the material treats like any other.
+    QSGTexture *drawn = texture_.get();
+    if (blurRadius_ > 0) {
+        if (QSGTexture *blurred = blur_.apply(window(), texture_.get(), blurRadius_)) {
+            drawn = blurred;
+        }
+    }
+    material_->setTexture(drawn);
     material_->setTint(tintColor_);
-    material_->setBlurRadius(blurRadius_);
     imageNode_->markDirty(QSGNode::DirtyMaterial);
 
     QRectF target;
     QRectF source;
     computeGeometry(target, source);
 
-    // Texture coordinates are the source rectangle scaled into 0..1.
-    const QSize textureSize = texture_ ? texture_->textureSize() : QSize();
+    // Texture coordinates are the source rectangle scaled into 0..1. Against the image's
+    // own size, not the texture's: a blurred image is drawn from a smaller target than it
+    // was decoded into, and `source` is in image pixels either way.
+    const QSize imageSize = image_.size();
     QRectF uv(0, 0, 1, 1);
-    if (!textureSize.isEmpty()) {
-        uv = QRectF(source.x() / textureSize.width(), source.y() / textureSize.height(),
-                    source.width() / textureSize.width(),
-                    source.height() / textureSize.height());
+    if (!imageSize.isEmpty()) {
+        uv = QRectF(source.x() / imageSize.width(), source.y() / imageSize.height(),
+                    source.width() / imageSize.width(),
+                    source.height() / imageSize.height());
     }
     QSGGeometry::updateTexturedRectGeometry(imageNode_->geometry(), target, uv);
     imageNode_->markDirty(QSGNode::DirtyGeometry);
