@@ -25,6 +25,8 @@
  */
 #pragma once
 
+#include "WebOSDecorationMaterial.h"
+
 #include <QtCore/QMarginsF>
 #include <QtGui/QMouseEvent>
 #include <QtQuick/QQuickItem>
@@ -115,9 +117,10 @@ private:
     void applyTransform(const ViewProps &props);
     void updateBackground(QSGNode *root);
     void updateFocusRing(QSGNode *root);
-    // Radii or borders mean the background cannot be a plain rectangle node.
-    bool needsPaintedBackground() const;
-    QImage paintBackground() const;
+    // Radii or borders mean the background cannot be a plain rectangle node, and goes
+    // through the distance-field material instead.
+    bool needsDecorationMaterial() const;
+    DecorationState decorationState() const;
 
     // Layout position and transform translation are added: Yoga decides where the box is
     // and the transform moves it from there, so keeping only the sum would lose the frame
@@ -143,7 +146,10 @@ private:
     // on the order they happened to be created in.
     QSGNode *backgroundNode_{nullptr};
     QSGNode *focusRing_{nullptr};
-    bool backgroundIsPainted_{false};
+    // Owned by backgroundNode_ when it is a decoration node; null when the background is a
+    // plain rectangle.
+    class WebOSDecorationMaterial *backgroundMaterial_{nullptr};
+    bool backgroundIsDecorated_{false};
 };
 
 }  // namespace facebook::react::webos

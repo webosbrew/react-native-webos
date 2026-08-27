@@ -1401,6 +1401,59 @@ The export and the window id were proven before any of Fabric was involved, by a
 probe - Qt and libhelpers, no React Native. That probe was removed once the real thing
 worked, so this paragraph is the record of it and `probes/` is not.
 
+## View backgrounds, borders and corners, as a distance field
+
+`WebOSView` painted its own background: a `QPainter` pass over a `QImage`, uploaded with
+`createTextureFromImage` and cached behind a dirty flag. It was correct - the border
+geometry in particular was hard won, and `git log` on `WebOSView.cpp` is worth reading for
+it - but it was a texture per view, re-rasterised whenever a colour or a size changed. A
+list of rounded cards re-uploaded a texture per card per scroll, on an armv7 core, while
+the GPU that was about to draw them sat idle.
+
+`WebOSDecorationMaterial` evaluates the shape per fragment instead, from thirteen uniform
+vectors. A colour change costs a uniform; a resize costs nothing at all.
+
+**A plain colour with square corners still uses `QSGRectangleNode`**, which the renderer
+batches with every other rectangle in the scene. There is no reason to run a distance field
+over a rectangle, and most views are rectangles.
+
+**The corners are elliptical**, because React Native allows a horizontal and a vertical
+radius per corner. There is no closed form for the distance to an ellipse worth having in a
+fragment shader, so this takes the implicit function `|q/r| - 1` and divides by the length
+of its gradient - the standard first-order approximation, exact on the axes and within a
+fraction of a pixel elsewhere, which is all an antialiased edge needs.
+
+**The four border colours come out better than the painter managed.** The painter built a
+ring, cut it into four mitred wedges, and then had to grow each wedge by 0.75px about its
+own centre so that neighbouring antialiased fills would overlap instead of leaving a seam.
+The shader has no seams to hide: each fragment tests which wedge it is in and picks one
+colour. The mitre apexes are still computed on the CPU, because that arithmetic is per view
+rather than per fragment.
+
+**Antialiasing width is a uniform, not `fwidth()`.** Derivatives are an extension on GLES 2
+(`GL_OES_standard_derivatives`) and this port does not get to assume it. The width is
+derived from the render state instead: the combined matrix maps item coordinates to clip
+space and clip space spans the viewport, so a matrix column scaled by half the viewport is
+the device-pixel length of one item unit. Exact rather than merely available.
+
+### Two traps, both of which cost a build cycle each
+
+**The batch renderer rewrites vertex positions.** The obvious way to give a fragment shader
+the position within the item is to read back `aVertex.xy`, since the geometry is already in
+item coordinates. It works for exactly as long as every node is drawn on its own. The
+moment Qt merges several nodes into one draw call it transforms their vertices into root
+coordinates, `aVertex.xy` stops being item-local, and the distance field is evaluated
+somewhere else entirely - so the shape vanishes for every merged node and survives only on
+whichever one happened to be batched alone. That is a confusing thing to look at: most of
+the screen is empty and one view is perfect. Texture coordinates are passed through
+untouched, so the local position travels as a second attribute.
+
+**`isOpacityDirty()` is not "has this shader been given an opacity".** The dirty flags are
+relative to the previous batch drawn with the same shader, so the second batch reports
+opacity clean while carrying uniforms this program has never been set. Guarding
+`qt_Opacity` behind the flag leaves it at zero and everything after the first batch is
+invisible. Two `setUniformValue` calls are cheaper than the bug.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and
@@ -1471,9 +1524,20 @@ the feature, the QT_NO_ macro that guards every OpenGL header, and `QT_OPENGL_ES
 does not have. It also has to be searched *before* the NDK's, which means a plain include
 directory rather than another `-isystem` - GCC searches every `-I` first.
 
-`webosbrew-ipk-verify` then says the material links on every firmware from webOS 2.2.3
-upward. `QSGMaterialShader` is missing only on webOS 1.2 and 1.4, which are Qt 5.0 and 5.2
-and were never reachable anyway.
+`webosbrew-ipk-verify` then says every symbol the material needs is exported from webOS
+2.2.3 upward. `QSGMaterialShader` is missing only on webOS 1.2 and 1.4, which are Qt 5.0
+and 5.2 and were never reachable anyway.
+
+**Read that target's output unfiltered.** It prints a heading per firmware and then the
+symbols that firmware lacks, and grepping for the ones you are interested in hides
+everything else - which makes a release with unrelated gaps look clean. It is not: webOS
+2.2.3 is missing thirteen symbols this port uses, 3.4.0 through 4.10.0 seven, and 5.3.1
+two. None of them is from the effects work; they are older debts, mostly Qt version
+floors - `QFontMetricsF::horizontalAdvance` wants Qt 5.11, `QImage::sizeInBytes` wants
+5.10 - plus `QQuickWindow::createRectangleNode` and a handful of QString helpers. So the
+honest statement about the floor is that **webOS 6 is what has actually been run**, 5.3.1
+is two symbols away, and anything older needs those debts paid first. Adding a Qt call
+without running this target unfiltered is how the list grew.
 
 **Qt has three blurs and none of them is reachable.** `qt_blurImage()` is exported by
 libQt5Widgets alone - zero symbols in Gui or Quick - and is private API besides;

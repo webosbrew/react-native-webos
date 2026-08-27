@@ -4,12 +4,9 @@
 
 #include <QtCore/QtGlobal>
 
-#include <QtGui/QImage>
-#include <QtGui/QPainter>
-#include <QtGui/QPainterPath>
 #include <QtQuick/QQuickWindow>
+#include <QtQuick/QSGGeometryNode>
 #include <QtQuick/QSGRectangleNode>
-#include <QtQuick/QSGSimpleTextureNode>
 
 #include <react/renderer/components/view/TouchEventEmitter.h>
 #include <chrono>
@@ -65,37 +62,6 @@ BorderRadii innerRadii(const BorderRadii &radii, const BorderWidths &widths) {
     inner.bottomLeft = {shrink(radii.bottomLeft.horizontal, widths.left),
                         shrink(radii.bottomLeft.vertical, widths.bottom)};
     return inner;
-}
-
-// React Native's radii are elliptical - a horizontal and a vertical radius per corner -
-// and QPainterPath draws exactly that, so no approximation is needed.
-QPainterPath roundedPath(const QRectF &rect, const BorderRadii &radii) {
-    QPainterPath path;
-    const qreal maxH = rect.width() / 2;
-    const qreal maxV = rect.height() / 2;
-    auto clampH = [&](float value) { return std::min<qreal>(value, maxH); };
-    auto clampV = [&](float value) { return std::min<qreal>(value, maxV); };
-
-    const qreal tlH = clampH(radii.topLeft.horizontal);
-    const qreal tlV = clampV(radii.topLeft.vertical);
-    const qreal trH = clampH(radii.topRight.horizontal);
-    const qreal trV = clampV(radii.topRight.vertical);
-    const qreal brH = clampH(radii.bottomRight.horizontal);
-    const qreal brV = clampV(radii.bottomRight.vertical);
-    const qreal blH = clampH(radii.bottomLeft.horizontal);
-    const qreal blV = clampV(radii.bottomLeft.vertical);
-
-    path.moveTo(rect.left() + tlH, rect.top());
-    path.lineTo(rect.right() - trH, rect.top());
-    path.arcTo(QRectF(rect.right() - 2 * trH, rect.top(), 2 * trH, 2 * trV), 90, -90);
-    path.lineTo(rect.right(), rect.bottom() - brV);
-    path.arcTo(QRectF(rect.right() - 2 * brH, rect.bottom() - 2 * brV, 2 * brH, 2 * brV), 0, -90);
-    path.lineTo(rect.left() + blH, rect.bottom());
-    path.arcTo(QRectF(rect.left(), rect.bottom() - 2 * blV, 2 * blH, 2 * blV), 270, -90);
-    path.lineTo(rect.left(), rect.top() + tlV);
-    path.arcTo(QRectF(rect.left(), rect.top(), 2 * tlH, 2 * tlV), 180, -90);
-    path.closeSubpath();
-    return path;
 }
 
 }  // namespace
@@ -366,177 +332,133 @@ void WebOSView::setFocused(bool focused) {
     update();
 }
 
-bool WebOSView::needsPaintedBackground() const {
+bool WebOSView::needsDecorationMaterial() const {
     return anyBorderRadius(borderMetrics_.borderRadii) ||
            anyBorderWidth(borderMetrics_.borderWidths);
 }
 
-QImage WebOSView::paintBackground() const {
-    QImage image(static_cast<int>(width()), static_cast<int>(height()),
-                 QImage::Format_ARGB32_Premultiplied);
-    image.fill(Qt::transparent);
-
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing, true);
+DecorationState WebOSView::decorationState() const {
+    DecorationState state;
+    state.width = static_cast<float>(width());
+    state.height = static_cast<float>(height());
 
     const QRectF bounds(0, 0, width(), height());
     const auto &radii = borderMetrics_.borderRadii;
     const auto &widths = borderMetrics_.borderWidths;
 
-    if (backgroundColor_.alpha() > 0) {
-        painter.fillPath(roundedPath(bounds, radii), backgroundColor_);
+    auto fill = [](float (&h)[4], float (&v)[4], const BorderRadii &r) {
+        h[0] = r.topLeft.horizontal;     v[0] = r.topLeft.vertical;
+        h[1] = r.topRight.horizontal;    v[1] = r.topRight.vertical;
+        h[2] = r.bottomRight.horizontal; v[2] = r.bottomRight.vertical;
+        h[3] = r.bottomLeft.horizontal;  v[3] = r.bottomLeft.vertical;
+    };
+    fill(state.radiiH, state.radiiV, radii);
+
+    const QRectF inner = bounds.adjusted(widths.left, widths.top, -widths.right,
+                                         -widths.bottom);
+    state.innerX = static_cast<float>(inner.x());
+    state.innerY = static_cast<float>(inner.y());
+    state.innerWidth = static_cast<float>(std::max<qreal>(0, inner.width()));
+    state.innerHeight = static_cast<float>(std::max<qreal>(0, inner.height()));
+    fill(state.innerRadiiH, state.innerRadiiV, innerRadii(radii, widths));
+
+    state.background = backgroundColor_;
+    state.borderColors[0] = toQColor(borderMetrics_.borderColors.top);
+    state.borderColors[1] = toQColor(borderMetrics_.borderColors.right);
+    state.borderColors[2] = toQColor(borderMetrics_.borderColors.bottom);
+    state.borderColors[3] = toQColor(borderMetrics_.borderColors.left);
+
+    const bool uniformColor =
+            borderMetrics_.borderColors.top == borderMetrics_.borderColors.bottom &&
+            borderMetrics_.borderColors.top == borderMetrics_.borderColors.left &&
+            borderMetrics_.borderColors.top == borderMetrics_.borderColors.right;
+    state.uniformBorderColor = uniformColor;
+
+    // Where the mitres cross, which is what divides the ring into four wedges that tile it
+    // exactly. Only meaningful when the sides differ, but cheap enough to always compute.
+    //
+    // A mitre runs from a corner of the box *through* the matching corner of the hole -
+    // that is the line along which two colours meet - and two adjacent mitres are cut off
+    // where they cross. Both halves of that matter, and each was wrong once in the painter
+    // version this replaces: stopping a wedge at the hole's corner leaves the parts of the
+    // ring nearest the diagonals unpainted, and letting it run past the crossing makes
+    // wedges overlap so that whichever side drew last simply covered the others.
+    const QPointF centre = bounds.center();
+    auto direction = [&centre](const QPointF &corner, const QPointF &towards) {
+        QPointF d = towards - corner;
+        if (qFuzzyIsNull(d.x()) && qFuzzyIsNull(d.y())) {
+            // No border on either side of this corner, so there is no mitre to follow.
+            d = centre - corner;
+        }
+        return d;
+    };
+    // Parallel is possible only in degenerate geometry, and the middle is the right answer
+    // there anyway.
+    auto meeting = [&centre](const QPointF &a, const QPointF &da, const QPointF &b,
+                             const QPointF &db) {
+        const qreal denominator = da.x() * db.y() - da.y() * db.x();
+        if (qFuzzyIsNull(denominator)) {
+            return centre;
+        }
+        const QPointF delta = b - a;
+        const qreal t = (delta.x() * db.y() - delta.y() * db.x()) / denominator;
+        return a + da * t;
+    };
+
+    const QPointF dTL = direction(bounds.topLeft(), inner.topLeft());
+    const QPointF dTR = direction(bounds.topRight(), inner.topRight());
+    const QPointF dBR = direction(bounds.bottomRight(), inner.bottomRight());
+    const QPointF dBL = direction(bounds.bottomLeft(), inner.bottomLeft());
+
+    const QPointF apexes[4] = {
+            meeting(bounds.topLeft(), dTL, bounds.topRight(), dTR),
+            meeting(bounds.topRight(), dTR, bounds.bottomRight(), dBR),
+            meeting(bounds.bottomRight(), dBR, bounds.bottomLeft(), dBL),
+            meeting(bounds.bottomLeft(), dBL, bounds.topLeft(), dTL)};
+    for (int i = 0; i < 4; ++i) {
+        state.apex[i][0] = static_cast<float>(apexes[i].x());
+        state.apex[i][1] = static_cast<float>(apexes[i].y());
     }
-
-    // Each edge separately, because React Native allows a different colour and width per
-    // side. The common case - one colour, one width - draws as a single stroked path so
-    // that the corners are mitred rather than four rectangles overlapping.
-    const QColor top = toQColor(borderMetrics_.borderColors.top);
-    const bool uniformColor = borderMetrics_.borderColors.top == borderMetrics_.borderColors.bottom &&
-                              borderMetrics_.borderColors.top == borderMetrics_.borderColors.left &&
-                              borderMetrics_.borderColors.top == borderMetrics_.borderColors.right;
-    const bool uniformWidth = widths.top == widths.bottom && widths.top == widths.left &&
-                              widths.top == widths.right;
-
-    if (uniformColor && uniformWidth) {
-        if (widths.top > 0 && top.alpha() > 0) {
-            const qreal inset = widths.top / 2;
-            painter.setPen(QPen(top, widths.top));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawPath(roundedPath(bounds.adjusted(inset, inset, -inset, -inset), radii));
-        }
-    } else {
-        // Mixed borders: a ring, cut into four.
-        //
-        // The ring is the rounded outline minus the rounded hole inside it, so the radii
-        // survive. Each side is then that ring intersected with a trapezium running from
-        // two outer corners to the two inner ones, which both divides the ring where the
-        // colours change and mitres the corners where they meet - the same construction a
-        // browser uses.
-        //
-        // Rectangles per edge would be simpler and were what this did until RNTester's
-        // ActivityIndicator example showed what it costs: that example draws a ring with
-        // `borderTopColor: transparent` to make a spinner, and rectangles turned it into a
-        // square with a gap in it.
-        const QRectF inner = bounds.adjusted(widths.left, widths.top, -widths.right,
-                                             -widths.bottom);
-        QPainterPath ring = roundedPath(bounds, radii);
-        if (inner.isValid()) {
-            ring = ring.subtracted(roundedPath(inner, innerRadii(radii, widths)));
-        }
-
-        // Each side is the ring between two mitres. A mitre runs from a corner of the box
-        // *through* the matching corner of the hole - that is the line along which two
-        // colours meet - and the two mitres of one side are cut off where they cross, so
-        // the four wedges tile the box exactly: no overlap, and nothing left over.
-        //
-        // Both halves of that matter, and each was wrong once. Stopping a wedge at the
-        // hole's corner leaves the parts of the ring nearest the diagonals unpainted, which
-        // on a circle is a ring with pieces missing. Letting it run past the crossing makes
-        // the wedges overlap, and then the side drawn last simply covers the others.
-        const QPointF centre = bounds.center();
-        auto direction = [&centre](const QPointF &corner, const QPointF &towards) {
-            QPointF d = towards - corner;
-            if (qFuzzyIsNull(d.x()) && qFuzzyIsNull(d.y())) {
-                // No border on either side of this corner, so there is no mitre to follow.
-                d = centre - corner;
-            }
-            return d;
-        };
-        // Where two mitres cross. Parallel is possible only in degenerate geometry, and the
-        // middle is the right answer there anyway.
-        auto meeting = [&centre](const QPointF &a, const QPointF &da, const QPointF &b,
-                                 const QPointF &db) {
-            const qreal denominator = da.x() * db.y() - da.y() * db.x();
-            if (qFuzzyIsNull(denominator)) {
-                return centre;
-            }
-            const QPointF delta = b - a;
-            const qreal t = (delta.x() * db.y() - delta.y() * db.x()) / denominator;
-            return a + da * t;
-        };
-
-        const QPointF dTL = direction(bounds.topLeft(), inner.topLeft());
-        const QPointF dTR = direction(bounds.topRight(), inner.topRight());
-        const QPointF dBR = direction(bounds.bottomRight(), inner.bottomRight());
-        const QPointF dBL = direction(bounds.bottomLeft(), inner.bottomLeft());
-
-        const QPointF topApex = meeting(bounds.topLeft(), dTL, bounds.topRight(), dTR);
-        const QPointF rightApex = meeting(bounds.topRight(), dTR, bounds.bottomRight(), dBR);
-        const QPointF bottomApex =
-                meeting(bounds.bottomRight(), dBR, bounds.bottomLeft(), dBL);
-        const QPointF leftApex = meeting(bounds.bottomLeft(), dBL, bounds.topLeft(), dTL);
-
-        struct Side {
-            QPolygonF wedge;
-            SharedColor color;
-        };
-        const Side sides[4] = {
-                {QPolygonF({bounds.topLeft(), bounds.topRight(), topApex}),
-                 borderMetrics_.borderColors.top},
-                {QPolygonF({bounds.topRight(), bounds.bottomRight(), rightApex}),
-                 borderMetrics_.borderColors.right},
-                {QPolygonF({bounds.bottomRight(), bounds.bottomLeft(), bottomApex}),
-                 borderMetrics_.borderColors.bottom},
-                {QPolygonF({bounds.bottomLeft(), bounds.topLeft(), leftApex}),
-                 borderMetrics_.borderColors.left}};
-
-        for (const auto &side : sides) {
-            const QColor color = toQColor(side.color);
-            if (color.alpha() == 0) {
-                continue;
-            }
-            // Grown by a hair about its own middle, so that neighbouring wedges overlap
-            // instead of merely touching. Two antialiased fills that share an edge each
-            // cover it partly and leave a faint line of background showing through - most
-            // obvious where a side meets one of its own colour, which should be seamless.
-            // The ring clips the growth outward, so the only thing it changes is the seam.
-            QPolygonF grown = side.wedge;
-            QPointF middle;
-            for (const QPointF &point : grown) {
-                middle += point;
-            }
-            middle /= grown.size();
-            for (QPointF &point : grown) {
-                const QPointF offset = point - middle;
-                const qreal length = std::hypot(offset.x(), offset.y());
-                if (!qFuzzyIsNull(length)) {
-                    point += offset * (0.75 / length);
-                }
-            }
-
-            QPainterPath wedge;
-            wedge.addPolygon(grown);
-            painter.fillPath(ring.intersected(wedge), color);
-        }
-    }
-
-    return image;
+    return state;
 }
 
 void WebOSView::updateBackground(QSGNode *root) {
-    const bool painted = needsPaintedBackground();
+    const bool decorated = needsDecorationMaterial();
     const bool empty = width() <= 0 || height() <= 0 ||
-                       (backgroundColor_.alpha() == 0 && !painted);
+                       (backgroundColor_.alpha() == 0 && !decorated);
 
     // A change of kind means a different node class, so the old one goes.
-    if (backgroundNode_ != nullptr && (painted != backgroundIsPainted_ || empty)) {
+    if (backgroundNode_ != nullptr && (decorated != backgroundIsDecorated_ || empty)) {
         root->removeChildNode(backgroundNode_);
         delete backgroundNode_;
         backgroundNode_ = nullptr;
+        backgroundMaterial_ = nullptr;
     }
     if (empty) {
         return;
     }
 
     if (backgroundNode_ == nullptr) {
-        // Prepended, so the background is behind whatever a subclass drew.
-        backgroundNode_ = painted ? static_cast<QSGNode *>(new QSGSimpleTextureNode())
-                                  : static_cast<QSGNode *>(window()->createRectangleNode());
-        if (painted) {
-            static_cast<QSGSimpleTextureNode *>(backgroundNode_)->setOwnsTexture(true);
+        if (decorated) {
+            auto *node = new QSGGeometryNode();
+            auto *geometry =
+                    new QSGGeometry(QSGGeometry::defaultAttributes_TexturedPoint2D(), 4);
+            geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+            node->setGeometry(geometry);
+            node->setFlag(QSGNode::OwnsGeometry, true);
+            backgroundMaterial_ = new WebOSDecorationMaterial();
+            node->setMaterial(backgroundMaterial_);
+            node->setFlag(QSGNode::OwnsMaterial, true);
+            backgroundNode_ = node;
+        } else {
+            // A plain colour with square corners is a rectangle node, which the renderer
+            // batches with every other rectangle in the scene. There is no reason to run a
+            // distance field over it.
+            backgroundNode_ = window()->createRectangleNode();
         }
-        backgroundIsPainted_ = painted;
+        backgroundIsDecorated_ = decorated;
         backgroundDirty_ = true;
+        // Prepended, so the background is behind whatever a subclass drew.
         if (root->firstChild() != nullptr) {
             root->insertChildNodeBefore(backgroundNode_, root->firstChild());
         } else {
@@ -544,12 +466,32 @@ void WebOSView::updateBackground(QSGNode *root) {
         }
     }
 
-    if (painted) {
-        auto *node = static_cast<QSGSimpleTextureNode *>(backgroundNode_);
-        if (backgroundDirty_) {
-            node->setTexture(window()->createTextureFromImage(paintBackground()));
+    if (decorated) {
+        auto *node = static_cast<QSGGeometryNode *>(backgroundNode_);
+
+        // A pixel of slack all round. The shape is inside the item's rectangle and its edge
+        // is antialiased over about a pixel, so a quad cut exactly to the bounds would clip
+        // the outer half of that fringe and leave the corners looking bitten.
+        const QRectF quad = boundingRect().adjusted(-1, -1, 1, 1);
+        // Position and local position are the same numbers here, but they must be two
+        // attributes: the renderer rewrites positions when it merges batches, and the
+        // distance field needs the ones it did not touch.
+        auto *points = node->geometry()->vertexDataAsTexturedPoint2D();
+        const float l = static_cast<float>(quad.left());
+        const float t = static_cast<float>(quad.top());
+        const float r = static_cast<float>(quad.right());
+        const float b = static_cast<float>(quad.bottom());
+        points[0].set(l, t, l, t);
+        points[1].set(r, t, r, t);
+        points[2].set(l, b, l, b);
+        points[3].set(r, b, r, b);
+        node->markDirty(QSGNode::DirtyGeometry);
+
+        const DecorationState state = decorationState();
+        if (backgroundDirty_ || state != backgroundMaterial_->state()) {
+            backgroundMaterial_->setState(state);
+            node->markDirty(QSGNode::DirtyMaterial);
         }
-        node->setRect(boundingRect());
     } else {
         auto *node = static_cast<QSGRectangleNode *>(backgroundNode_);
         node->setRect(boundingRect());
@@ -607,6 +549,9 @@ QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*da
     nodeWasRebuilt_ = oldNode == nullptr;
     if (nodeWasRebuilt_) {
         backgroundNode_ = nullptr;
+        // With the node goes the material it owned, so this must go too - it is read
+        // below to decide whether the decoration changed.
+        backgroundMaterial_ = nullptr;
         focusRing_ = nullptr;
         backgroundDirty_ = true;
     }
