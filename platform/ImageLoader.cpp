@@ -22,8 +22,11 @@ namespace {
 // recently asked for are dropped.
 constexpr qint64 kCacheBudgetBytes = 48ll * 1024 * 1024;
 
+// bytesPerLine * height rather than sizeInBytes(), which arrived in Qt 5.10 and is the
+// last symbol that kept this port off webOS 5.3.1. The two are the same number: an image's
+// storage is its stride times its height.
 qint64 sizeOf(const QImage &image) {
-    return static_cast<qint64>(image.sizeInBytes());
+    return static_cast<qint64>(image.bytesPerLine()) * image.height();
 }
 
 bool isRemote(const QString &uri) {

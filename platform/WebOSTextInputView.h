@@ -18,6 +18,7 @@
 #include "TextInputComponent.h"
 
 #include <QtCore/QString>
+#include <QtGui/QTextLayout>
 #include <QtQuick/QSGSimpleTextureNode>
 
 namespace facebook::react::webos {
@@ -43,6 +44,10 @@ private:
     void setText(const QString &text, bool notify);
     const WebOSTextInputEventEmitter *emitter() const;
     QString displayText() const;
+    // Where the caret sits, in content coordinates, given a laid-out text.
+    QPointF caretPosition(const QTextLayout &layout, int position) const;
+    // Scrolls so the caret is inside the visible box. Multiline only.
+    void revealCaret(qreal caretTop, qreal caretBottom, qreal viewportHeight);
 
     QString text_;
     QString preedit_;
@@ -52,6 +57,13 @@ private:
     TextAttributes textAttributes_{};
     bool secure_{false};
     bool editable_{true};
+    // multiline turns this from a field into a box: the text wraps, Enter inserts a
+    // newline instead of submitting, and the content scrolls within the frame rather than
+    // sitting on one centred baseline.
+    bool multiline_{false};
+    int maximumNumberOfLines_{0};
+    // How far the content is scrolled up, so that a caret past the bottom stays visible.
+    qreal scrollOffset_{0};
     bool textDirty_{true};
     QSGSimpleTextureNode *textureNode_{nullptr};
 };

@@ -33,6 +33,12 @@ const WebOSTextInput = NativeComponentRegistry.get('WebOSTextInput', () => ({
         placeholderTextColor: {process: processColor},
         editable: true,
         maxLength: true,
+        // Without these two here React drops them before they reach C++, and the prop
+        // simply does nothing however well the renderer handles it. This platform supplies
+        // its own view config, so anything absent from this list is absent full stop -
+        // which is the first thing to check when a prop appears to be ignored.
+        multiline: true,
+        numberOfLines: true,
         // React Native sends the text colour inside style, and the C++ reads it from the
         // props' text attributes - which is where colour ends up for a text component.
         color: {process: processColor},

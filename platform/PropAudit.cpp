@@ -174,6 +174,32 @@ void auditImageProps(const char *component, const ImageProps &props) {
     AUDIT(resizeMultiplier, Status::NotApplicable);
 }
 
+void auditTextInputProps(const char *component, const BaseTextInputProps &props) {
+    static const BaseTextInputProps defaults{};
+
+    AUDIT(text, Status::Handled);
+    AUDIT(placeholder, Status::Handled);
+    AUDIT(placeholderTextColor, Status::Handled);
+    AUDIT(editable, Status::Handled);
+    AUDIT(multiline, Status::Handled);
+    AUDIT(paragraphAttributes, Status::Handled);
+
+    AUDIT(autoCapitalize, Status::Missing);
+    AUDIT(autoFocus, Status::Missing);
+    AUDIT(cursorColor, Status::Missing);
+    AUDIT(defaultValue, Status::Missing);
+    AUDIT(maxLength, Status::Missing);
+    AUDIT(mostRecentEventCount, Status::Missing);
+    AUDIT(readOnly, Status::Missing);
+    AUDIT(selectionColor, Status::Missing);
+    AUDIT(submitBehavior, Status::Missing);
+
+    AUDIT(acceptDragAndDropTypes, Status::NotApplicable);
+    AUDIT(disableKeyboardShortcuts, Status::NotApplicable);
+    AUDIT(selectionHandleColor, Status::NotApplicable);
+    AUDIT(underlineColorAndroid, Status::NotApplicable);
+}
+
 void auditParagraphProps(const char *component, const ParagraphProps &props) {
     static const ParagraphProps defaults{};
 

@@ -1820,6 +1820,48 @@ rather than before.
 indicator's alpha multiply uses the latter. That release is unreachable for other reasons,
 but a symbol added for no benefit is still a symbol added.
 
+## Multiline TextInput, and a floor that moved
+
+`multiline` was unread, so every `<TextInput>` was one line whatever the app asked for. Two
+things were wrong, in different layers.
+
+**The prop never reached C++.** `multiline` was not in `js/TextInput.webos.js`'s
+`validAttributes`, and this platform supplies its own view config for `WebOSTextInput` -
+so React dropped it before the renderer could have read it. That is the second time in a
+day a prop turned out to be missing from a view config rather than from the renderer
+(`persistentScrollbar` was the first), and it is now the first thing to check.
+
+**The text was drawn with `QPainter::drawText` on one baseline.** It is a `QTextLayout`
+now - the same one `<Text>` uses - with wrapping switched off for a single-line field, so
+the caret arithmetic is identical for both shapes rather than existing in two versions that
+can disagree. A single line stays vertically centred, the way a form field looks everywhere;
+a multiline box starts at the top and scrolls, the way a text area does.
+
+**`QTextLayout` does not break on `\n`.** It lays out one paragraph, and a newline is just
+another character to it - which is why a box given `"a\nb\nc"` drew `abc`. U+2028 LINE
+SEPARATOR is the character it does break on, and swapping one for the other keeps the string
+the same length, so every caret index stays valid.
+
+Enter inserts a newline in a multiline box instead of submitting, which is what both other
+platforms do. `submitBehavior` can override that in either direction and is still unread.
+
+### The floor moved to webOS 5.3.1
+
+Asking the layout where the caret goes, rather than measuring a substring, removed the call
+to `QFontMetricsF::horizontalAdvance` - which arrived in **Qt 5.11** and was one of the two
+symbols keeping this port off webOS 5.3.1. The other was `QImage::sizeInBytes` (Qt 5.10) in
+the image cache, and an image's storage is its stride times its height, so
+`bytesPerLine() * height()` is the same number without the symbol.
+
+`webosbrew-ipk-verify` now reports **nothing at all for webOS 5.3.1**. The floor was webOS 6;
+it is 5.3.1, and what remains below that is five symbols on 3.4.0 through 4.10.0 -
+`QRunnable`'s typeinfo and destructor, `QQuickWindow::createRectangleNode`,
+`QTextLayout::setFormats` and `QNetworkAccessManager::sendCustomRequest`.
+
+Worth noticing how that happened: nobody set out to lower the floor. Fixing the caret
+properly happened to remove a dependency, and the verify target is what noticed. Running it
+after every change is what turns that into a result rather than a coincidence.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

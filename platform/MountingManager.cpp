@@ -144,6 +144,10 @@ void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView)
                     dynamic_cast<const ScrollViewProps *>(shadowView.props.get())) {
             auditScrollViewProps(shadowView.componentName, *scroll);
         }
+        if (const auto *input =
+                    dynamic_cast<const BaseTextInputProps *>(shadowView.props.get())) {
+            auditTextInputProps(shadowView.componentName, *input);
+        }
     }
 
     if (auto *scroll = dynamic_cast<WebOSScrollView *>(view)) {

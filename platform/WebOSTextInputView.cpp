@@ -47,6 +47,11 @@ void WebOSTextInputView::applyTextInputProps(const BaseTextInputProps &props) {
     // own class adds - so a password field shows its characters until this platform grows
     // its own prop for it.
     editable_ = props.editable;
+    multiline_ = props.multiline;
+    maximumNumberOfLines_ = multiline_
+                                    ? static_cast<int>(
+                                              props.paragraphAttributes.maximumNumberOfLines)
+                                    : 1;
 
     // The text prop is what JavaScript believes the value is. It only wins when it differs
     // from what is here - an app that re-renders on every keystroke would otherwise fight
@@ -55,6 +60,35 @@ void WebOSTextInputView::applyTextInputProps(const BaseTextInputProps &props) {
     if (incoming != text_) {
         setText(incoming, false);
     }
+}
+
+// Where the caret sits within the laid-out text. Asking the layout rather than measuring a
+// substring is what makes this correct on a wrapped line: the caret after the last
+// character of a wrapped word belongs at the end of that line, not the start of the next.
+QPointF WebOSTextInputView::caretPosition(const QTextLayout &layout, int position) const {
+    if (layout.lineCount() == 0) {
+        return {};
+    }
+    const QTextLine line = layout.lineForTextPosition(position);
+    if (!line.isValid()) {
+        const QTextLine last = layout.lineAt(layout.lineCount() - 1);
+        return QPointF(last.x() + last.naturalTextWidth(), last.y());
+    }
+    return QPointF(line.cursorToX(position), line.y());
+}
+
+void WebOSTextInputView::revealCaret(qreal caretTop, qreal caretBottom,
+                                     qreal viewportHeight) {
+    if (!multiline_) {
+        scrollOffset_ = 0;
+        return;
+    }
+    if (caretBottom - scrollOffset_ > viewportHeight) {
+        scrollOffset_ = caretBottom - viewportHeight;
+    } else if (caretTop - scrollOffset_ < 0) {
+        scrollOffset_ = caretTop;
+    }
+    scrollOffset_ = std::max<qreal>(0, scrollOffset_);
 }
 
 const WebOSTextInputEventEmitter *WebOSTextInputView::emitter() const {
@@ -66,7 +100,19 @@ QString WebOSTextInputView::displayText() const {
     if (whole.isEmpty()) {
         return placeholder_;
     }
-    return secure_ ? QString(whole.length(), QChar(u'•')) : whole;
+    if (secure_) {
+        return QString(whole.length(), QChar(u'\u2022'));
+    }
+    if (!multiline_) {
+        return whole;
+    }
+    // QTextLayout lays out one paragraph and does not break on '\n' - a newline is just
+    // another character to it, which is why a multiline box showed its lines run together.
+    // U+2028 LINE SEPARATOR is the character it does break on, and swapping one for the
+    // other keeps the string the same length, so every caret index stays valid.
+    QString shown = whole;
+    shown.replace(QLatin1Char('\n'), QChar(0x2028));
+    return shown;
 }
 
 void WebOSTextInputView::setText(const QString &text, bool notify) {
@@ -158,7 +204,12 @@ void WebOSTextInputView::keyPressEvent(QKeyEvent *event) {
             return;
         case Qt::Key_Return:
         case Qt::Key_Enter:
-            if (const auto *events = emitter()) {
+            // In a multiline box Enter is a newline, not a submit. React Native's
+            // submitBehavior can override that in either direction, and is task #9; this
+            // is the default both other platforms use.
+            if (multiline_) {
+                setText(text_ + QLatin1Char('\n'), true);
+            } else if (const auto *events = emitter()) {
                 events->onSubmitEditing(text_.toStdString());
             }
             event->accept();
@@ -223,23 +274,51 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
         // against the border and a field with uneven vertical padding had it off centre -
         // which is what RNTester's search box looked like.
         const QMarginsF &insets = contentInsets();
-        const qreal contentTop = insets.top();
-        const qreal contentHeight = std::max(0.0, height() - insets.top() - insets.bottom());
-        const qreal baseline =
-                contentTop + (contentHeight + metrics.ascent() - metrics.descent()) / 2;
         const qreal contentLeft = insets.left();
-        painter.drawText(QPointF(contentLeft, baseline), shown);
+        const qreal contentTop = insets.top();
+        const qreal contentWidth = std::max(0.0, width() - insets.left() - insets.right());
+        const qreal contentHeight = std::max(0.0, height() - insets.top() - insets.bottom());
+
+        // One layout for both shapes. A single-line field is the same machinery with
+        // wrapping switched off, which keeps the caret arithmetic identical rather than
+        // having two versions of it that can disagree.
+        QTextLayout layout(shown, font);
+        QTextOption option = layout.textOption();
+        option.setWrapMode(multiline_ ? QTextOption::WrapAtWordBoundaryOrAnywhere
+                                      : QTextOption::NoWrap);
+        layout.setTextOption(option);
+        const QSizeF laid = layoutText(layout, multiline_ ? contentWidth : 1.0e7,
+                                       multiline_ ? maximumNumberOfLines_ : 1,
+                                       textAttributes_.alignment.value_or(
+                                               TextAlignment::Natural));
+
+        // A single line is centred in the box, the way a form field looks everywhere. A
+        // multiline box starts at the top and scrolls, the way a text area does.
+        const qreal originY =
+                multiline_ ? contentTop - scrollOffset_
+                           : contentTop + (contentHeight - laid.height()) / 2;
+        painter.setClipRect(QRectF(contentLeft, contentTop, contentWidth, contentHeight));
+        layout.draw(&painter, QPointF(contentLeft, originY));
 
         // The caret, drawn only while this input has focus - on a television the focus
         // ring says which field is active, and the caret says where the next letter goes.
-        if (isFocused() && !isPlaceholder) {
-            const qreal caretX = contentLeft + metrics.horizontalAdvance(shown);
-            painter.fillRect(QRectF(caretX + 2, baseline - metrics.ascent(), 2, metrics.height()),
-                             textColor_);
-        } else if (isFocused()) {
-            painter.fillRect(QRectF(contentLeft + 2, baseline - metrics.ascent(), 2,
+        if (isFocused()) {
+            const int caretIndex = isPlaceholder ? 0 : (text_ + preedit_).length();
+            const QPointF caret = caretPosition(layout, caretIndex);
+            // Typing past the bottom of a multiline box scrolls it, which is the only way
+            // a box with more text than height stays usable.
+            const qreal previousOffset = scrollOffset_;
+            revealCaret(caret.y(), caret.y() + metrics.height(), contentHeight);
+            if (!qFuzzyCompare(previousOffset, scrollOffset_)) {
+                painter.end();
+                textDirty_ = true;
+                update();
+                return root;
+            }
+            const qreal caretTop = originY + caret.y();
+            painter.fillRect(QRectF(contentLeft + caret.x() + 1, caretTop, 2,
                                     metrics.height()),
-                             textColor_);
+                             isPlaceholder ? placeholderColor_ : textColor_);
         }
         painter.end();
 
