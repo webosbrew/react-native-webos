@@ -1419,6 +1419,20 @@ pixel, which is imperceptible on a 64-pixel icon and takes seconds on a full-scr
 which is precisely what a blurred backdrop is. Edges clamp rather than reading transparent,
 so an image that runs to its own border does not darken there.
 
+**Qt has three blurs and none of them is reachable.** `qt_blurImage()` is exported by
+libQt5Widgets alone - zero symbols in Gui or Quick - and is private API besides;
+`QGraphicsBlurEffect` is QtWidgets too; and the television ships no libQt5Widgets at all.
+The third is QtGraphicalEffects' `FastBlur`/`GaussianBlur`, which the TV *does* have, but it
+is a QML module and this renderer is QQuickItems built from C++ with no QML engine
+instantiated. FastBlur is itself a downsampled box blur, so the algorithm here is the same
+one, on the CPU.
+
+That module is worth remembering rather than dismissing: alongside the blurs it carries
+`ColorOverlay` - which is tintColor - and `BrightnessContrast`, `HueSaturation` and
+`DropShadow`, which are most of the `filter` and `boxShadow` work still outstanding. If that
+gap ever justifies standing up a QML engine, this is the argument for it, and it would
+arrive as a shader-based implementation of the whole set rather than one effect at a time.
+
 Verified on the pixels rather than by eye, with four images through the same view:
 
 | | centre rgba | distinct alphas |
