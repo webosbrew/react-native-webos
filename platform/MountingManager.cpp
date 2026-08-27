@@ -146,6 +146,12 @@ void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView)
         }
     }
 
+    if (auto *scroll = dynamic_cast<WebOSScrollView *>(view)) {
+        if (const auto *props = dynamic_cast<const ScrollViewProps *>(shadowView.props.get())) {
+            scroll->applyScrollProps(*props);
+        }
+    }
+
     if (auto *modal = dynamic_cast<WebOSModalView *>(view)) {
         if (const auto *props = dynamic_cast<const ModalHostViewProps *>(shadowView.props.get())) {
             modal->applyModalProps(*props);

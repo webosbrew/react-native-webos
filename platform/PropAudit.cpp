@@ -191,25 +191,27 @@ void auditScrollViewProps(const char *component, const ScrollViewProps &props) {
     AUDIT(automaticallyAdjustContentInsets, Status::Missing);
     AUDIT(automaticallyAdjustKeyboardInsets, Status::Missing);
     AUDIT(automaticallyAdjustsScrollIndicatorInsets, Status::Missing);
-    AUDIT(centerContent, Status::Missing);
-    AUDIT(contentInset, Status::Missing);
+    AUDIT(centerContent, Status::Handled);
+    AUDIT(contentInset, Status::Handled);
     AUDIT(contentInsetAdjustmentBehavior, Status::Missing);
     AUDIT(decelerationRate, Status::Missing);
     AUDIT(directionalLockEnabled, Status::Missing);
     AUDIT(disableIntervalMomentum, Status::Missing);
-    AUDIT(indicatorStyle, Status::Missing);
+    AUDIT(indicatorStyle, Status::Handled);
     AUDIT(isInvertedVirtualizedList, Status::Missing);
     AUDIT(keyboardDismissMode, Status::Missing);
     AUDIT(maintainVisibleContentPosition, Status::Missing);
     AUDIT(pagingEnabled, Status::Missing);
-    AUDIT(persistentScrollbar, Status::Missing);
-    AUDIT(scrollEnabled, Status::Missing);
-    AUDIT(scrollEventThrottle, Status::Missing);
-    AUDIT(scrollIndicatorInsets, Status::Missing);
+    // Android-only in React Native's own view config, and this platform falls to the iOS
+    // branch - so it never reaches C++ and the indicators fade, as they do on iOS.
+    AUDIT(persistentScrollbar, Status::NotApplicable);
+    AUDIT(scrollEnabled, Status::Handled);
+    AUDIT(scrollEventThrottle, Status::Handled);
+    AUDIT(scrollIndicatorInsets, Status::Handled);
     AUDIT(scrollToOverflowEnabled, Status::Missing);
     AUDIT(scrollsToTop, Status::Missing);
-    AUDIT(showsHorizontalScrollIndicator, Status::Missing);
-    AUDIT(showsVerticalScrollIndicator, Status::Missing);
+    AUDIT(showsHorizontalScrollIndicator, Status::Handled);
+    AUDIT(showsVerticalScrollIndicator, Status::Handled);
     AUDIT(snapToAlignment, Status::Missing);
     AUDIT(snapToEnd, Status::Missing);
     AUDIT(snapToInterval, Status::Missing);

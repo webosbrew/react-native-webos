@@ -20,6 +20,11 @@
 
 #include "WebOSView.h"
 
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QVariantAnimation>
+
+#include <react/renderer/components/scrollview/ScrollViewProps.h>
+
 namespace facebook::react::webos {
 
 class WebOSScrollView : public WebOSView {
@@ -28,6 +33,10 @@ public:
 
     // Mounted children go here, not directly onto this item.
     QQuickItem *contentParent() override { return content_; }
+
+    // ScrollViewProps never reached this class at all - MountingManager applied ViewProps
+    // and stopped there, so every scroll-specific prop was silently dropped.
+    void applyScrollProps(const ScrollViewProps &props);
 
     // Scrolls the least amount that brings `rect` - in this item's coordinates - fully
     // into view. Returns true if anything moved.
@@ -47,6 +56,7 @@ public:
     bool offerDrag(const QPointF &startScenePoint, const QPointF &scenePoint);
 
 protected:
+    QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
@@ -57,6 +67,17 @@ private:
     // Moves the content by a delta, clamped to the scrollable range. Returns what it
     // actually moved by, so a drag that hits the end stops tracking the pointer.
     QPointF scrollBy(const QPointF &delta);
+
+    // The scrollable range, which contentInset widens: React Native lets content start
+    // below the top edge and end above the bottom one.
+    qreal minOffsetX() const;
+    qreal minOffsetY() const;
+    qreal maxOffsetX() const;
+    qreal maxOffsetY() const;
+
+    // Draws the two indicators, and keeps them fading.
+    void updateIndicators(QSGNode *root);
+    void showIndicators();
 
     QPointF dragLastScenePoint_;
     QPointF dragStartScenePoint_;
@@ -75,6 +96,30 @@ private:
     QSizeF contentSize() const;
 
     QQuickItem *content_;
+
+    bool scrollEnabled_{true};
+    bool showsVerticalIndicator_{true};
+    bool showsHorizontalIndicator_{true};
+    bool persistentIndicators_{false};
+    bool centerContent_{false};
+    bool insetApplied_{false};
+    QPointF lastRequestedOffset_{-1, -1};
+    QColor indicatorColor_{0, 0, 0, 128};
+    QMarginsF contentInset_;
+    QMarginsF indicatorInsets_;
+    // Milliseconds React Native asked for between onScroll events. Zero means every one.
+    int scrollEventThrottleMs_{0};
+    mutable QElapsedTimer sinceLastScrollEvent_;
+
+    QSGNode *indicatorRoot_{nullptr};
+    QSGGeometryNode *verticalIndicator_{nullptr};
+    QSGGeometryNode *horizontalIndicator_{nullptr};
+    WebOSDecorationMaterial *verticalIndicatorMaterial_{nullptr};
+    WebOSDecorationMaterial *horizontalIndicatorMaterial_{nullptr};
+    // 1 while scrolling, fading to 0 a moment after it stops - unless the app asked for
+    // them to stay.
+    qreal indicatorOpacity_{0};
+    QVariantAnimation indicatorFade_;
 };
 
 }  // namespace facebook::react::webos

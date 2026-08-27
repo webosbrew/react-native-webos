@@ -1,5 +1,7 @@
 #include "WebOSScrollView.h"
 
+#include <QtCore/QTimer>
+
 #include <cmath>
 
 #include <react/renderer/components/scrollview/ScrollViewEventEmitter.h>
@@ -23,6 +25,121 @@ WebOSScrollView::WebOSScrollView(QQuickItem *parent)
     // Anything outside the scroll view's own rectangle is not drawn - without this the
     // content simply overflows and paints across whatever is beside it.
     setClip(true);
+
+    // Driving opacity from an animation rather than a timer step keeps the fade smooth
+    // without this class owning a clock.
+    indicatorFade_.setEasingCurve(QEasingCurve::OutCubic);
+    connect(&indicatorFade_, &QVariantAnimation::valueChanged, this,
+            [this](const QVariant &value) {
+                indicatorOpacity_ = value.toReal();
+                update();
+            });
+}
+
+// How wide the indicator is, and how far from the edge it sits. A viewer is three metres
+// away, so this is thicker than a desktop scrollbar and no thinner than a television's own.
+constexpr qreal kIndicatorThickness = 6;
+constexpr qreal kIndicatorMargin = 2;
+constexpr qreal kIndicatorMinLength = 24;
+// How long the indicators stay after scrolling stops, and how long they take to go.
+constexpr int kIndicatorHoldMs = 900;
+constexpr int kIndicatorFadeMs = 250;
+
+void WebOSScrollView::applyScrollProps(const ScrollViewProps &props) {
+    scrollEnabled_ = props.scrollEnabled;
+    centerContent_ = props.centerContent;
+
+    // React Native's default for both is true, and an indicator nobody can see is worse
+    // than none - so `false` really does mean draw nothing.
+    showsVerticalIndicator_ = props.showsVerticalScrollIndicator;
+    showsHorizontalIndicator_ = props.showsHorizontalScrollIndicator;
+    persistentIndicators_ = props.persistentScrollbar;
+
+    // iOS's three styles, with iOS's meanings: the default is dark, and an app on a dark
+    // background asks for `white`. Guessing from the background instead would be wrong
+    // whenever the app knows better, which is the only time it says anything.
+    switch (props.indicatorStyle) {
+        case ScrollViewIndicatorStyle::White:
+            indicatorColor_ = QColor(255, 255, 255, 150);
+            break;
+        case ScrollViewIndicatorStyle::Black:
+        case ScrollViewIndicatorStyle::Default:
+            indicatorColor_ = QColor(0, 0, 0, 150);
+            break;
+    }
+
+    contentInset_ = QMarginsF(props.contentInset.left, props.contentInset.top,
+                              props.contentInset.right, props.contentInset.bottom);
+    indicatorInsets_ = QMarginsF(props.scrollIndicatorInsets.left,
+                                 props.scrollIndicatorInsets.top,
+                                 props.scrollIndicatorInsets.right,
+                                 props.scrollIndicatorInsets.bottom);
+
+    // A throttle of zero means every event, which is also what React Native means by it.
+    scrollEventThrottleMs_ = std::max(0, static_cast<int>(props.scrollEventThrottle));
+
+    // contentOffset, which React Native uses both to set a starting position and to drive
+    // a controlled scroll view. Applied only when it changes, or every unrelated prop
+    // update would drag the viewer back to where the app last said.
+    const QPointF offset(props.contentOffset.x, props.contentOffset.y);
+    if (offset != lastRequestedOffset_) {
+        lastRequestedOffset_ = offset;
+        content_->setX(std::clamp(-offset.x(), minOffsetX(), maxOffsetX()));
+        content_->setY(std::clamp(-offset.y(), minOffsetY(), maxOffsetY()));
+        showIndicators();
+        emitScrollEvent();
+    }
+
+    // A persistent indicator has to appear without waiting for a scroll, which is the
+    // whole point of asking for one. React Native only offers the prop on Android, so on
+    // this platform it is always false - the indicators fade, as they do on iOS.
+    if (persistentIndicators_) {
+        indicatorFade_.stop();
+        indicatorOpacity_ = 1;
+    }
+
+    // contentInset moves the content, it does not only widen the range: React Native starts
+    // a list with a top inset already scrolled to -inset, so the first row sits below the
+    // edge rather than under it. Only on the way in - once the viewer has scrolled, where
+    // they are is theirs.
+    if (!insetApplied_) {
+        insetApplied_ = true;
+        if (!qFuzzyIsNull(contentInset_.top()) || !qFuzzyIsNull(contentInset_.left())) {
+            content_->setY(contentInset_.top());
+            content_->setX(contentInset_.left());
+        }
+    }
+
+    update();
+}
+
+// centerContent only does anything when the content is smaller than the viewport, which is
+// also the only time there is nothing to scroll - so it collapses the range to a single
+// centred offset rather than widening it.
+qreal WebOSScrollView::maxOffsetX() const {
+    const qreal slack = width() - contentSize().width();
+    if (centerContent_ && slack > 0) {
+        return slack / 2;
+    }
+    return contentInset_.left();
+}
+
+qreal WebOSScrollView::maxOffsetY() const {
+    const qreal slack = height() - contentSize().height();
+    if (centerContent_ && slack > 0) {
+        return slack / 2;
+    }
+    return contentInset_.top();
+}
+
+qreal WebOSScrollView::minOffsetX() const {
+    const qreal reach = width() - contentSize().width() - contentInset_.right();
+    return std::min(reach, maxOffsetX());
+}
+
+qreal WebOSScrollView::minOffsetY() const {
+    const qreal reach = height() - contentSize().height() - contentInset_.bottom();
+    return std::min(reach, maxOffsetY());
 }
 
 QSizeF WebOSScrollView::contentSize() const {
@@ -43,6 +160,18 @@ void WebOSScrollView::emitScrollEvent() const {
         return;
     }
 
+    // scrollEventThrottle, in the sense React Native means: at most one event per that many
+    // milliseconds. It exists because onScroll crosses to the JavaScript thread, and a list
+    // that scrolls smoothly can generate one per frame. Never dropping the first event
+    // matters - a list that has not reported its first offset never virtualises at all.
+    if (scrollEventThrottleMs_ > 0) {
+        if (sinceLastScrollEvent_.isValid() &&
+            sinceLastScrollEvent_.elapsed() < scrollEventThrottleMs_) {
+            return;
+        }
+        sinceLastScrollEvent_.restart();
+    }
+
     const QSizeF content = contentSize();
     ScrollEvent event{};
     // Negated: the content item is moved up to scroll down, but React Native reports a
@@ -55,6 +184,179 @@ void WebOSScrollView::emitScrollEvent() const {
     event.zoomScale = 1;
 
     emitter->onScroll(event);
+}
+
+void WebOSScrollView::showIndicators() {
+    if (persistentIndicators_) {
+        indicatorFade_.stop();
+        indicatorOpacity_ = 1;
+        update();
+        return;
+    }
+    indicatorFade_.stop();
+    indicatorOpacity_ = 1;
+    update();
+    // Held at full strength, then faded - the same shape as every other platform's
+    // scrollbar, and the reason is the same: an indicator that vanishes the instant a drag
+    // ends reads as a glitch.
+    indicatorFade_.setStartValue(1.0);
+    indicatorFade_.setEndValue(0.0);
+    indicatorFade_.setDuration(kIndicatorFadeMs);
+    QTimer::singleShot(kIndicatorHoldMs, this, [this] {
+        if (!persistentIndicators_ && indicatorOpacity_ > 0) {
+            indicatorFade_.start();
+        }
+    });
+}
+
+QSGNode *WebOSScrollView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) {
+    QSGNode *root = WebOSView::updatePaintNode(oldNode, data);
+    if (nodeWasRebuilt()) {
+        indicatorRoot_ = nullptr;
+        verticalIndicator_ = nullptr;
+        horizontalIndicator_ = nullptr;
+        verticalIndicatorMaterial_ = nullptr;
+        horizontalIndicatorMaterial_ = nullptr;
+    }
+    updateIndicators(root);
+    return root;
+}
+
+void WebOSScrollView::updateIndicators(QSGNode *root) {
+    const QSizeF content = contentSize();
+    // Nothing to indicate when everything already fits, and drawing it anyway is how a
+    // short list ends up with a full-height thumb that cannot move.
+    const bool wantsVertical = showsVerticalIndicator_ && content.height() > height();
+    const bool wantsHorizontal = showsHorizontalIndicator_ && content.width() > width();
+    const bool visible = indicatorOpacity_ > 0.01 && (wantsVertical || wantsHorizontal);
+
+    if (!visible) {
+        if (indicatorRoot_ != nullptr) {
+            root->removeChildNode(indicatorRoot_);
+            delete indicatorRoot_;
+            indicatorRoot_ = nullptr;
+            verticalIndicator_ = nullptr;
+            horizontalIndicator_ = nullptr;
+            verticalIndicatorMaterial_ = nullptr;
+            horizontalIndicatorMaterial_ = nullptr;
+        }
+        return;
+    }
+
+    if (indicatorRoot_ == nullptr) {
+        indicatorRoot_ = new QSGNode();
+        // Appended, so the indicators are over the content rather than under it.
+        root->appendChildNode(indicatorRoot_);
+    }
+
+    auto ensure = [this](QSGGeometryNode *&node, WebOSDecorationMaterial *&material) {
+        if (node != nullptr) {
+            return;
+        }
+        node = new QSGGeometryNode();
+        auto *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_TexturedPoint2D(), 4);
+        geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+        node->setGeometry(geometry);
+        node->setFlag(QSGNode::OwnsGeometry, true);
+        material = new WebOSDecorationMaterial();
+        node->setMaterial(material);
+        node->setFlag(QSGNode::OwnsMaterial, true);
+        indicatorRoot_->appendChildNode(node);
+    };
+
+    // The thumb is drawn by the same distance-field material every rounded box uses, so it
+    // gets the same antialiased ends for free. Its local coordinates are shifted to the
+    // thumb's own origin, which is what lets one shader draw a shape anywhere in the item.
+    auto place = [this](QSGGeometryNode *node, WebOSDecorationMaterial *material,
+                        const QRectF &thumb) {
+        DecorationState state;
+        state.width = static_cast<float>(thumb.width());
+        state.height = static_cast<float>(thumb.height());
+        const float radius = static_cast<float>(std::min(thumb.width(), thumb.height()) / 2);
+        for (int i = 0; i < 4; ++i) {
+            state.radiiH[i] = radius;
+            state.radiiV[i] = radius;
+        }
+        state.innerWidth = state.width;
+        state.innerHeight = state.height;
+        for (int i = 0; i < 4; ++i) {
+            state.innerRadiiH[i] = radius;
+            state.innerRadiiV[i] = radius;
+        }
+        // fromRgbF rather than setAlphaF: the latter is missing on webOS 1.2, and there is
+        // no reason to add a symbol to that list for an alpha multiply.
+        const QColor colour =
+                QColor::fromRgbF(indicatorColor_.redF(), indicatorColor_.greenF(),
+                                 indicatorColor_.blueF(),
+                                 indicatorColor_.alphaF() * indicatorOpacity_);
+        state.background = colour;
+        if (state != material->state()) {
+            material->setState(state);
+            node->markDirty(QSGNode::DirtyMaterial);
+        }
+
+        const QRectF quad = thumb.adjusted(-1, -1, 1, 1);
+        auto *points = node->geometry()->vertexDataAsTexturedPoint2D();
+        const float l = static_cast<float>(quad.left());
+        const float t = static_cast<float>(quad.top());
+        const float r = static_cast<float>(quad.right());
+        const float b = static_cast<float>(quad.bottom());
+        const float ox = static_cast<float>(thumb.left());
+        const float oy = static_cast<float>(thumb.top());
+        points[0].set(l, t, l - ox, t - oy);
+        points[1].set(r, t, r - ox, t - oy);
+        points[2].set(l, b, l - ox, b - oy);
+        points[3].set(r, b, r - ox, b - oy);
+        node->markDirty(QSGNode::DirtyGeometry);
+    };
+
+    // Thumb length is the visible fraction of the content, and its position is how far
+    // through the scrollable range the offset has travelled - the standard construction,
+    // with a floor so a very long list still has something to see.
+    if (wantsVertical) {
+        ensure(verticalIndicator_, verticalIndicatorMaterial_);
+        const qreal trackTop = indicatorInsets_.top() + kIndicatorMargin;
+        const qreal trackBottom = height() - indicatorInsets_.bottom() - kIndicatorMargin;
+        const qreal track = std::max<qreal>(0, trackBottom - trackTop);
+        const qreal length =
+                std::max(kIndicatorMinLength, track * (height() / content.height()));
+        const qreal range = maxOffsetY() - minOffsetY();
+        const qreal progress =
+                range > 0 ? std::clamp((maxOffsetY() - content_->y()) / range, 0.0, 1.0) : 0.0;
+        const qreal y = trackTop + (track - length) * progress;
+        place(verticalIndicator_, verticalIndicatorMaterial_,
+              QRectF(width() - indicatorInsets_.right() - kIndicatorMargin -
+                             kIndicatorThickness,
+                     y, kIndicatorThickness, length));
+    } else if (verticalIndicator_ != nullptr) {
+        indicatorRoot_->removeChildNode(verticalIndicator_);
+        delete verticalIndicator_;
+        verticalIndicator_ = nullptr;
+        verticalIndicatorMaterial_ = nullptr;
+    }
+
+    if (wantsHorizontal) {
+        ensure(horizontalIndicator_, horizontalIndicatorMaterial_);
+        const qreal trackLeft = indicatorInsets_.left() + kIndicatorMargin;
+        const qreal trackRight = width() - indicatorInsets_.right() - kIndicatorMargin;
+        const qreal track = std::max<qreal>(0, trackRight - trackLeft);
+        const qreal length =
+                std::max(kIndicatorMinLength, track * (width() / content.width()));
+        const qreal range = maxOffsetX() - minOffsetX();
+        const qreal progress =
+                range > 0 ? std::clamp((maxOffsetX() - content_->x()) / range, 0.0, 1.0) : 0.0;
+        const qreal x = trackLeft + (track - length) * progress;
+        place(horizontalIndicator_, horizontalIndicatorMaterial_,
+              QRectF(x,
+                     height() - indicatorInsets_.bottom() - kIndicatorMargin -
+                             kIndicatorThickness,
+                     length, kIndicatorThickness));
+    } else if (horizontalIndicator_ != nullptr) {
+        indicatorRoot_->removeChildNode(horizontalIndicator_);
+        delete horizontalIndicator_;
+        horizontalIndicator_ = nullptr;
+        horizontalIndicatorMaterial_ = nullptr;
+    }
 }
 
 bool WebOSScrollView::revealRect(const QRectF &rect) {
@@ -79,15 +381,19 @@ bool WebOSScrollView::revealRect(const QRectF &rect) {
         newOffsetX = offsetX - (rect.right() - width() + kRevealMargin);
     }
 
-    // Never past the ends: offsets run from 0 down to -(content - viewport).
-    newOffsetY = std::clamp(newOffsetY, std::min<qreal>(0, height() - contentBottom + offsetY), qreal(0));
-    newOffsetX = std::clamp(newOffsetX, std::min<qreal>(0, width() - contentRight + offsetX), qreal(0));
+    // Never past the ends. contentInset widens the range at both ends, which is how React
+    // Native lets content start below the top edge and finish above the bottom one.
+    (void)contentBottom;
+    (void)contentRight;
+    newOffsetY = std::clamp(newOffsetY, minOffsetY(), maxOffsetY());
+    newOffsetX = std::clamp(newOffsetX, minOffsetX(), maxOffsetX());
 
     if (qFuzzyCompare(newOffsetY, offsetY) && qFuzzyCompare(newOffsetX, offsetX)) {
         return false;
     }
     content_->setY(newOffsetY);
     content_->setX(newOffsetX);
+    showIndicators();
     emitScrollEvent();
     return true;
 }
@@ -99,13 +405,9 @@ bool WebOSScrollView::revealRect(const QRectF &rect) {
 constexpr qreal kDragSlop = 10;
 
 QPointF WebOSScrollView::scrollBy(const QPointF &delta) {
-    const QSizeF content = contentSize();
-    const qreal minY = std::min<qreal>(0, height() - content.height());
-    const qreal minX = std::min<qreal>(0, width() - content.width());
-
     const QPointF before(content_->x(), content_->y());
-    const qreal newX = std::clamp(before.x() + delta.x(), minX, qreal(0));
-    const qreal newY = std::clamp(before.y() + delta.y(), minY, qreal(0));
+    const qreal newX = std::clamp(before.x() + delta.x(), minOffsetX(), maxOffsetX());
+    const qreal newY = std::clamp(before.y() + delta.y(), minOffsetY(), maxOffsetY());
     if (qFuzzyCompare(newX, before.x()) && qFuzzyCompare(newY, before.y())) {
         return {};
     }
@@ -116,6 +418,14 @@ QPointF WebOSScrollView::scrollBy(const QPointF &delta) {
 }
 
 bool WebOSScrollView::offerDrag(const QPointF &startScenePoint, const QPointF &scenePoint) {
+    // scrollEnabled turns off dragging, not scrolling: revealRect still runs, because it is
+    // what keeps the focused control on screen. A remote that cannot reach the thing it is
+    // pointing at is a worse outcome than a list the viewer cannot drag, and every other
+    // platform draws the line in the same place - accessibility scrolling survives
+    // scrollEnabled={false}.
+    if (!scrollEnabled_) {
+        return false;
+    }
     if (!dragging_) {
         dragStartScenePoint_ = startScenePoint;
         dragLastScenePoint_ = scenePoint;

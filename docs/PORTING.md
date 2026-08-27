@@ -1771,6 +1771,55 @@ provides it. The comment at the top of the enum says so now, because the failure
 quiet: a prop absent from `platform/` looks missing to every kind of search, static or
 runtime, and the only way to find out is to set it and look.
 
+## ScrollView props, which never arrived at all
+
+`ScrollViewProps` was never applied. `MountingManager` cast to `ViewProps`, called
+`applyProps`, and stopped - so every scroll-specific prop was dropped before the scroll view
+could have read it. That is why the prop scan found only `contentOffset` "read": the name
+appeared in `emitScrollEvent`, in a comment about what the event carries.
+
+Now applied: `scrollEnabled`, `contentOffset`, `contentInset`, `scrollIndicatorInsets`,
+`showsVerticalScrollIndicator`, `showsHorizontalScrollIndicator`, `indicatorStyle`,
+`scrollEventThrottle` and `centerContent`.
+
+**`scrollEnabled` turns off dragging, not scrolling.** `revealRect` still runs, because that
+is what keeps the focused control on screen. A remote that cannot reach what it is pointing
+at is a worse outcome than a list the viewer cannot drag, and every other platform draws the
+line in the same place - accessibility scrolling survives `scrollEnabled={false}`.
+
+**`contentInset` moves the content, not only the range.** React Native starts a list with a
+top inset already scrolled to `-inset`, so the first row sits below the edge rather than
+under it. Applying it only on the way in matters: once the viewer has scrolled, where they
+are is theirs.
+
+**The indicators are drawn by the decoration material**, so a thumb gets the same
+antialiased ends as every other rounded box, with its local coordinates shifted to its own
+origin - which is what lets one shader draw a shape anywhere in an item. Length is the
+visible fraction of the content with a floor, so a very long list still has something to
+see. They hold at full strength and then fade, because an indicator that vanishes the
+instant a drag ends reads as a glitch.
+
+**`indicatorStyle` follows iOS**, where the default is *dark*. On this repository's own dark
+panels that makes the default indicator nearly invisible - correctly. Guessing a colour from
+the background would be wrong exactly when the app knows better, which is the only time it
+says anything.
+
+### Two things React Native's own JavaScript decides
+
+**`persistentScrollbar` cannot work here.** It is in the Android branch of
+`ScrollViewNativeComponent`'s view config and nothing else, and `Platform.OS === 'webos'`
+takes the iOS branch - so the prop never reaches C++ whatever the renderer does. The
+indicators fade, as they do on iOS. Chasing this in C++ costs an afternoon; the view config
+is the first place to look when a prop seems to be ignored.
+
+**`scrollEventThrottle` must never drop the first event.** A list that has not reported its
+first offset never virtualises at all, so the throttle starts *after* one has gone out
+rather than before.
+
+`QColor::setAlphaF` is missing on webOS 1.2, and `QColor::fromRgbF` is not - so the
+indicator's alpha multiply uses the latter. That release is unreachable for other reasons,
+but a symbol added for no benefit is still a symbol added.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and
