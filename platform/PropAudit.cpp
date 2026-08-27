@@ -13,6 +13,12 @@ namespace facebook::react::webos {
 namespace {
 
 // Why a prop is not reported as a gap.
+//
+// `Handled` means the app gets the behaviour, not that this renderer is what provides it.
+// React Native's own C++ does more above the renderer than is obvious - onLayout is emitted
+// by the shadow tree, zIndex becomes paint order before any mutation is produced, and
+// collapsable removes views entirely - so a prop can be absent from platform/ and still
+// work. Assuming otherwise is how a duplicate onLayout got written; see docs/PORTING.md.
 enum class Status {
     Handled,        // the renderer reads it
     Missing,        // it does not, and it should
@@ -97,12 +103,17 @@ void auditViewProps(const char *component, const ViewProps &props) {
     AUDIT(backgroundSize, Status::Missing);
     AUDIT(borderCurves, Status::Missing);
     AUDIT(borderStyles, Status::Missing);
-    AUDIT(collapsableChildren, Status::Missing);
+    // View flattening, decided in ViewShadowNode - a renderer never sees the views it
+    // removes.
+    AUDIT(collapsableChildren, Status::Handled);
     AUDIT(cursor, Status::NotApplicable);  // a remote has no cursor to change
     AUDIT(hitSlop, Status::Missing);
     AUDIT(isolation, Status::Missing);
     AUDIT(mixBlendMode, Status::Missing);
-    AUDIT(onLayout, Status::Missing);
+    // Emitted by React Native's own shadow tree (ShadowTree.cpp), not by this renderer -
+    // which is why it was in this table as missing until someone implemented it a second
+    // time and got duplicate events. See docs/PORTING.md.
+    AUDIT(onLayout, Status::Handled);
     AUDIT(outlineColor, Status::Missing);
     AUDIT(outlineOffset, Status::Missing);
     AUDIT(outlineStyle, Status::Missing);
@@ -110,7 +121,9 @@ void auditViewProps(const char *component, const ViewProps &props) {
     AUDIT(removeClippedSubviews, Status::Missing);
     AUDIT(shouldRasterize, Status::Missing);
     AUDIT(transformOrigin, Status::Missing);
-    AUDIT(zIndex, Status::Missing);
+    // Also React Native's: ConcreteViewShadowNode sets orderIndex_ from zIndex and the
+    // shadow tree sorts before it emits mutations, so the paint order arrives correct.
+    AUDIT(zIndex, Status::Handled);
 
     // Accessibility. `accessible` is what makes an app navigable by remote, so it earns its
     // keep; the rest is unread.

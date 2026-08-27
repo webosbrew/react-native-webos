@@ -1741,6 +1741,36 @@ parsed and unused. They are what a control should look like and announce, and wi
 screen reader to announce to and the look being the app's own styling, there is nothing yet
 for the platform to do with them.
 
+## Two props that were never missing
+
+The prop audit reported `onLayout` and `zIndex` as set-but-not-implemented, and both were
+already working. The audit was not wrong about what it observed - neither prop is read
+anywhere in `platform/` - it was wrong about what that means, and so was the table it checks
+against, which this port wrote.
+
+**React Native's own C++ does more above the renderer than is obvious.**
+
+* `onLayout` is emitted by the **shadow tree** (`ShadowTree.cpp:574`), which checks
+  `viewProps.onLayout` and calls the event emitter itself. A renderer that also emits it
+  produces two events per layout.
+* `zIndex` becomes paint order before any mutation exists: `ConcreteViewShadowNode` sets
+  `orderIndex_` from it and the tree sorts children, so the mounting layer receives them
+  already in the right order and simply inserting them is correct.
+* `collapsable` and `collapsableChildren` remove views entirely, in `ViewShadowNode` - a
+  renderer never sees what flattening took away.
+
+Implementing `onLayout` a second time was instructive twice over. The duplicate was obvious
+once the events were logged, but the second event was also **wrong**: it reported the frame
+origin from the mounting layer, which is the position after flattening - `(30, 30)` for a
+view whose wrapper had been flattened away - where React Native reports position relative to
+the parent in the *shadow* tree, which was `(0, 0)`. The version that already existed was the
+correct one.
+
+So `Handled` in that table means **the app gets the behaviour**, not that this renderer
+provides it. The comment at the top of the enum says so now, because the failure mode is
+quiet: a prop absent from `platform/` looks missing to every kind of search, static or
+runtime, and the only way to find out is to set it and look.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and
