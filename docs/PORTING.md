@@ -322,6 +322,42 @@ kinds needing 8 on 64-bit need 9 here - but the failure is silent memory corrupt
 than an assert, so the patch now reads `sizeof(void *) == 8 ? 10 : 12` and leaves the
 64-bit value alone.
 
+### The compiler in the engine, and shipping without it
+
+`libhermesvm.so` carries the whole Hermes compiler - parser, Sema, optimiser, bytecode
+backend - alongside the VM, which is why the application can fall back to a source bundle
+and why the dev server works at all. Upstream also builds `hermesvmlean`, the same VM with
+that front end left out.
+
+The only exports lean loses are incidental libstdc++ template instantiations that nothing
+here links, so the application binary links against either without a line changing. What
+it loses is the ability to compile JavaScript at run time, and it says so exactly:
+
+```
+Non-JS exception: Compiling JS failed: Lean VM does not support bytecode generation
+```
+
+Measured on the same 65UP7560, three launches each, median:
+
+| | full | lean |
+|---|---|---|
+| `libhermesvm*.so`, stripped | 3.91 MiB | **2.21 MiB** |
+| runtime on disk | 9.8 MB | **8.1 MB** |
+| ipk | 4.57 MB | **3.92 MB** |
+| resident | 29 MB | **25 MB** |
+| first mounted frame | 162 ms | **154 ms** |
+| dev server, `eval` | yes | no |
+
+**Which VM is a link-time choice, not a run-time one**, and that is worth understanding
+before reaching for it. The two libraries have different SONAMEs, so the decision is
+written into the executable's `DT_NEEDED`. A first attempt built a second executable
+against a second imported target and produced a binary that needed *both*: ReactCommon
+names `hermes-engine::hermesvm` in three of its own CMakeLists - `hermes/executor`,
+`hermes/inspector-modern` and `react/runtime/hermes` - so the full library came back in
+transitively however the top-level link list was rewritten. What works is one imported
+target whose location an option chooses, `RN_WEBOS_HERMES_LEAN`; since nothing but the
+link changes, switching it relinks rather than rebuilds.
+
 ### What it costs and what it buys
 
 Measured on the same 65UP7560, same session, three launches each, median:

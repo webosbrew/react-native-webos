@@ -35,17 +35,37 @@ function run(command, args, options = {}) {
     }
 }
 
-// The runtime is shipped inside the package as runtime/. A checkout of this repository
-// has it in build/ instead, because it was just built rather than downloaded - which is
-// also how it is tested before it is published.
-function findRuntime(explicit) {
-    const candidates = explicit
-        ? [explicit]
-        : [path.join(PACKAGE_ROOT, 'runtime'), path.join(PACKAGE_ROOT, 'build', 'runtime')];
+// Two runtimes are shipped, and they differ in one library.
+//
+//   full   libhermesvm.so      can compile JavaScript: the dev server works, so does eval
+//   lean   libhermesvmlean.so  bytecode only, and 1.8 MB smaller for it
+//
+// Which one an app gets is decided here rather than at run time, because the two VMs have
+// different SONAMEs and the binary's DT_NEEDED is written when it is linked. Full is the
+// default: it is the one you can still point at Metro.
+const RUNTIME_ALIASES = {
+    full: ['runtime', path.join('build', 'runtime')],
+    lean: ['runtime-lean', path.join('build', 'runtime-lean')],
+};
+
+// A checkout of this repository has these under build/, because they were just built
+// rather than downloaded - which is also how they are tested before being published.
+function findRuntime(choice = 'full') {
+    const relative = RUNTIME_ALIASES[choice];
+    const candidates = relative
+        ? relative.map(r => path.join(PACKAGE_ROOT, r))
+        : [path.resolve(choice)];
+
     for (const dir of candidates) {
         if (fs.existsSync(path.join(dir, 'rn-app'))) {
             return dir;
         }
+    }
+    if (choice === 'lean') {
+        fail(
+            `no lean runtime found (looked in ${candidates.join(', ')}).\n` +
+                '  In a checkout: cmake --build build --target rn-runtime-lean',
+        );
     }
     fail(
         `no prebuilt runtime found (looked in ${candidates.join(', ')}).\n` +
@@ -100,7 +120,7 @@ function packageApp(argv) {
         version = '1.0.0',
         color = '#1f6feb',
         icon,
-        runtime,
+        runtime = 'full',
         lifecycle = '2',
         dev = false,
     } = argv;
@@ -114,7 +134,7 @@ function packageApp(argv) {
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'webos-ipk-'));
 
     try {
-        console.log(`runtime  ${runtimeDir}`);
+        console.log(`runtime  ${runtimeDir}${runtime === 'lean' ? '  (bytecode only)' : ''}`);
         copyTree(runtimeDir, stage);
 
         // Metro writes the assets tree relative to --assets-dest, and <Image> resolves by
@@ -133,11 +153,21 @@ function packageApp(argv) {
         const hermesc = findHermesc();
         if (hermesc) {
             const bytecode = path.join(stage, 'bundle.webos.hbc');
-            run(hermesc, ['-emit-binary', '-O', '-out', bytecode, sourceBundle]);
+            // -w because a Metro bundle is one enormous minified line, and hermesc
+            // prints the offending line under every warning - so a single "variable was
+            // not declared" buries the output under 800 KB of JavaScript.
+            run(hermesc, ['-w', '-emit-binary', '-O', '-out', bytecode, sourceBundle]);
             // The application reads the .hbc whenever it is there, so the source it was
             // compiled from would be shipped and never read.
             fs.rmSync(sourceBundle);
             console.log(`bytecode ${(fs.statSync(bytecode).size / 1024).toFixed(0)} KB`);
+        } else if (runtime === 'lean') {
+            // The full runtime falls back to reading the .js; this one cannot compile
+            // anything, so a source bundle would install and then fail to start.
+            fail(
+                'no hermesc found, and the lean runtime can only run bytecode.\n' +
+                    '  Install hermes-compiler, or package with the full runtime.',
+            );
         } else {
             console.warn(
                 'package-webos: no hermesc found, packaging the source bundle instead - ' +

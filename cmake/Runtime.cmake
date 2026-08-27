@@ -16,12 +16,15 @@
 set(WEBOS_RUNTIME_MODULE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
 function(webos_add_runtime)
-    cmake_parse_arguments(RT "" "TARGET;OUT" "LIBS" ${ARGN})
+    cmake_parse_arguments(RT "" "TARGET;OUT;NAME" "LIBS" ${ARGN})
     if (NOT RT_TARGET)
         message(FATAL_ERROR "webos_add_runtime: TARGET is required")
     endif ()
     if (NOT RT_OUT)
         set(RT_OUT "${CMAKE_BINARY_DIR}/runtime")
+    endif ()
+    if (NOT RT_NAME)
+        set(RT_NAME rn-runtime)
     endif ()
 
     set(_cmds
@@ -40,7 +43,7 @@ function(webos_add_runtime)
             COMMAND "${CMAKE_COMMAND}" "-DSTRIP=${CMAKE_STRIP}" "-DSTAGE=${RT_OUT}"
             "-DMAIN=rn-app" -P "${WEBOS_RUNTIME_MODULE_DIR}/StripStaged.cmake")
 
-    add_custom_target(rn-runtime
+    add_custom_target(${RT_NAME}
             ${_cmds}
             DEPENDS ${RT_TARGET}
             COMMENT "Staging the prebuilt runtime in ${RT_OUT}"

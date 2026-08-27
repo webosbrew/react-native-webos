@@ -4,11 +4,12 @@
 # hand from the Actions tab - nothing about merging to main should put a version on a
 # registry, because a version that exists cannot be taken back.
 #
-# The published package carries the prebuilt runtime, so an app needs neither the NDK nor
-# a compiler. That runtime cannot be built here - a hosted runner has no buildroot NDK and
-# no cross-built Hermes - so it is built by hand with scripts/pack-runtime.sh, attached to
-# the release, and unpacked into the tarball below. A release without one is a mistake
-# worth failing on: the package would install and then be unable to package anything.
+# The published package carries the prebuilt runtimes - full and lean - so an app needs
+# neither the NDK nor a compiler. They cannot be built here: a hosted runner has no
+# buildroot NDK and no cross-built Hermes. So they are built by hand with
+# scripts/pack-runtime.sh, attached to the release, and unpacked into the tarball below.
+# A release without them is a mistake worth failing on: the package would install and then
+# be unable to package anything.
 name: Publish
 
 on:
@@ -67,8 +68,9 @@ jobs:
           ls -l /tmp/check.webos.js
 
       # Attached to the release by whoever built it. Fetched here rather than committed,
-      # because it is 10 MB of binaries that change only when the native side does.
-      - name: Take the runtime from the release
+      # because it is 18 MB of binaries that change only when the native side does. Both
+      # variants are in the one archive - see scripts/pack-runtime.sh.
+      - name: Take the runtimes from the release
         if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -79,10 +81,10 @@ jobs:
             echo "::error::then gh release upload $GITHUB_REF_NAME dist/runtime-*.tar.gz"
             exit 1
           fi
-          mkdir -p runtime
-          tar xzf /tmp/runtime-*.tar.gz -C runtime
+          tar xzf /tmp/runtime-*.tar.gz -C .
           test -x runtime/rn-app
-          ls -l runtime runtime/lib
+          test -x runtime-lean/rn-app
+          ls -l runtime/lib runtime-lean/lib
 
       - name: What would be published
         run: npm pack --dry-run

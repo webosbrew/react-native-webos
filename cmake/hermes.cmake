@@ -41,9 +41,39 @@ if (NOT HERMES_COMPILE_DEFINITIONS)
 endif ()
 message(STATUS "Hermes was built with: ${HERMES_COMPILE_DEFINITIONS}")
 
+# Which VM the target points at is a build-time choice, and it has to be this one rather
+# than a second imported target beside it: ReactCommon names hermes-engine::hermesvm in
+# three of its own CMakeLists - hermes/executor, hermes/inspector-modern and
+# react/runtime/hermes - so an executable that linked a differently-named target would
+# still pull the full library in transitively and need both on the television.
+#
+# The two differ only in whether the compiler front end is present:
+#
+#   full   libhermesvm.so      compiles JavaScript, so the dev server and eval() work
+#   lean   libhermesvmlean.so  bytecode only, and 1.8 MB smaller stripped
+#
+# Nothing but the link changes, so switching this and rebuilding relinks rather than
+# recompiling. See app/CMakeLists.txt, which stages a runtime named after the choice.
+option(RN_WEBOS_HERMES_LEAN
+        "Link the VM without its compiler: bytecode only, 1.8 MB smaller" OFF)
+
+if (RN_WEBOS_HERMES_LEAN)
+    set(RN_WEBOS_HERMES_VM "${HERMES_BUILD_DIR}/lib/libhermesvmlean.so")
+    set(RN_WEBOS_RUNTIME_DIR "${CMAKE_BINARY_DIR}/runtime-lean" CACHE INTERNAL "")
+    if (NOT EXISTS "${RN_WEBOS_HERMES_VM}")
+        message(FATAL_ERROR
+                "No ${RN_WEBOS_HERMES_VM}.\n"
+                "Run:  npm run hermes\n")
+    endif ()
+else ()
+    set(RN_WEBOS_HERMES_VM "${HERMES_BUILD_DIR}/lib/libhermesvm.so")
+    set(RN_WEBOS_RUNTIME_DIR "${CMAKE_BINARY_DIR}/runtime" CACHE INTERNAL "")
+endif ()
+message(STATUS "Hermes VM: ${RN_WEBOS_HERMES_VM}")
+
 add_library(hermes-engine::hermesvm SHARED IMPORTED)
 set_target_properties(hermes-engine::hermesvm PROPERTIES
-        IMPORTED_LOCATION "${HERMES_BUILD_DIR}/lib/libhermesvm.so"
+        IMPORTED_LOCATION "${RN_WEBOS_HERMES_VM}"
         INTERFACE_COMPILE_DEFINITIONS "${HERMES_COMPILE_DEFINITIONS}"
         INTERFACE_INCLUDE_DIRECTORIES
         "${HERMES_SRC_DIR}/API;${HERMES_SRC_DIR}/API/jsi;${HERMES_SRC_DIR}/public;${HERMES_SRC_DIR}/include")
@@ -88,7 +118,7 @@ function(webos_compile_bundle target js hbc)
     endif()
     add_custom_command(
             OUTPUT "${hbc}"
-            COMMAND "${HERMESC}" -emit-binary -O -out "${hbc}" "${js}"
+            COMMAND "${HERMESC}" -w -emit-binary -O -out "${hbc}" "${js}"
             DEPENDS "${js}" "${HERMESC}"
             COMMENT "Compiling ${js} to Hermes bytecode"
             VERBATIM)

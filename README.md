@@ -173,8 +173,36 @@ the runtime a thing that can be shipped rather than built.
 The command bundles with Metro, compiles the bundle to bytecode with the `hermesc` that
 `react-native` already depends on through `hermes-compiler` - prebuilt for linux64, macOS
 and win64 - writes an `appinfo.json`, and calls `ares-package`. `--entry`, `--out`,
-`--version`, `--icon`, `--color` and `--runtime` are there when the defaults do not fit;
-`--dev` bundles in development mode. `ares-package` from ares-cli has to be on PATH.
+`--version`, `--icon` and `--color` are there when the defaults do not fit; `--dev`
+bundles in development mode. `ares-package` from ares-cli has to be on PATH.
+
+### Two runtimes: `--runtime full` and `--runtime lean`
+
+The package carries the engine twice, and the difference is whether Hermes has its
+compiler in it:
+
+| | `full` (default) | `lean` |
+|---|---|---|
+| Hermes | `libhermesvm.so` | `libhermesvmlean.so` |
+| runtime on disk | 9.8 MB | **8.1 MB** |
+| example ipk | 4.57 MB | **3.92 MB** |
+| resident | 29 MB | **25 MB** |
+| first mounted frame | 162 ms | **154 ms** |
+| runs a dev-server bundle | yes | **no** |
+| `eval` / `new Function` | yes | **no** |
+
+`lean` is Hermes without its parser, Sema, optimiser and bytecode backend - so it can only
+run bytecode that was compiled ahead of time. Point it at JavaScript source and it says so
+plainly, rather than misbehaving:
+
+```
+Non-JS exception: Compiling JS failed: Lean VM does not support bytecode generation
+```
+
+Which one an app gets is settled when its binary is linked, not when it runs - the two
+libraries have different SONAMEs - which is why there are two prebuilt runtimes rather
+than a switch. Develop against `full`, because that is the one that can talk to Metro;
+ship `lean` when you are done, unless something in your bundle needs `eval`.
 
 Then, as for any webOS app:
 
@@ -257,10 +285,16 @@ The runtime cannot be built by CI - a hosted runner has neither the buildroot ND
 cross-built Hermes - so a release is made by whoever has them:
 
 ```sh
-cmake --build build --target rn-runtime      # build/runtime: rn-app + lib, stripped
-scripts/pack-runtime.sh                      # dist/runtime-<version>.tar.gz, ~4 MB
+cmake -B build -DRN_WEBOS_HERMES_LEAN=OFF
+cmake --build build --target rn-runtime      # build/runtime
+cmake -B build -DRN_WEBOS_HERMES_LEAN=ON
+cmake --build build --target rn-runtime      # build/runtime-lean
+scripts/pack-runtime.sh                      # dist/runtime-<version>.tar.gz, ~7 MB
 gh release create v<version> dist/runtime-<version>.tar.gz
 ```
+
+Switching that option changes only what the executable links, so the second build relinks
+rather than recompiling - a few seconds, not another full build.
 
 Publishing the release runs `.github/workflows/publish.yml`, which checks that the tag and
 package.json agree, bundles an example to prove the resolver still works, unpacks that

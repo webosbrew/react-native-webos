@@ -26,6 +26,7 @@ HANDOVER.md
 # The prebuilt runtime, staged by `cmake --build build --target rn-runtime` and put into
 # the npm tarball at release time. Build output, not source - it is 10 MB of binaries.
 /runtime/
+/runtime-lean/
 
 # Release artifacts from scripts/pack-runtime.sh.
 /dist/

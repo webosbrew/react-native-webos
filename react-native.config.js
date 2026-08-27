@@ -37,7 +37,12 @@ module.exports = {
                     name: '--lifecycle <number>',
                     description: "webOS native lifecycle interface version [2]",
                 },
-                {name: '--runtime <dir>', description: 'Prebuilt runtime directory'},
+                {
+                    name: '--runtime <full|lean|dir>',
+                    description:
+                        'full [default] runs a dev-server bundle and eval; lean is ' +
+                        'bytecode-only and 1.8 MB smaller',
+                },
                 {name: '--dev', description: 'Bundle in development mode'},
             ],
             func: (argv, config, args) => packageApp(args),

@@ -6,6 +6,7 @@
   "files": [
     "js",
     "runtime",
+    "runtime-lean",
     "metro-config.js",
     "react-native.config.js",
     "CMakeLists.txt",

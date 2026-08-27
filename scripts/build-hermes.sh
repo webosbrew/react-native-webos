@@ -80,8 +80,10 @@ for patch in "$here"/patches/hermes-*.patch; do
 done
 
 cmake -S "$src" -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release -DHERMES_ENABLE_DEBUGGER=OFF
-# v0.17 (what RN 0.86 pins) has hermesc only; shermes is Static Hermes, on main.
-ninja -C "$host" hermesc
+# hermesc compiles bundles; shermes compiles Hermes' own built-in JavaScript into the lean
+# VM's internal unit, so it is needed to build libhermesvmlean.so even though nothing here
+# compiles anything with it.
+ninja -C "$host" hermesc shermes
 
 cmake -S "$src" -B "$target" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
@@ -94,9 +96,14 @@ cmake -S "$src" -B "$target" -G Ninja \
     -DHERMESVM_INDIRECT_THREADING=OFF \
     -DHERMESVM_ALLOW_INLINE_ASM=OFF \
     "${extra_args[@]}"
-ninja -C "$target" libhermesvm.so hermes
+# Two VMs, and the difference is the compiler. libhermesvm.so can compile JavaScript at
+# runtime, which is what the dev server and eval() need; libhermesvmlean.so cannot, and is
+# 1.8 MB smaller for it. An app developed against Metro needs the first; an app shipped as
+# bytecode can take the second.
+ninja -C "$target" libhermesvm.so libhermesvmlean.so hermes
 
 echo
 echo "hermes:    $target/bin/hermes"
 echo "libhermesvm: $target/lib/libhermesvm.so"
+echo "  lean:      $target/lib/libhermesvmlean.so   (no compiler, 1.8 MB smaller)"
 echo "hermesc:   $host/bin/hermesc   (compiles JS to .hbc on the build machine)"

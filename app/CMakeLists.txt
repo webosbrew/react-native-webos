@@ -37,7 +37,7 @@ webos_add_ipk(
         ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/../example/assets"
         BUNDLE_LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
-        "${HERMES_BUILD_DIR}/lib/libhermesvm.so"
+        "${RN_WEBOS_HERMES_VM}"
         # jsi is the one part of ReactCommon that is a shared library, because Hermes links
         # it too and two copies in one process is an ODR violation with a SIGBUS at the end.
         "$<TARGET_FILE:jsi>"
@@ -58,13 +58,16 @@ endif()
 
 # The same binary again, staged under a neutral name with the libraries it needs, as the
 # thing an app installs rather than builds. Nothing here is specific to the example.
+# Which Hermes goes in is whichever the build was configured for - see cmake/hermes.cmake
+# and RN_WEBOS_HERMES_LEAN - and the directory is named after it, so both can exist side by
+# side in one build tree.
 webos_add_runtime(
         TARGET rn-example
+        OUT "${RN_WEBOS_RUNTIME_DIR}"
         LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
-        "${HERMES_BUILD_DIR}/lib/libhermesvm.so"
+        "${RN_WEBOS_HERMES_VM}"
         "$<TARGET_FILE:jsi>")
-
 
 # The same binary, packaged around React Native's own new-app screen - what `react-native
 # init` generates. It is a test of the platform rather than a sample: if the screen React
@@ -95,6 +98,6 @@ webos_add_ipk(
         ASSETS "${CMAKE_CURRENT_SOURCE_DIR}/../example-official/assets"
         BUNDLE_LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
-        "${HERMES_BUILD_DIR}/lib/libhermesvm.so"
+        "${RN_WEBOS_HERMES_VM}"
         "$<TARGET_FILE:jsi>"
         MEDIA "${CMAKE_CURRENT_SOURCE_DIR}/../example-official/bundle.webos.js")
