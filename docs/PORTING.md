@@ -1554,6 +1554,47 @@ has to be in front of it.
 CSS paints an inset shadow above the background and below the border. This draws background
 and border in one node, so an inset shadow sits over the border too.
 
+## Gradient backgrounds
+
+`backgroundImage` carries CSS gradients - `std::vector<BackgroundImage>`, where each entry
+is a `LinearGradient` or a `RadialGradient` - and none of it was read. Nor were
+`backgroundSize`, `backgroundPosition` or `backgroundRepeat`, which only apply to raster
+backgrounds React Native does not put in this prop.
+
+One node per gradient, over the background colour and under everything else, which is where
+CSS puts a background image. The area filled is the padding box, so a border draws over the
+gradient rather than being covered by it.
+
+**The colour ramp is a 256x1 texture, not a set of uniforms**, and that is a deliberate
+exception to this port's rule about not building images on the CPU. The rule is about
+rasterising *content* per pixel per frame; this is a lookup table rebuilt only when the
+gradient changes. It buys three things uniforms do not: any number of stops rather than a
+fixed maximum, exact stop positions instead of a shader unrolling a search, and
+interpolation in premultiplied space - which is what CSS specifies for stops of differing
+alpha, and what an `ARGB32_Premultiplied` image gives for free. It also keeps the shader
+inside the sixteen uniform vectors GLES 2 guarantees.
+
+**Stop resolution follows CSS.** A stop with no position takes one: first defaults to the
+start of the line, last to the end, and a run in between is spread evenly across the gap.
+The list is then forced non-decreasing, because a stop can never move behind the one before
+it - `red 60%, blue 40%` is a hard edge at 60%, not a reversal.
+
+**The gradient line is the CSS one.** Zero degrees points to the top and the angle runs
+clockwise, so the direction in item coordinates - y downward - is `(sin, -cos)`. The line is
+as long as the box measured along it, which is what makes the first and last stop land
+exactly on the corners the gradient is meant to reach. The direction handed to the shader is
+already divided by that length, so a fragment costs one dot product.
+
+**A corner keyword is an angle that depends on the box.** `to top right` is not 45 degrees:
+the gradient line has to be perpendicular to the diagonal joining the two neighbouring
+corners, which puts it at `atan2(width, height)` from vertical.
+
+**Radial sizing follows the keywords.** `closest-side` and `farthest-side` are the distances
+to the edges; the corner keywords keep the aspect ratio of the matching side pair and scale
+until the ellipse passes through that corner, which is why a corner gradient is not simply a
+side gradient made bigger. A circle takes the min or max of the two instead. The shader
+divides by the two radii, which turns an ellipse back into a circle.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <array>
+#include <utility>
 
 namespace facebook::react::webos {
 
@@ -230,6 +232,12 @@ void WebOSView::applyProps(const ViewProps &props) {
     }
     if (shadows != shadows_) {
         shadows_ = std::move(shadows);
+        update();
+    }
+
+    if (props.backgroundImage != backgroundImages_) {
+        backgroundImages_ = props.backgroundImage;
+        gradientRamps_.clear();  // the stops changed, so the ramps have to be rebuilt
         update();
     }
 
@@ -472,6 +480,148 @@ bool WebOSView::effectiveClip(RoundedRect &out) const {
     return false;
 }
 
+namespace {
+
+// CSS colour-stop resolution.
+//
+// A stop with no position of its own takes one: the first defaults to the start of the
+// line, the last to the end, and a run in between is spread evenly across the gap. Then the
+// list is forced to be non-decreasing, because CSS says a stop can never move behind the
+// one before it - `red 60%, blue 40%` is a hard edge at 60%, not a reversal.
+std::vector<std::pair<float, QColor>> resolveStops(const std::vector<ColorStop> &stops,
+                                                   float lineLength) {
+    std::vector<std::pair<float, QColor>> out;
+    out.reserve(stops.size());
+    std::vector<bool> known(stops.size(), false);
+    for (size_t i = 0; i < stops.size(); ++i) {
+        float position = 0;
+        switch (stops[i].position.unit) {
+            case UnitType::Percent:
+                position = stops[i].position.value / 100.0f;
+                known[i] = true;
+                break;
+            case UnitType::Point:
+                position = lineLength > 0 ? stops[i].position.value / lineLength : 0;
+                known[i] = true;
+                break;
+            case UnitType::Undefined:
+                break;
+        }
+        out.emplace_back(position, toQColor(stops[i].color));
+    }
+    if (out.empty()) {
+        return out;
+    }
+    if (!known.front()) {
+        out.front().first = 0;
+        known.front() = true;
+    }
+    if (!known.back()) {
+        out.back().first = 1;
+        known.back() = true;
+    }
+    for (size_t i = 1; i + 1 < out.size(); ++i) {
+        if (known[i]) {
+            continue;
+        }
+        size_t next = i;
+        while (next < out.size() && !known[next]) {
+            ++next;
+        }
+        const float from = out[i - 1].first;
+        const float to = out[next].first;
+        const size_t gap = next - i + 1;
+        for (size_t k = i; k < next; ++k) {
+            out[k].first = from + (to - from) * static_cast<float>(k - i + 1) /
+                                          static_cast<float>(gap);
+            known[k] = true;
+        }
+        i = next - 1;
+    }
+    for (size_t i = 1; i < out.size(); ++i) {
+        out[i].first = std::max(out[i].first, out[i - 1].first);
+    }
+    return out;
+}
+
+// 256 entries, premultiplied - which is both what the scene graph wants and what CSS
+// specifies for interpolating stops of differing alpha.
+QImage buildRamp(const std::vector<std::pair<float, QColor>> &stops) {
+    QImage ramp(256, 1, QImage::Format_ARGB32_Premultiplied);
+    if (stops.empty()) {
+        ramp.fill(Qt::transparent);
+        return ramp;
+    }
+    auto premultiplied = [](const QColor &c) {
+        const float a = static_cast<float>(c.alphaF());
+        return std::array<float, 4>{static_cast<float>(c.redF()) * a,
+                                    static_cast<float>(c.greenF()) * a,
+                                    static_cast<float>(c.blueF()) * a, a};
+    };
+    size_t segment = 0;
+    for (int x = 0; x < 256; ++x) {
+        const float t = static_cast<float>(x) / 255.0f;
+        while (segment + 1 < stops.size() && stops[segment + 1].first < t) {
+            ++segment;
+        }
+        const auto &a = stops[segment];
+        const auto &b = stops[std::min(segment + 1, stops.size() - 1)];
+        const float span = b.first - a.first;
+        const float k = span > 0 ? std::clamp((t - a.first) / span, 0.0f, 1.0f)
+                                 : (t < a.first ? 0.0f : 1.0f);
+        const auto ca = premultiplied(a.second);
+        const auto cb = premultiplied(b.second);
+        auto channel = [&](int i) {
+            return static_cast<int>(std::lround((ca[i] + (cb[i] - ca[i]) * k) * 255.0f));
+        };
+        ramp.setPixel(x, 0, qRgba(channel(0), channel(1), channel(2), channel(3)));
+    }
+    return ramp;
+}
+
+// Where a CSS gradient line starts, and a direction already divided by its length.
+//
+// Zero degrees points to the top and the angle runs clockwise, so the direction in item
+// coordinates - where y grows downward - is (sin, -cos). The line is as long as the box
+// measured along it, which is what makes the first and last stop land exactly on the
+// corners the gradient is meant to reach.
+QVector4D linearGeometry(float degrees, const QSizeF &size, float &lineLength) {
+    const float radians = degrees * static_cast<float>(M_PI) / 180.0f;
+    const QVector2D direction(std::sin(radians), -std::cos(radians));
+    lineLength = std::abs(static_cast<float>(size.width()) * direction.x()) +
+                 std::abs(static_cast<float>(size.height()) * direction.y());
+    if (lineLength <= 0) {
+        lineLength = 1;
+    }
+    const QVector2D centre(static_cast<float>(size.width()) * 0.5f,
+                           static_cast<float>(size.height()) * 0.5f);
+    const QVector2D start = centre - direction * (lineLength * 0.5f);
+    return QVector4D(start.x(), start.y(), direction.x() / lineLength,
+                     direction.y() / lineLength);
+}
+
+// A corner keyword is an angle that depends on the box: the gradient line has to be
+// perpendicular to the diagonal joining the two neighbouring corners, which puts it at
+// atan2(width, height) from vertical.
+float keywordAngle(GradientKeyword keyword, const QSizeF &size) {
+    const float corner = std::atan2(static_cast<float>(size.width()),
+                                    static_cast<float>(size.height())) *
+                         180.0f / static_cast<float>(M_PI);
+    switch (keyword) {
+        case GradientKeyword::ToTopRight:
+            return corner;
+        case GradientKeyword::ToBottomRight:
+            return 180.0f - corner;
+        case GradientKeyword::ToBottomLeft:
+            return 180.0f + corner;
+        case GradientKeyword::ToTopLeft:
+            return 360.0f - corner;
+    }
+    return 180.0f;
+}
+
+}  // namespace
+
 std::vector<ShadowState> WebOSView::shadowStates() const {
     std::vector<ShadowState> out;
     if (shadows_.empty() || width() <= 0 || height() <= 0) {
@@ -596,6 +746,174 @@ void WebOSView::updateShadows(QSGNode *root) {
             shadowMaterials_[i]->setState(state);
             node->markDirty(QSGNode::DirtyMaterial);
         }
+    }
+}
+
+void WebOSView::updateGradients(QSGNode *root) {
+    const size_t count = (width() > 0 && height() > 0) ? backgroundImages_.size() : 0;
+
+    if (count != gradientNodes_.size()) {
+        for (QSGGeometryNode *node : gradientNodes_) {
+            root->removeChildNode(node);
+            delete node;
+        }
+        gradientNodes_.clear();
+        gradientMaterials_.clear();
+        gradientRamps_.clear();
+        for (size_t i = 0; i < count; ++i) {
+            auto *node = new QSGGeometryNode();
+            auto *geometry = new QSGGeometry(shadowAttributes(), 4);
+            geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+            node->setGeometry(geometry);
+            node->setFlag(QSGNode::OwnsGeometry, true);
+            auto *material = new WebOSGradientMaterial();
+            node->setMaterial(material);
+            node->setFlag(QSGNode::OwnsMaterial, true);
+            gradientNodes_.push_back(node);
+            gradientMaterials_.push_back(material);
+            // Over the background colour and under everything else, which is where CSS
+            // puts a background image.
+            if (backgroundNode_ != nullptr) {
+                root->insertChildNodeAfter(node, backgroundNode_);
+            } else if (root->firstChild() != nullptr) {
+                root->insertChildNodeBefore(node, root->firstChild());
+            } else {
+                root->appendChildNode(node);
+            }
+        }
+    }
+    if (count == 0) {
+        return;
+    }
+
+    // The padding box, so a border draws over the gradient rather than being covered by it.
+    const auto &widths = borderMetrics_.borderWidths;
+    const QRectF padding = boundingRect().adjusted(widths.left, widths.top, -widths.right,
+                                                   -widths.bottom);
+    const RoundedRect shape =
+            roundedRectFrom(padding, innerRadii(borderMetrics_.borderRadii, widths));
+    RoundedRect ancestor;
+    const bool clipped = effectiveClip(ancestor);
+    const QSizeF size(width(), height());
+    const bool rampsStale = gradientRamps_.size() != count;
+    if (rampsStale) {
+        gradientRamps_.clear();
+        gradientRamps_.resize(count);
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        GradientState state;
+        state.shape = shape;
+        state.clipped = clipped;
+        state.clip = ancestor;
+
+        const BackgroundImage &image = backgroundImages_[i];
+        std::vector<ColorStop> stops;
+        float lineLength = 1;
+
+        if (const auto *linear = std::get_if<LinearGradient>(&image)) {
+            stops = linear->colorStops;
+            float degrees = 180.0f;  // CSS default: to bottom
+            if (const auto *angle = std::get_if<Float>(&linear->direction)) {
+                degrees = static_cast<float>(*angle);
+            } else if (const auto *keyword =
+                               std::get_if<GradientKeyword>(&linear->direction)) {
+                degrees = keywordAngle(*keyword, size);
+            }
+            state.kind = GradientState::Kind::Linear;
+            state.geometry = linearGeometry(degrees, size, lineLength);
+        } else if (const auto *radial = std::get_if<RadialGradient>(&image)) {
+            stops = radial->colorStops;
+            state.kind = GradientState::Kind::Radial;
+
+            const float w = static_cast<float>(size.width());
+            const float h = static_cast<float>(size.height());
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            const auto &position = radial->position;
+            if (position.left) {
+                cx = position.left->resolve(w);
+            } else if (position.right) {
+                cx = w - position.right->resolve(w);
+            }
+            if (position.top) {
+                cy = position.top->resolve(h);
+            } else if (position.bottom) {
+                cy = h - position.bottom->resolve(h);
+            }
+
+            // Distances from the centre to the nearest and furthest edge on each axis.
+            const float nearX = std::min(cx, w - cx);
+            const float nearY = std::min(cy, h - cy);
+            const float farX = std::max(cx, w - cx);
+            const float farY = std::max(cy, h - cy);
+            const bool circle = radial->shape == RadialGradientShape::Circle;
+            float rx = farX;
+            float ry = farY;
+
+            if (const auto *dimensions =
+                        std::get_if<RadialGradientSize::Dimensions>(&radial->size.value)) {
+                rx = dimensions->x.resolve(w);
+                ry = dimensions->y.resolve(h);
+            } else if (const auto *keyword = std::get_if<RadialGradientSize::SizeKeyword>(
+                               &radial->size.value)) {
+                // A corner ellipse keeps the aspect ratio of the matching side pair and is
+                // then scaled until it passes through that corner - the CSS rule, and the
+                // reason a corner gradient is not simply a side gradient made bigger.
+                auto throughCorner = [&](float sideX, float sideY, float cornerX,
+                                         float cornerY) {
+                    if (circle) {
+                        const float r = std::hypot(cornerX, cornerY);
+                        rx = r;
+                        ry = r;
+                        return;
+                    }
+                    const float ratio = sideY > 0 ? sideX / sideY : 1.0f;
+                    ry = std::hypot(cornerY, ratio > 0 ? cornerX / ratio : cornerX);
+                    rx = ry * ratio;
+                };
+                switch (*keyword) {
+                    case RadialGradientSize::SizeKeyword::ClosestSide:
+                        rx = circle ? std::min(nearX, nearY) : nearX;
+                        ry = circle ? std::min(nearX, nearY) : nearY;
+                        break;
+                    case RadialGradientSize::SizeKeyword::FarthestSide:
+                        rx = circle ? std::max(farX, farY) : farX;
+                        ry = circle ? std::max(farX, farY) : farY;
+                        break;
+                    case RadialGradientSize::SizeKeyword::ClosestCorner:
+                        throughCorner(nearX, nearY, nearX, nearY);
+                        break;
+                    case RadialGradientSize::SizeKeyword::FarthestCorner:
+                        throughCorner(farX, farY, farX, farY);
+                        break;
+                }
+            }
+            rx = std::max(rx, 0.01f);
+            ry = std::max(ry, 0.01f);
+            lineLength = std::max(rx, ry);
+            state.geometry = QVector4D(cx, cy, rx, ry);
+        }
+
+        if (rampsStale || gradientRamps_[i] == nullptr) {
+            gradientRamps_[i].reset(
+                    window()->createTextureFromImage(buildRamp(resolveStops(stops, lineLength))));
+        }
+        gradientMaterials_[i]->setRamp(gradientRamps_[i].get());
+
+        QSGGeometryNode *node = gradientNodes_[i];
+        auto *vertices = static_cast<ShadowVertex *>(node->geometry()->vertexData());
+        const QRectF quad = boundingRect().adjusted(-1, -1, 1, 1);
+        vertices[0].set(static_cast<float>(quad.left()), static_cast<float>(quad.top()));
+        vertices[1].set(static_cast<float>(quad.right()), static_cast<float>(quad.top()));
+        vertices[2].set(static_cast<float>(quad.left()), static_cast<float>(quad.bottom()));
+        vertices[3].set(static_cast<float>(quad.right()), static_cast<float>(quad.bottom()));
+        node->markDirty(QSGNode::DirtyGeometry);
+
+        if (state != gradientMaterials_[i]->state()) {
+            gradientMaterials_[i]->setState(state);
+        }
+        node->markDirty(QSGNode::DirtyMaterial);
     }
 }
 
@@ -729,6 +1047,9 @@ QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*da
     // is safe to touch both sides.
     nodeWasRebuilt_ = oldNode == nullptr;
     if (nodeWasRebuilt_) {
+        gradientNodes_.clear();
+        gradientMaterials_.clear();
+        gradientRamps_.clear();
         shadowNodes_.clear();
         shadowMaterials_.clear();
         backgroundNode_ = nullptr;
@@ -744,6 +1065,7 @@ QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*da
     // Both prepend, so doing it the other way round puts the background in front of its
     // own shadows.
     updateBackground(root);
+    updateGradients(root);
     updateShadows(root);
     updateFocusRing(root);
     return root;

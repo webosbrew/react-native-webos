@@ -26,10 +26,12 @@
 #pragma once
 
 #include "WebOSDecorationMaterial.h"
+#include "WebOSGradientMaterial.h"
 #include "WebOSShadowMaterial.h"
 
 #include <QtCore/QMarginsF>
 
+#include <memory>
 #include <vector>
 #include <QtGui/QMouseEvent>
 #include <QtQuick/QQuickItem>
@@ -131,6 +133,8 @@ private:
     // because they depend on the size.
     void updateShadows(QSGNode *root);
     std::vector<ShadowState> shadowStates() const;
+    // backgroundImage: one node per gradient, between the background and the content.
+    void updateGradients(QSGNode *root);
     void updateFocusRing(QSGNode *root);
     // Radii or borders mean the background cannot be a plain rectangle node, and goes
     // through the distance-field material instead.
@@ -165,6 +169,10 @@ private:
     // Held rather than found by walking the root's children: which child is which depends
     // on the order they happened to be created in.
     std::vector<BoxShadow> shadows_;
+    std::vector<BackgroundImage> backgroundImages_;
+    std::vector<QSGGeometryNode *> gradientNodes_;
+    std::vector<WebOSGradientMaterial *> gradientMaterials_;
+    std::vector<std::unique_ptr<QSGTexture>> gradientRamps_;
     std::vector<QSGGeometryNode *> shadowNodes_;
     std::vector<WebOSShadowMaterial *> shadowMaterials_;
     QSGNode *backgroundNode_{nullptr};
