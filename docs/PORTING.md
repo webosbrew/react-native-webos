@@ -1758,6 +1758,32 @@ blending is still per-fragment, `filter` still does not reach descendants, and t
 blended subtree still does not blend - all three want control of how the layer is composited,
 not merely that a layer exists.
 
+Three things about that were established by experiment rather than by reading, and they are
+worth writing down because they turn "somehow draw it ourselves" into a shape:
+
+1. **The texture is reachable, entirely publicly.** With a layer enabled,
+   `QQuickItem::isTextureProvider()` returns true and `textureProvider()->texture()` hands
+   back a `QSGTexture` of exactly the item's size, with alpha. Both methods are public
+   virtuals on `QQuickItem` and both are exported by the firmware right down to Qt 5.4.1,
+   the current floor. `WebOSImageMaterial` already knows how to draw a `QSGTexture` with a
+   colour filter and a blend mode, so the material half is done.
+2. **Qt's drawer can be suppressed.** `layer.enabled` inserts a `QQuickShaderEffectSource`
+   as a sibling immediately after the item, and hiding it makes the isolated content vanish
+   completely - so it is the only thing drawing that texture, and the slot is free. Note it
+   does not exist yet when `applyProps` runs: a view has its props applied before it is
+   inserted into the tree, so `parentItem()` is still null at that point and anything
+   looking for the sibling has to happen later.
+3. **The draw cannot come from the item itself.** This is the constraint that shapes
+   everything. The item's own node tree is what gets rendered INTO the layer, so a texture
+   node added there would be drawing the layer inside the layer. It cannot come from the
+   parent either, without breaking z-order - a parent's node is drawn before all of its
+   children, so a composited child would sink beneath its siblings. It has to be a sibling
+   at the right stacking position, which is exactly why Qt builds one.
+
+So the remaining work is a small item of this port's own that draws another item's layer
+texture with this port's material. That is a real piece of work rather than a hook, and it
+is why the three limitations above are still limitations.
+
 ### One trap worth naming
 
 `needsDecorationMaterial()` has to return true when a blend mode is active. A view with no
