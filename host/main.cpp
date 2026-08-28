@@ -110,6 +110,11 @@ int main(int argc, char *argv[]) {
 
     QQuickWindow window;
     window.setTitle(QStringLiteral("react-native-webos (host)"));
+    // The same GL report the television prints, so the probe itself can be checked here
+    // before it is trusted there.
+    QObject::connect(&window, &QQuickWindow::sceneGraphInitialized, &window,
+                     [] { facebook::react::webos::reportOpenGLCapabilities(); },
+                     Qt::DirectConnection);
     window.resize(width, height);
     // The television clears to transparent so video can show through a punched hole; here
     // there is no video plane and no compositor behind, so an opaque window is honest.

@@ -14,4 +14,14 @@ namespace facebook::react::webos {
 
 void installCrashHandler();
 
+// Prints what the GPU actually is and what it can do, once, on the render thread.
+//
+// Every question about what this renderer may attempt - whether a blend mode can read the
+// backdrop, whether a texture may be non-power-of-two, how many uniforms a shader may use -
+// is answered by the driver and by nothing else. Guessing at it from the Qt version is how
+// a port ends up with a shader that links on a desk and fails on a television.
+//
+// Off unless asked for: `-p glLog=1`, or RN_WEBOS_GL=1 anywhere.
+void reportOpenGLCapabilities();
+
 }  // namespace facebook::react::webos

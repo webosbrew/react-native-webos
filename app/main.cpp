@@ -79,6 +79,9 @@ int main(int argc, char *argv[]) {
         if (argc > 1 && argv[1] != nullptr && QByteArray(argv[1]).contains("propLog")) {
             qputenv("RN_WEBOS_PROPS", "1");
         }
+        if (argc > 1 && argv[1] != nullptr && QByteArray(argv[1]).contains("glLog")) {
+            qputenv("RN_WEBOS_GL", "1");
+        }
         const QByteArray requested = qgetenv("RN_WEBOS_LOG");
         if (requested != "-") {
             std::string logPath = requested.isEmpty()
@@ -127,6 +130,11 @@ int main(int argc, char *argv[]) {
     }
 
     QQuickWindow window;
+    // On the render thread with the context current, which is the only place the driver
+    // will answer. Direct connection for the same reason.
+    QObject::connect(&window, &QQuickWindow::sceneGraphInitialized, &window,
+                     [] { facebook::react::webos::reportOpenGLCapabilities(); },
+                     Qt::DirectConnection);
     // Transparent, and with an alpha channel to be transparent *in*. A video plane sits
     // behind this surface, and the compositor can only show it where the app has left a
     // hole - punching through is a request about a region, but the pixels in that region

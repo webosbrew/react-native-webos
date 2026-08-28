@@ -1,5 +1,9 @@
 #include "CrashHandler.h"
 
+#include <QtCore/QtGlobal>
+#include <QtGui/QOpenGLContext>
+#include <QtGui/QOpenGLFunctions>
+
 #include <dlfcn.h>
 #include <signal.h>
 #include <unwind.h>
@@ -99,30 +103,74 @@ void reportCrash(int signalNumber, siginfo_t *info, void *rawContext) {
     _exit(1);
 }
 
-void installCrashHandler() {
-    struct sigaction action {};
-    action.sa_sigaction = &reportCrash;
-    action.sa_flags = SA_SIGINFO;
-    sigaction(SIGSEGV, &action, nullptr);
-    sigaction(SIGBUS, &action, nullptr);
-    sigaction(SIGILL, &action, nullptr);
-    sigaction(SIGABRT, &action, nullptr);
-}
-
-void installCrashHandlerImpl() {
-    struct sigaction action {};
-    action.sa_sigaction = &reportCrash;
-    action.sa_flags = SA_SIGINFO;
-    sigaction(SIGSEGV, &action, nullptr);
-    sigaction(SIGBUS, &action, nullptr);
-    sigaction(SIGILL, &action, nullptr);
-    sigaction(SIGABRT, &action, nullptr);
-}
-
 }  // namespace
 
 void installCrashHandler() {
-    installCrashHandlerImpl();
+    struct sigaction action {};
+    action.sa_sigaction = &reportCrash;
+    action.sa_flags = SA_SIGINFO;
+    sigaction(SIGSEGV, &action, nullptr);
+    sigaction(SIGBUS, &action, nullptr);
+    sigaction(SIGILL, &action, nullptr);
+    sigaction(SIGABRT, &action, nullptr);
+}
+
+void reportOpenGLCapabilities() {
+    if (!qEnvironmentVariableIsSet("RN_WEBOS_GL")) {
+        return;
+    }
+    auto *context = QOpenGLContext::currentContext();
+    if (context == nullptr) {
+        fprintf(stderr, "[gl] no current context\n");
+        return;
+    }
+    QOpenGLFunctions *gl = context->functions();
+    auto str = [gl](GLenum name) {
+        const auto *value = reinterpret_cast<const char *>(gl->glGetString(name));
+        return value != nullptr ? value : "?";
+    };
+    fprintf(stderr, "[gl] vendor   %s\n", str(GL_VENDOR));
+    fprintf(stderr, "[gl] renderer %s\n", str(GL_RENDERER));
+    fprintf(stderr, "[gl] version  %s\n", str(GL_VERSION));
+    fprintf(stderr, "[gl] glsl     %s\n", str(GL_SHADING_LANGUAGE_VERSION));
+
+    auto limit = [gl](GLenum name, const char *label) {
+        GLint value = 0;
+        gl->glGetIntegerv(name, &value);
+        fprintf(stderr, "[gl] %-28s %d\n", label, value);
+    };
+    limit(GL_MAX_FRAGMENT_UNIFORM_VECTORS, "max fragment uniform vectors");
+    limit(GL_MAX_VERTEX_UNIFORM_VECTORS, "max vertex uniform vectors");
+    limit(GL_MAX_VARYING_VECTORS, "max varying vectors");
+    limit(GL_MAX_TEXTURE_SIZE, "max texture size");
+    limit(GL_MAX_TEXTURE_IMAGE_UNITS, "max texture image units");
+
+    // The extensions this port has an actual question about, named so the answer is
+    // unambiguous, and then the whole list for anything asked later.
+    //
+    // What the up7560 answered (Mali-G52, OpenGL ES 3.2, driver r23p0): the framebuffer
+    // fetch this port went looking for is absent in its EXT spelling and present in ARM's,
+    // and - the useful part - KHR_blend_equation_advanced is there, which does the whole
+    // job in fixed function without reading the destination in a shader at all. See
+    // platform/WebOSBlendMode.h.
+    static const char *wanted[] = {
+            "GL_KHR_blend_equation_advanced",       // the fifteen CSS blend modes, fixed function
+            "GL_KHR_blend_equation_advanced_coherent",  // ... without a barrier between draws
+            "GL_EXT_blend_minmax",                  // darken and lighten, when the above is absent
+            "GL_EXT_shader_framebuffer_fetch",      // read the destination in a shader; the
+            "GL_ARM_shader_framebuffer_fetch",      // ... fallback routes, in three spellings
+            "GL_NV_shader_framebuffer_fetch",
+            "GL_EXT_shader_pixel_local_storage",
+            "GL_OES_standard_derivatives",          // fwidth(), which the SDFs avoid needing
+            "GL_OES_texture_npot",
+            "GL_OES_packed_depth_stencil",
+    };
+    for (const char *name : wanted) {
+        fprintf(stderr, "[gl] %-42s %s\n", name,
+                context->hasExtension(QByteArray(name)) ? "yes" : "NO");
+    }
+    fprintf(stderr, "[gl] all extensions: %s\n", str(GL_EXTENSIONS));
+    std::fflush(nullptr);
 }
 
 }  // namespace facebook::react::webos
