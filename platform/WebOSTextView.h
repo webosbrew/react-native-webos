@@ -20,7 +20,10 @@
 
 #include <memory>
 
+#include <QtGui/QTextLayout>
+
 #include <react/renderer/attributedstring/AttributedString.h>
+#include <react/renderer/textlayoutmanager/TextMeasureCache.h>
 #include <react/renderer/attributedstring/ParagraphAttributes.h>
 
 namespace facebook::react::webos {
@@ -40,6 +43,11 @@ protected:
     void geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry) override;
 
 private:
+    // The per-line frames React Native reports through onTextLayout.
+    LinesMeasurements metricsFor(const QTextLayout &layout) const;
+    void emitTextLayout(const QTextLayout &layout, const LinesMeasurements &lines);
+    LinesMeasurements lastLines_;
+
     AttributedString attributedString_;
     ParagraphAttributes paragraphAttributes_;
     bool textDirty_{true};

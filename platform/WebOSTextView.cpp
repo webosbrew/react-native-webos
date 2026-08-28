@@ -1,5 +1,7 @@
 #include "WebOSTextView.h"
 
+#include <react/renderer/components/text/ParagraphEventEmitter.h>
+
 #include "TextSupport.h"
 
 #include <QtGui/QImage>
@@ -28,6 +30,38 @@ void WebOSTextView::geometryChanged(const QRectF &newGeometry, const QRectF &old
         // The glyphs are a texture the size of the item, so a resize invalidates them.
         textDirty_ = true;
         update();
+    }
+}
+
+// Per line: the text, its frame, and the font metrics a caller needs to align to a
+// baseline. React Native's own <Text> uses these to place adornments over wrapped text.
+LinesMeasurements WebOSTextView::metricsFor(const QTextLayout &layout) const {
+    LinesMeasurements lines;
+    const QFontMetricsF metrics(layout.font());
+    lines.reserve(layout.lineCount());
+    for (int i = 0; i < layout.lineCount(); ++i) {
+        const QTextLine line = layout.lineAt(i);
+        const QString text = layout.text().mid(line.textStart(), line.textLength());
+        lines.emplace_back(
+                text.toStdString(),
+                Rect{{static_cast<Float>(line.x()), static_cast<Float>(line.y())},
+                     {static_cast<Float>(line.naturalTextWidth()),
+                      static_cast<Float>(line.height())}},
+                static_cast<Float>(metrics.descent()),
+                static_cast<Float>(metrics.capHeight()),
+                static_cast<Float>(metrics.ascent()),
+                static_cast<Float>(metrics.xHeight()));
+    }
+    return lines;
+}
+
+void WebOSTextView::emitTextLayout(const QTextLayout &, const LinesMeasurements &lines) {
+    if (lines == lastLines_) {
+        return;  // the emitter dedupes too, but this saves building the payload
+    }
+    lastLines_ = lines;
+    if (auto emitter = std::dynamic_pointer_cast<const ParagraphEventEmitter>(eventEmitter())) {
+        emitter->onTextLayout(lines);
     }
 }
 
@@ -82,6 +116,11 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
                    attributes.alignment.value_or(TextAlignment::Natural));
         layout.draw(&painter, QPointF(0, 0));
         painter.end();
+
+        // onTextLayout, from the layout that was just painted rather than a second one -
+        // the two could disagree about wrapping, and a component that positions itself from
+        // these numbers would then be positioning against something invisible.
+        emitTextLayout(layout, metricsFor(layout));
 
         texture_.reset(window()->createTextureFromImage(image));
         material_->setTexture(texture_.get());

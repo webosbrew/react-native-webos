@@ -2034,6 +2034,21 @@ pattern is worth stating plainly: **when a prop appears to be ignored, read the 
 before reading the renderer.** RN's own components branch on `Platform.OS`, and a platform
 that is neither `android` nor `ios` inherits whichever branch the `else` happens to be.
 
+## onTextLayout
+
+`<Text>` now reports where its lines ended up: the text of each line, its frame, and the
+ascender, descender, cap height and x-height a caller needs to align anything to a baseline.
+React Native's own `<Text>` uses these to place adornments over wrapped text, and a
+component that measures itself got nothing before.
+
+**Emitted from the layout that was just painted**, not from a second one built for the
+purpose. Two layouts could disagree about where a line wraps - different available width,
+different rounding - and a component positioning itself from numbers that do not match what
+is on screen is worse than one that gets no numbers at all.
+
+`isSelectable` is not implemented, for the same reason `<TextInput>` has no selection: a
+remote has no gesture for it.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

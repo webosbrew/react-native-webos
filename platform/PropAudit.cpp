@@ -217,8 +217,11 @@ void auditParagraphProps(const char *component, const ParagraphProps &props) {
     static const ParagraphProps defaults{};
 
     AUDIT(paragraphAttributes, Status::Handled);
-    AUDIT(isSelectable, Status::Missing);
-    AUDIT(onTextLayout, Status::Missing);
+    // Selecting text needs a gesture and a remote has none - no shift to hold with an
+    // arrow, no drag over glyphs, no long-press convention. Same reason <TextInput> has no
+    // selection; see docs/PORTING.md.
+    AUDIT(isSelectable, Status::NotApplicable);
+    AUDIT(onTextLayout, Status::Handled);
 }
 
 void auditScrollViewProps(const char *component, const ScrollViewProps &props) {
