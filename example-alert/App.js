@@ -30,6 +30,10 @@ export default function App() {
       <View style={{flexDirection: 'row', alignItems: 'center'}}>
         <Text style={{color: '#b3b3b3', fontSize: 18, width: 170}}>Switch</Text>
         <Switch value={on} onValueChange={setOn} />
+        <View style={{width: 24}} />
+        {/* Both states, because the thumb is a different colour in each: grey off, white
+            on, which is easy to get wrong from a single screenshot. */}
+        <Switch value={false} onValueChange={() => {}} />
         <View style={{width: 40}} />
         <ActivityIndicator size="large" />
       </View>

@@ -38,7 +38,8 @@ export const colors = {
     // A switch. The thumb is NOT white, which is easy to assume and wrong.
     toggleTrack: '#737373',       // surface-toggle
     toggleTrackActive: '#3dbf94', // surface-toggle-active
-    toggleThumb: '#b3b3b3',       // surface-toggle-handle
+    toggleThumb: '#b3b3b3',       // surface-toggle-handle, the thumb when OFF
+    toggleThumbActive: '#ffffff', // on-surface-main, the thumb when ON - not the same
 
     // Popups, and the surprise in the whole set: Limestone's dialogs are LIGHT on a dark
     // UI. A popup is a pale panel with near-black text, the inverse of the app behind it.

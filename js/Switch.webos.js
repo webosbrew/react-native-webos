@@ -17,19 +17,26 @@
  * other.
  */
 import * as React from 'react';
-import {Animated, Pressable, View} from 'react-native';
+import {Animated, Easing, Pressable, View} from 'react-native';
 
 import {colors} from './theme.webos';
 
-// Limestone's Switch is 120x60 with a 48 thumb, in its UHD pixels, so halved for the 1080p
-// this port renders at. Two independent checks that this is the right size rather than a
-// misread: Sandstone's is 2.375rem x 1.25rem, which at its 24px rem is 57x30, and React
-// Native's own switch is about 51x31 on both other platforms. The 84x44 this used to be was
-// nobody's number and about 45% oversized.
+// Limestone's Switch, in its UHD pixels halved for the 1080p this port renders at:
+// client 120x60, icon 48, icon inset (60-48)/2. The icon is `<div className={css.icon} />` -
+// an empty div - so the thumb really is just a circle, despite the font-size still on the
+// rule from when it was an Icon.
 const TRACK_WIDTH = 60;
 const TRACK_HEIGHT = 30;
 const THUMB = 24;
 const PADDING = (TRACK_HEIGHT - THUMB) / 2;
+
+// .lime-toggle-motion: the thumb overshoots and settles when it is switched ON, on top of
+// the position transition. keyframes 0% / 50% / 80% / 100% of translateX 0, +offset,
+// -offset/2, 0 - over --lime-motion-medium2-duration, 300ms, ease-out. The offset default
+// is 6px at UHD.
+const BOUNCE = 3;
+const BOUNCE_MS = 300;
+const SLIDE_MS = 200;
 
 export default function Switch({
     value = false,
@@ -42,14 +49,30 @@ export default function Switch({
     ...rest
 }) {
     const position = React.useRef(new Animated.Value(value ? 1 : 0)).current;
+    const bounce = React.useRef(new Animated.Value(0)).current;
 
     React.useEffect(() => {
         Animated.timing(position, {
             toValue: value ? 1 : 0,
-            duration: 140,
+            duration: SLIDE_MS,
+            easing: Easing.out(Easing.ease),
             useNativeDriver: true,
         }).start();
-    }, [value, position]);
+
+        // Only on the way ON: Limestone puts the bounce on `&.selected .icon`.
+        if (!value) {
+            return;
+        }
+        bounce.setValue(0);
+        Animated.sequence([
+            Animated.timing(bounce, {toValue: BOUNCE, duration: BOUNCE_MS * 0.5,
+                easing: Easing.out(Easing.ease), useNativeDriver: true}),
+            Animated.timing(bounce, {toValue: -BOUNCE / 2, duration: BOUNCE_MS * 0.3,
+                easing: Easing.out(Easing.ease), useNativeDriver: true}),
+            Animated.timing(bounce, {toValue: 0, duration: BOUNCE_MS * 0.2,
+                easing: Easing.out(Easing.ease), useNativeDriver: true}),
+        ]).start();
+    }, [value, position, bounce]);
 
     const onTrack = trackColor?.true ?? colors.toggleTrackActive;
     const offTrack = trackColor?.false ?? ios_backgroundColor ?? colors.toggleTrack;
@@ -65,29 +88,61 @@ export default function Switch({
                     width: TRACK_WIDTH,
                     height: TRACK_HEIGHT,
                     borderRadius: TRACK_HEIGHT / 2,
-                    backgroundColor: value ? onTrack : offTrack,
-                    opacity: disabled ? 0.4 : 1,
+                    backgroundColor: offTrack,
+                    // @lime-disabled-opacity.
+                    opacity: disabled ? 0.3 : 1,
                     justifyContent: 'center',
                 },
                 style,
             ]}
             {...rest}>
+            {/* The track's colour transitions over 200ms in Limestone. Animating a colour
+                needs the JavaScript driver, so the "on" colour is a second layer faded in
+                over the "off" one instead: the same crossfade, on the native driver, and
+                toggling still costs no JavaScript. */}
+            <Animated.View
+                pointerEvents="none"
+                style={{
+                    position: 'absolute',
+                    left: 0, top: 0, right: 0, bottom: 0,
+                    borderRadius: TRACK_HEIGHT / 2,
+                    backgroundColor: onTrack,
+                    opacity: position,
+                }}
+            />
             <Animated.View
                 style={{
                     width: THUMB,
                     height: THUMB,
                     borderRadius: THUMB / 2,
+                    // Grey when off, white when on: handle-inactive is
+                    // surface-toggle-handle and handle-active is on-surface-main, which are
+                    // not the same colour. Overridable in one go by thumbColor, as React
+                    // Native's prop is a single value.
                     backgroundColor: thumbColor ?? colors.toggleThumb,
                     transform: [
                         {
-                            translateX: position.interpolate({
-                                inputRange: [0, 1],
-                                outputRange: [PADDING, TRACK_WIDTH - THUMB - PADDING],
-                            }),
+                            translateX: Animated.add(
+                                position.interpolate({
+                                    inputRange: [0, 1],
+                                    outputRange: [PADDING, TRACK_WIDTH - THUMB - PADDING],
+                                }),
+                                bounce,
+                            ),
                         },
                     ],
-                }}
-            />
+                }}>
+                {/* The "on" thumb colour, faded in the same way and for the same reason. */}
+                <Animated.View
+                    style={{
+                        position: 'absolute',
+                        left: 0, top: 0, right: 0, bottom: 0,
+                        borderRadius: THUMB / 2,
+                        backgroundColor: thumbColor ?? colors.toggleThumbActive,
+                        opacity: position,
+                    }}
+                />
+            </Animated.View>
         </Pressable>
     );
 }
