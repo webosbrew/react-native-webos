@@ -46,12 +46,12 @@ QColor WebOSTextInputView::defaultBackgroundColor() const {
 }
 
 float WebOSTextInputView::defaultBorderRadius() const {
-    return defaults::kInputRadius;
+    return defaults::kControlRadius;
 }
 
 void WebOSTextInputView::applyTextInputProps(const BaseTextInputProps &props) {
     placeholder_ = QString::fromStdString(props.placeholder);
-    placeholderColor_ = toQColor(props.placeholderTextColor, defaults::kForegroundDim);
+    placeholderColor_ = toQColor(props.placeholderTextColor, defaults::kForegroundSub);
     textAttributes_ = props.textAttributes;
     textColor_ = toQColor(props.textAttributes.foregroundColor, defaults::kForeground);
     // secureTextEntry is not in the shared props - it is one of the things each platform's
@@ -159,7 +159,7 @@ void WebOSTextInputView::buildLayout(QTextLayout &layout, qreal contentWidth) co
 int WebOSTextInputView::caretLineDelta(int delta) const {
     const QMarginsF &insets = contentInsets();
     const qreal contentWidth = std::max(0.0, width() - insets.left() - insets.right());
-    QTextLayout layout(displayText(), fontFor(textAttributes_, defaults::kFontSizeBody));
+    QTextLayout layout(displayText(), fontFor(textAttributes_, defaults::kInputFontSize));
     buildLayout(layout, contentWidth);
     if (layout.lineCount() == 0) {
         return caret_;
@@ -459,7 +459,7 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
         // Sandstone sets an input's text at 1.25rem, where React Native's cross-platform
         // default is 14 - a size chosen for a phone held at arm's length. The same number
         // is used to measure the field, in WebOSTextInputShadowNode::measureContent.
-        QFont font = fontFor(textAttributes_, defaults::kFontSizeBody);
+        QFont font = fontFor(textAttributes_, defaults::kInputFontSize);
         painter.setFont(font);
         painter.setPen(isPlaceholder ? placeholderColor_ : textColor_);
 

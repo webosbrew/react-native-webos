@@ -60,7 +60,7 @@ Size WebOSTextInputShadowNode::measureContent(
     namespace defaults = webos::defaults;
     const auto &props = getConcreteProps();
 
-    const QFont font = webos::fontFor(props.textAttributes, defaults::kFontSizeBody);
+    const QFont font = webos::fontFor(props.textAttributes, defaults::kInputFontSize);
     const QFontMetricsF metrics(font);
 
     const std::string &shown = props.text.empty() ? props.placeholder : props.text;
@@ -80,8 +80,12 @@ Size WebOSTextInputShadowNode::measureContent(
     // Sandstone's InputField is 3.5rem tall with .625rem of padding either side, and its
     // height is a floor rather than the answer: a font larger than the default has to
     // still fit. See WebOSDefaults.h for where these come from.
+    // A floor of ten characters of this field's own font, so an empty field is still a
+    // field. Derived rather than a fixed width: a larger font should get a larger box.
+    const qreal minimumWidth =
+            metrics.averageCharWidth() * defaults::kInputMinCharacters + 2 * defaults::kInputPaddingX;
     const Float width = static_cast<Float>(
-            std::max<qreal>(textWidth + 2 * defaults::kInputPaddingX, defaults::kInputMinWidth));
+            std::max<qreal>(textWidth + 2 * defaults::kInputPaddingX, minimumWidth));
     const Float height = static_cast<Float>(
             std::max<qreal>(textHeight, defaults::kInputHeight));
 

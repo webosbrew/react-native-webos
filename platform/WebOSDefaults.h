@@ -6,25 +6,27 @@
  * the television ships no control toolkit to bind to - so every pixel is drawn by this
  * port, and "unstyled" means whatever these numbers say.
  *
- * WHERE THEY COME FROM. LG's own applications are web apps built on Enact, and this set
- * carries Sandstone, its television theme, under
- * /usr/palm/applications/*\/node_modules/@enact. The values below are read out of the
- * compiled CSS of com.palm.app.settings rather than guessed, so an unstyled control here
- * looks like the rest of the television rather than like a phone.
+ * WHERE THEY COME FROM. LG's television UI is Enact, and its current theme is Limestone
+ * (github.com/enactjs/limestone), whose colours are semantic tokens resolved out of
+ * @enovaui/webos-tokens. The values below are the resolved dark-theme tokens, not guesses.
+ * Sandstone, the previous theme, is on this set under /usr/palm/applications and is quoted
+ * where it disagrees or where Limestone had no inline equivalent.
  *
- * THE UNIT. Sandstone is written in `rem` and Enact sets the root size per screen. The
- * device says which: its own resolution table has
+ * THE UNIT, and the one trap in all of this. Limestone is written in ABSOLUTE PIXELS at
+ * UHD: --primitive-font-size-78 is 78px, --primitive-radius-36 is 36px. Sandstone was
+ * written in rem at 1080p, where the device's own resolution table says
  *
  *     name:"fhd", pxPerRem:24, width:1920, height:1080
  *     name:"uhd", pxPerRem:48, width:3840, height:2160
  *
- * so at 1080p one rem is 24 pixels, and every number here is the rem value times 24. That
- * also means these are 1080p numbers: a 4K surface would want doubling, which is a
- * scaling question this port does not answer yet.
+ * so a Limestone pixel is half a Sandstone one, and the two agree exactly once you halve:
+ * Limestone's 78px input text is Sandstone's 1.625rem. Everything here is 1080p, which is
+ * what this port renders at. A 4K surface would want doubling, and nothing here does that
+ * yet.
  *
- * BORROWED vs CHOSEN. Anything marked "Sandstone" is measured from that CSS. Anything
- * marked "chosen" is this port's own, because Sandstone had no equivalent - usually
- * because a web layout gets the answer from CSS that Yoga has to be told.
+ * BORROWED vs CHOSEN. Every value says where it came from. "Limestone" and "Sandstone" are
+ * measured. "Chosen" is this port's own, and each says why - usually because a web layout
+ * gets an answer from CSS that Yoga has to be told instead.
  */
 #pragma once
 
@@ -32,38 +34,47 @@
 
 namespace facebook::react::webos::defaults {
 
-// --- palette, measured from Sandstone -----------------------------------------------
+// --- palette: Limestone dark, resolved through @enovaui/webos-tokens ------------------
 //
-// Note what is NOT here: pure white. Sandstone's foreground is #e6e6e6, by a wide margin
-// its most used colour, because full white on a large emissive panel at three metres is
-// harsh. Anything in this port that reaches for #ffffff is worth a second look.
-inline const QColor kForeground = QColor(QStringLiteral("#e6e6e6"));  // text, 174 uses
-inline const QColor kForegroundMuted = QColor(QStringLiteral("#abaeb3"));  // secondary
-inline const QColor kForegroundDim = QColor(QStringLiteral("#7d848c"));   // placeholder
-inline const QColor kSurface = QColor(QStringLiteral("#4c5059"));         // control body
-inline const QColor kSurfaceRaised = QColor(QStringLiteral("#575e66"));
-inline const QColor kSurfaceSunken = QColor(QStringLiteral("#2e3239"));
-inline const QColor kAccent = QColor(QStringLiteral("#30ad6b"));  // selected, on
-inline const QColor kDanger = QColor(QStringLiteral("#fb5656"));
+// Worth knowing if you have read Sandstone: Limestone went BACK to pure white. Sandstone's
+// foreground was #e6e6e6, softened for an emissive panel; Limestone's on-background-main
+// is plain #ffffff and it carries contrast by making surfaces lighter (#5b5d66 against
+// Sandstone's #4c5059) rather than by dimming the text.
+inline const QColor kForeground = QColor(QStringLiteral("#ffffff"));      // on-background-main
+inline const QColor kForegroundSub = QColor(QStringLiteral("#b3b3b3"));   // on-background-sub
+inline const QColor kSurface = QColor(QStringLiteral("#5b5d66"));         // surface-default
+inline const QColor kSurfaceTrack = QColor(QStringLiteral("#696969"));    // surface-default-track
+inline const QColor kError = QColor(QStringLiteral("#ff6e42"));  // on-background-default-error
 
-// --- type scale, measured from Sandstone (rem x 24) ----------------------------------
-inline constexpr float kFontSizeSmall = 18.0f;   // .75rem
-inline constexpr float kFontSizeBody = 30.0f;    // 1.25rem, Sandstone's most common
-inline constexpr float kFontSizeControl = 39.0f; // 1.625rem, button and input labels
-inline constexpr float kFontSizeTitle = 54.0f;   // 2.25rem
+// Focus is not an outline on either theme. The control INVERTS: its surface goes white and
+// its label goes near-black, with a drop shadow underneath it. Sandstone does the same with
+// its own values. Nothing here draws that yet - WebOSView still paints a 4px white ring -
+// and these are the two colours it would need.
+inline const QColor kSurfaceFocused = QColor(QStringLiteral("#ffffff"));   // surface-default-focused
+inline const QColor kOnSurfaceFocused = QColor(QStringLiteral("#262626")); // on-surface-main-focused
 
-// --- controls, measured from Sandstone -----------------------------------------------
-// InputField: height 3.5rem, text 1.25rem, padding 0 .625rem, radius .25rem.
+// --- metrics --------------------------------------------------------------------------
+
+// Limestone: --semantic-radius-button is --primitive-radius-36, 36px at UHD.
+inline constexpr float kControlRadius = 18.0f;
+
+// Sandstone's InputField: 3.5rem tall, .625rem of padding either side. Limestone's inline
+// InputField does not state a height - it is composed from padding and line box - so the
+// measured one is used rather than an invented one.
 inline constexpr float kInputHeight = 84.0f;
 inline constexpr float kInputPaddingX = 15.0f;
-inline constexpr float kInputRadius = 6.0f;
-// Button: height 3rem, radius .25rem, padding 0 1.25rem.
-inline constexpr float kButtonHeight = 72.0f;
 
-// Chosen, not borrowed: Sandstone's InputField is inline-flex and takes its width from the
-// CSS around it, which Yoga cannot see. Without a minimum an empty field measures to
-// nothing and is invisible, which is the bug this whole file came from - so an unstyled
-// input is at least this wide.
-inline constexpr float kInputMinWidth = 300.0f;
+// Sandstone's InputField text is 1.25rem. Limestone's equivalent is --primitive-font-size-78,
+// which is 39px here, and that is DELIBERATELY not taken: 39px overflows a box an app has
+// sized itself, which is most of them, and React Native's own default is 14. This sits
+// between the two - large enough to read at three metres, small enough not to break a
+// layout that was written for a phone. It is the one number here chosen rather than copied.
+inline constexpr float kInputFontSize = 30.0f;
+
+// Chosen, and derived rather than picked: an empty field has no text to measure, and
+// without a floor it collapses to its padding and is invisible - the bug this file came
+// from. Ten characters of the field's own font, so it scales with the text rather than
+// being a magic width that only suits one size.
+inline constexpr int kInputMinCharacters = 10;
 
 }  // namespace facebook::react::webos::defaults
