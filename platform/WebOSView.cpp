@@ -6,7 +6,7 @@
 
 #include <QtQuick/QQuickWindow>
 #include <QtQuick/QSGGeometryNode>
-#include <QtQuick/QSGRectangleNode>
+#include <QtQuick/QSGFlatColorMaterial>
 
 #include <react/renderer/components/view/TouchEventEmitter.h>
 #include <chrono>
@@ -631,6 +631,33 @@ DecorationState WebOSView::decorationState() const {
 // and right for every other case.
 // Qt asks this for hit testing, and the default is the item's own rectangle. hitSlop makes
 // the answer larger without the layout knowing.
+QSGGeometryNode *WebOSView::makeRectangleNode() {
+    auto *node = new QSGGeometryNode();
+    auto *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 4);
+    geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+    node->setGeometry(geometry);
+    node->setFlag(QSGNode::OwnsGeometry, true);
+    auto *material = new QSGFlatColorMaterial();
+    node->setMaterial(material);
+    node->setFlag(QSGNode::OwnsMaterial, true);
+    return node;
+}
+
+void WebOSView::setRectangleNode(QSGGeometryNode *node, const QRectF &rect,
+                                 const QColor &colour) {
+    auto *material = static_cast<QSGFlatColorMaterial *>(node->material());
+    if (material->color() != colour) {
+        material->setColor(colour);
+        node->markDirty(QSGNode::DirtyMaterial);
+    }
+    auto *points = node->geometry()->vertexDataAsPoint2D();
+    points[0].set(static_cast<float>(rect.left()), static_cast<float>(rect.top()));
+    points[1].set(static_cast<float>(rect.right()), static_cast<float>(rect.top()));
+    points[2].set(static_cast<float>(rect.left()), static_cast<float>(rect.bottom()));
+    points[3].set(static_cast<float>(rect.right()), static_cast<float>(rect.bottom()));
+    node->markDirty(QSGNode::DirtyGeometry);
+}
+
 bool WebOSView::contains(const QPointF &point) const {
     if (hitSlop_.isNull()) {
         return QQuickItem::contains(point);
@@ -1284,7 +1311,7 @@ void WebOSView::updateBackground(QSGNode *root) {
             // A plain colour with square corners is a rectangle node, which the renderer
             // batches with every other rectangle in the scene. There is no reason to run a
             // distance field over it.
-            backgroundNode_ = window()->createRectangleNode();
+            backgroundNode_ = makeRectangleNode();
         }
         backgroundIsDecorated_ = decorated;
         backgroundDirty_ = true;
@@ -1322,11 +1349,10 @@ void WebOSView::updateBackground(QSGNode *root) {
             node->markDirty(QSGNode::DirtyMaterial);
         }
     } else {
-        auto *node = static_cast<QSGRectangleNode *>(backgroundNode_);
-        node->setRect(boundingRect());
         // Filtered here too: a colour filter on a solid colour is just a different colour,
         // so the fast path stays the fast path.
-        node->setColor(colorFilter_.apply(backgroundColor_));
+        setRectangleNode(static_cast<QSGGeometryNode *>(backgroundNode_), boundingRect(),
+                         colorFilter_.apply(backgroundColor_));
     }
     backgroundDirty_ = false;
 }
@@ -1337,7 +1363,7 @@ void WebOSView::updateFocusRing(QSGNode *root) {
         // no border in Qt 5.12's public API.
         focusRing_ = new QSGNode();
         for (int edge = 0; edge < 4; ++edge) {
-            focusRing_->appendChildNode(window()->createRectangleNode());
+            focusRing_->appendChildNode(makeRectangleNode());
         }
         root->appendChildNode(focusRing_);
     } else if (!focused_ && focusRing_ != nullptr) {
@@ -1357,9 +1383,7 @@ void WebOSView::updateFocusRing(QSGNode *root) {
             {bounds.right() - kFocusRingWidth, bounds.top(), kFocusRingWidth, bounds.height()}};
     QSGNode *child = focusRing_->firstChild();
     for (const auto &edge : edges) {
-        auto *rectangle = static_cast<QSGRectangleNode *>(child);
-        rectangle->setRect(edge);
-        rectangle->setColor(kFocusRingColor);
+        setRectangleNode(static_cast<QSGGeometryNode *>(child), edge, kFocusRingColor);
         child = child->nextSibling();
     }
 }

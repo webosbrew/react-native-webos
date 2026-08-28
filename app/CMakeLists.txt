@@ -32,6 +32,13 @@ set_target_properties(rn-example PROPERTIES
 configure_file("${WEBOS_SDK}/arm-webos-linux-gnueabi/lib/libstdc++.so.6.0.33"
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6" COPYONLY)
 
+# libatomic, for the same reason and by the same route. webOS 4.10.0 and earlier do not
+# ship it, and the static check names three findings that are all this one absence:
+# the missing library plus __atomic_load and __atomic_store. Shipping it is 14 KB and
+# removes three quarters of what stands between this port and webOS 3.4.0.
+configure_file("${WEBOS_SDK}/arm-webos-linux-gnueabi/lib/libatomic.so.1.2.0"
+        "${CMAKE_BINARY_DIR}/shipped/libatomic.so.1" COPYONLY)
+
 webos_add_ipk(
         TARGET rn-example
         APPID org.webosbrew.rn.example
@@ -40,6 +47,7 @@ webos_add_ipk(
         ASSETS "${CMAKE_BINARY_DIR}/bundle/example/assets"
         BUNDLE_LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
+        "${CMAKE_BINARY_DIR}/shipped/libatomic.so.1"
         "${RN_WEBOS_HERMES_VM}"
         # jsi is the one part of ReactCommon that is a shared library, because Hermes links
         # it too and two copies in one process is an ODR violation with a SIGBUS at the end.
@@ -110,6 +118,7 @@ webos_add_ipk(
         ASSETS "${CMAKE_BINARY_DIR}/bundle/example-official/assets"
         BUNDLE_LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
+        "${CMAKE_BINARY_DIR}/shipped/libatomic.so.1"
         "${RN_WEBOS_HERMES_VM}"
         "$<TARGET_FILE:jsi>"
         MEDIA "${CMAKE_BINARY_DIR}/bundle/example-official/bundle.webos.js"

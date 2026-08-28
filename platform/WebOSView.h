@@ -155,6 +155,17 @@ private:
     void updateShadows(QSGNode *root);
     // The CSS outline: a ring outside the border box that takes no space in layout.
     void updateOutline(QSGNode *root);
+
+    // A plain filled rectangle, built by hand.
+    //
+    // QQuickWindow::createRectangleNode() would do it in one line and is the obvious
+    // choice - but it arrived in Qt 5.8, and it was the ONLY Qt Quick symbol this port
+    // needed that webOS 3.4.0 through 4.10.0 do not export. Four releases of reach for one
+    // convenience function is a bad trade, so this builds the same thing from
+    // QSGGeometryNode and QSGFlatColorMaterial, both of which are Qt 5.0.
+    static QSGGeometryNode *makeRectangleNode();
+    static void setRectangleNode(QSGGeometryNode *node, const QRectF &rect,
+                                 const QColor &colour);
     std::vector<ShadowState> shadowStates() const;
     // backgroundImage: one node per gradient, between the background and the content.
     void updateGradients(QSGNode *root);

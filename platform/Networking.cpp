@@ -1,5 +1,7 @@
 #include "Networking.h"
 
+#include <QtCore/QBuffer>
+
 #include <QtCore/QByteArray>
 #include <QtCore/QTimer>
 #include <QtCore/QUrl>
@@ -91,8 +93,16 @@ void Networking::sendRequest(jsi::Runtime &runtime, const std::string &method,
     }
 
     fprintf(stderr, "[net] sending\n");
+    // The QIODevice overload, not the QByteArray one. sendCustomRequest(request, verb,
+    // QByteArray) arrived in Qt 5.8 and was the single symbol keeping this port off webOS
+    // 4.4.2 and 4.10.0; the device overload is Qt 5.0. The buffer is parented to the reply
+    // so it outlives the request exactly as long as it needs to and no longer.
+    auto *body = new QBuffer();
+    body->setData(payload);
+    body->open(QIODevice::ReadOnly);
     QNetworkReply *reply =
-            manager_->sendCustomRequest(request, QByteArray::fromStdString(method), payload);
+            manager_->sendCustomRequest(request, QByteArray::fromStdString(method), body);
+    body->setParent(reply);
     fprintf(stderr, "[net] sent\n");
     requests_.emplace(id, reply);
 
