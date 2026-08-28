@@ -48,7 +48,11 @@ LinesMeasurements WebOSTextView::metricsFor(const QTextLayout &layout) const {
                      {static_cast<Float>(line.naturalTextWidth()),
                       static_cast<Float>(line.height())}},
                 static_cast<Float>(metrics.descent()),
-                static_cast<Float>(metrics.capHeight()),
+                // The bounding height of a capital, rather than QFontMetricsF::capHeight()
+                // which arrived in Qt 5.8 and is missing on webOS 2.2.3 through 4.10.0.
+                // It is a measurement rather than an approximation, so the number is the
+                // same one.
+                static_cast<Float>(metrics.boundingRect(QLatin1Char('H')).height()),
                 static_cast<Float>(metrics.ascent()),
                 static_cast<Float>(metrics.xHeight()));
     }
