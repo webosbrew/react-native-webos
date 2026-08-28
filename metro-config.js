@@ -43,6 +43,9 @@ const PLATFORM_MODULES = {
     // which on a television is better than binding either would have been - a switch is
     // focused and pressed rather than dragged, and it has to show a focus ring.
     'Libraries/Components/Switch/Switch': path.join(__dirname, 'js', 'Switch.webos.js'),
+    // React Native's Button renders as bare blue text on anything that is not Android -
+    // iOS's look, inherited rather than chosen, and close to invisible on a television.
+    'Libraries/Components/Button': path.join(__dirname, 'js', 'Button.webos.js'),
     'Libraries/Components/ActivityIndicator/ActivityIndicator': path.join(
         __dirname, 'js', 'ActivityIndicator.webos.js'),
     // Back, which on a television is not an optional convenience: react-navigation calls
