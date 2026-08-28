@@ -1,5 +1,7 @@
 #include "WebOSView.h"
 
+#include "WebOSDefaults.h"
+
 #include "WebOSScrollView.h"
 
 #include <QtCore/QtGlobal>
@@ -23,12 +25,14 @@
 
 namespace facebook::react::webos {
 
+namespace defaults = facebook::react::webos::defaults;
+
 namespace {
 
 // White, four pixels: a viewer three metres from the screen needs to see where the remote
 // is pointing even when the app forgets to style its focused state.
-constexpr qreal kFocusRingWidth = 4;
-const QColor kFocusRingColor = QColor(QStringLiteral("#ffffff"));
+constexpr qreal kFocusRingWidth = defaults::kFocusRingWidth;
+const QColor kFocusRingColor = defaults::kFocusRing;
 
 QColor toQColor(const SharedColor &color) {
     if (!color) {
@@ -720,8 +724,21 @@ bool WebOSView::contains(const QPointF &point) const {
 }
 
 void WebOSView::updateOutline(QSGNode *root) {
-    const bool wanted = outlineWidth_ > 0 && outlineColor_.alpha() > 0 && width() > 0 &&
-                        height() > 0;
+    // The focus ring IS an outline, so it is drawn as one - which is what makes it follow
+    // the corner radius. It used to be four straight rectangles, because QSGRectangleNode
+    // had no border in Qt 5.12's public API, and that left white marks poking out at the
+    // corners of anything rounded. This port has had a rounded-rect material for a while;
+    // the ring simply never moved onto it.
+    //
+    // An app that sets its own outline keeps it, because it asked. The focus LIFT in
+    // shadowStates() marks the view either way, so focus is never invisible.
+    const bool appOutline = outlineWidth_ > 0 && outlineColor_.alpha() > 0;
+    const QColor colour = appOutline ? outlineColor_ : defaults::kFocusRing;
+    const qreal ringWidth = appOutline ? outlineWidth_ : qreal(defaults::kFocusRingWidth);
+    const qreal ringOffset = appOutline ? outlineOffset_ : qreal(0);
+    const OutlineStyle ringStyle = appOutline ? outlineStyle_ : OutlineStyle::Solid;
+
+    const bool wanted = (appOutline || focused_) && width() > 0 && height() > 0;
     if (!wanted) {
         if (outlineNode_ != nullptr) {
             root->removeChildNode(outlineNode_);
@@ -749,7 +766,7 @@ void WebOSView::updateOutline(QSGNode *root) {
     // CSS puts the outline outside the border box, offset by outline-offset, and its own
     // width grows outwards from there. The corner radius grows with the box so the outline
     // stays parallel to the edge it is tracing.
-    const qreal grow = outlineOffset_ + outlineWidth_;
+    const qreal grow = ringOffset + ringWidth;
     const QRectF box = boundingRect().adjusted(-grow, -grow, grow, grow);
 
     DecorationState state;
@@ -769,10 +786,10 @@ void WebOSView::updateOutline(QSGNode *root) {
     for (int i = 0; i < 4; ++i) {
         state.radiiH[i] = rh[i];
         state.radiiV[i] = rv[i];
-        state.borderColors[i] = outlineColor_;
-        const float inner = std::max(0.0f, rh[i] - static_cast<float>(outlineWidth_));
+        state.borderColors[i] = colour;
+        const float inner = std::max(0.0f, rh[i] - static_cast<float>(ringWidth));
         state.innerRadiiH[i] = inner;
-        state.innerRadiiV[i] = std::max(0.0f, rv[i] - static_cast<float>(outlineWidth_));
+        state.innerRadiiV[i] = std::max(0.0f, rv[i] - static_cast<float>(ringWidth));
     }
     state.uniformBorderColor = true;
 
@@ -786,7 +803,7 @@ void WebOSView::updateOutline(QSGNode *root) {
     // present in the bundle. Adding it to this platform's own view config changes nothing.
     // Kept because borderStyle - the same three values, the same machinery, the same shader
     // variant - does work, so this is one plumbing question away rather than unimplemented.
-    if (outlineStyle_ != OutlineStyle::Solid) {
+    if (ringStyle != OutlineStyle::Solid) {
         state.dashed = true;
         auto quarterArc = [](qreal a, qreal b) {
             if (a <= 0 && b <= 0) {
@@ -809,8 +826,8 @@ void WebOSView::updateOutline(QSGNode *root) {
             perimeter += segments[i];
         }
         state.perimeter = static_cast<float>(perimeter);
-        qreal dash = outlineStyle_ == OutlineStyle::Dotted ? outlineWidth_ : outlineWidth_ * 3;
-        qreal gap = outlineStyle_ == OutlineStyle::Dotted ? outlineWidth_ : outlineWidth_ * 2;
+        qreal dash = ringStyle == OutlineStyle::Dotted ? ringWidth : ringWidth * 3;
+        qreal gap = ringStyle == OutlineStyle::Dotted ? ringWidth : ringWidth * 2;
         if (perimeter > 0 && dash + gap > 0) {
             const qreal count = std::max<qreal>(1, std::round(perimeter / (dash + gap)));
             const qreal scale = perimeter / (count * (dash + gap));
@@ -821,10 +838,10 @@ void WebOSView::updateOutline(QSGNode *root) {
         state.gapLength = static_cast<float>(gap);
     }
 
-    state.innerX = static_cast<float>(outlineWidth_);
-    state.innerY = static_cast<float>(outlineWidth_);
-    state.innerWidth = static_cast<float>(std::max(0.0, box.width() - 2 * outlineWidth_));
-    state.innerHeight = static_cast<float>(std::max(0.0, box.height() - 2 * outlineWidth_));
+    state.innerX = static_cast<float>(ringWidth);
+    state.innerY = static_cast<float>(ringWidth);
+    state.innerWidth = static_cast<float>(std::max(0.0, box.width() - 2 * ringWidth));
+    state.innerHeight = static_cast<float>(std::max(0.0, box.height() - 2 * ringWidth));
     RoundedRect ancestor;
     state.clipped = effectiveClip(ancestor);
     if (state.clipped) {
@@ -1100,7 +1117,7 @@ float keywordAngle(GradientKeyword keyword, const QSizeF &size) {
 
 std::vector<ShadowState> WebOSView::shadowStates() const {
     std::vector<ShadowState> out;
-    if (shadows_.empty() || width() <= 0 || height() <= 0) {
+    if ((shadows_.empty() && !focused_) || width() <= 0 || height() <= 0) {
         return out;
     }
 
@@ -1147,6 +1164,29 @@ std::vector<ShadowState> WebOSView::shadowStates() const {
             continue;
         }
         out.push_back(state);
+    }
+
+    // The focus lift, drawn as one more outer shadow so it reuses every bit of the node
+    // bookkeeping below rather than growing its own. Last in the list, which puts it
+    // nearest the background: a focused view with shadows of its own keeps them, and the
+    // lift sits under all of them.
+    //
+    // Half of the platform's focus treatment, deliberately - see kFocusShadowBlur in
+    // WebOSDefaults.h for why the other half, inverting the surface, is not done for an
+    // arbitrary view.
+    if (focused_) {
+        ShadowState lift;
+        lift.blend = blend;
+        lift.sigma = defaults::kFocusShadowBlur * 0.5f;
+        lift.color = defaults::kFocusShadowColor;
+        lift.inset = false;
+        lift.clipped = clipped;
+        lift.clip = ancestor;
+        lift.outline = roundedRectFrom(bounds, radii);
+        lift.shape = roundedRectFrom(bounds.translated(0, defaults::kFocusShadowOffsetY), radii);
+        if (!lift.shape.isEmpty()) {
+            out.push_back(lift);
+        }
     }
     return out;
 }
@@ -1486,42 +1526,13 @@ void WebOSView::updateBackground(QSGNode *root) {
     backgroundDirty_ = false;
 }
 
-void WebOSView::updateFocusRing(QSGNode *root) {
-    if (focused_ && focusRing_ == nullptr) {
-        // Four thin rectangles rather than a stroked outline, because QSGRectangleNode has
-        // no border in Qt 5.12's public API.
-        focusRing_ = new QSGNode();
-        for (int edge = 0; edge < 4; ++edge) {
-            focusRing_->appendChildNode(makeRectangleNode());
-        }
-        root->appendChildNode(focusRing_);
-    } else if (!focused_ && focusRing_ != nullptr) {
-        root->removeChildNode(focusRing_);
-        delete focusRing_;
-        focusRing_ = nullptr;
-    }
-    if (focusRing_ == nullptr) {
-        return;
-    }
-
-    const QRectF bounds = boundingRect();
-    const QRectF edges[4] = {
-            {bounds.left(), bounds.top(), bounds.width(), kFocusRingWidth},
-            {bounds.left(), bounds.bottom() - kFocusRingWidth, bounds.width(), kFocusRingWidth},
-            {bounds.left(), bounds.top(), kFocusRingWidth, bounds.height()},
-            {bounds.right() - kFocusRingWidth, bounds.top(), kFocusRingWidth, bounds.height()}};
-    QSGNode *child = focusRing_->firstChild();
-    for (const auto &edge : edges) {
-        setRectangleNode(static_cast<QSGGeometryNode *>(child), edge, kFocusRingColor);
-        child = child->nextSibling();
-    }
-}
 
 void WebOSView::insertContentNode(QSGNode *root, QSGNode *content) {
-    // Before the focus ring if there is one, so the ring stays on top; otherwise last,
-    // which puts it above the background.
-    if (focusRing_ != nullptr) {
-        root->insertChildNodeBefore(content, focusRing_);
+    // Before the outline if there is one, so it stays on top; otherwise last, which puts
+    // it above the background. The outline is also the focus ring - see updateOutline -
+    // so this is what keeps a focused control's ring above its own content.
+    if (outlineNode_ != nullptr) {
+        root->insertChildNodeBefore(content, outlineNode_);
     } else {
         root->appendChildNode(content);
     }
@@ -1543,7 +1554,6 @@ QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*da
         // With the node goes the material it owned, so this must go too - it is read
         // below to decide whether the decoration changed.
         backgroundMaterial_ = nullptr;
-        focusRing_ = nullptr;
         backgroundDirty_ = true;
     }
 
@@ -1555,7 +1565,6 @@ QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*da
     updateGradients(root);
     updateShadows(root);
     updateOutline(root);
-    updateFocusRing(root);
     return root;
 }
 

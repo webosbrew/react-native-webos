@@ -228,7 +228,6 @@ private:
     std::vector<ShadowState> shadowStates() const;
     // backgroundImage: one node per gradient, between the background and the content.
     void updateGradients(QSGNode *root);
-    void updateFocusRing(QSGNode *root);
     // Radii or borders mean the background cannot be a plain rectangle node, and goes
     // through the distance-field material instead.
     bool needsDecorationMaterial() const;
@@ -292,7 +291,6 @@ private:
     std::vector<QSGGeometryNode *> shadowNodes_;
     std::vector<WebOSShadowMaterial *> shadowMaterials_;
     QSGNode *backgroundNode_{nullptr};
-    QSGNode *focusRing_{nullptr};
     // Owned by backgroundNode_ when it is a decoration node; null when the background is a
     // plain rectangle.
     class WebOSDecorationMaterial *backgroundMaterial_{nullptr};

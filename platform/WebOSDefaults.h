@@ -77,6 +77,21 @@ inline constexpr float kInputPaddingX = 15.0f;
 // layout that was written for a phone. It is the one number here chosen rather than copied.
 inline constexpr float kInputFontSize = 30.0f;
 
+// Focus. Neither Enact theme draws an outline - both set `outline:none` and INVERT the
+// control, its surface going pale and its label near-black, lifted on a soft shadow.
+// Inverting is right for a control and wrong for an arbitrary <View>, which is what most
+// focusable things here are: painting a container's surface white would obliterate whatever
+// it contains. So this port keeps a ring for the general case and takes the half of the
+// treatment that composes with anything - the lift.
+//
+// Limestone's @lime-spotlight-focus-shadow is 0 24px 36px at UHD over a shadow colour of
+// black at 0.35, so halved: down 12, blurred 18. CSS blur is two standard deviations.
+inline const QColor kFocusRing = QColor(QStringLiteral("#ffffff"));  // surface-default-focused
+inline constexpr float kFocusRingWidth = 4.0f;  // chosen: neither theme has a ring to copy
+inline constexpr float kFocusShadowOffsetY = 12.0f;
+inline constexpr float kFocusShadowBlur = 18.0f;
+inline const QColor kFocusShadowColor = QColor(0, 0, 0, 89);  // black at 0.35
+
 // Chosen, and derived rather than picked: an empty field has no text to measure, and
 // without a floor it collapses to its padding and is invisible - the bug this file came
 // from. Ten characters of the field's own font, so it scales with the text rather than
