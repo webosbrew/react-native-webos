@@ -3,8 +3,13 @@
  *
  * Scrolling is mainly a consequence of focus: the viewer moves the highlight and the
  * container scrolls only as far as it must to keep the focused thing on screen. Every TV
- * interface works this way, and it is why this class has no velocity, no deceleration and
- * no bounce.
+ * interface works this way, and it is why this class has no velocity and no bounce.
+ *
+ * It does now settle. `pagingEnabled` and the `snapTo*` props say that a scroll must come
+ * to rest on a boundary rather than wherever the finger left it, and honouring that needs
+ * motion after release - so there is an animator, used for exactly that and nothing else.
+ * A drag still tracks the pointer one-to-one while it lasts; what changed is what happens
+ * when it stops.
  *
  * It can also be dragged, because a television does have a pointer - LG's Magic Remote -
  * and a development desktop has a mouse. A drag only takes over once it has travelled far
@@ -21,6 +26,8 @@
 #include "WebOSView.h"
 
 #include <QtCore/QElapsedTimer>
+
+#include <vector>
 #include <QtCore/QVariantAnimation>
 
 #include <react/renderer/components/scrollview/ScrollViewProps.h>
@@ -64,6 +71,12 @@ protected:
 private:
     bool beginOrContinueDrag(const QPointF &scenePoint);
     void endDrag();
+    // Where the content should come to rest, given where it is. Returns the current offset
+    // when nothing asks it to settle anywhere in particular.
+    QPointF settleTarget() const;
+    // Animates to an offset, reporting it as momentum so that a list virtualising on
+    // onMomentumScrollEnd behaves the way it does on other platforms.
+    void animateTo(const QPointF &offset);
     // Moves the content by a delta, clamped to the scrollable range. Returns what it
     // actually moved by, so a drag that hits the end stops tracking the pointer.
     QPointF scrollBy(const QPointF &delta);
@@ -90,7 +103,10 @@ public:
     // <FlatList> deciding which rows exist - is driven entirely by these numbers arriving
     // as onScroll, so a platform that scrolls without reporting it renders a list that
     // never fills in.
-    void emitScrollEvent() const;
+    // `force` bypasses scrollEventThrottle. The last event of a gesture must always be
+    // delivered or JavaScript's idea of the offset stays wherever the throttle happened to
+    // stop - which is a stale number that never corrects itself.
+    void emitScrollEvent(bool force = false) const;
 
 private:
     QSizeF contentSize() const;
@@ -104,6 +120,18 @@ private:
     bool centerContent_{false};
     bool insetApplied_{false};
     QPointF lastRequestedOffset_{-1, -1};
+    bool pagingEnabled_{false};
+    // In item units. Zero means no interval snapping.
+    qreal snapToInterval_{0};
+    std::vector<qreal> snapToOffsets_;
+    ScrollViewSnapToAlignment snapAlignment_{ScrollViewSnapToAlignment::Start};
+    bool snapToStart_{true};
+    bool snapToEnd_{true};
+    // decelerationRate scales how long the settle takes. React Native's "normal" is 0.998
+    // and "fast" 0.99; the faster the rate, the shorter the animation.
+    qreal decelerationRate_{0.998};
+    bool disableIntervalMomentum_{false};
+    QVariantAnimation settle_;
     QColor indicatorColor_{0, 0, 0, 128};
     QMarginsF contentInset_;
     QMarginsF indicatorInsets_;

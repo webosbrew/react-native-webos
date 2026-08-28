@@ -2164,6 +2164,46 @@ already done and lends false weight to the items beside it. The remaining entrie
 being the JS stack only, and Qt's `childMouseEventFilter` never firing, which is still
 unexplained and still not in the way.
 
+## Settling: paging and snapping
+
+`WebOSScrollView` was written with no motion after release, and its own comment explained
+why - scrolling on a television is a consequence of focus, and focus lands exactly where it
+means to. `pagingEnabled` and the `snapTo*` props change that premise: a scroll must come to
+rest on a boundary rather than wherever the pointer left it, and that needs an animator.
+
+So there is one, used for exactly that. A drag still tracks the pointer one-to-one while it
+lasts; what changed is what happens when it stops.
+
+Three ways to ask, in React Native's order of precedence: an explicit list of offsets, a
+repeating interval, or a page the size of the viewport. All become a list of candidate
+offsets and the nearest wins, so `snapToAlignment` is a bias applied to the candidates -
+moving the matched point from the leading edge of the viewport to its centre or trailing
+edge - and `snapToStart`/`snapToEnd` simply remove the two extremes from the list.
+
+`decelerationRate` maps to the settle's duration, chosen so React Native's two named values
+- 0.998 "normal" and 0.99 "fast" - give durations a viewer would recognise.
+`disableIntervalMomentum` has nothing to disable: it exists to stop momentum carrying a
+scroll *past* the snap point next to where the finger left, and this settles to the nearest
+by construction. Read and satisfied rather than ignored.
+
+### Two bugs the probe found that reading would not have
+
+**`settleTarget` returned an offset where the caller wanted a position.** The early-return
+path - "nothing asked me to settle anywhere" - built its point from `-x, -y` rather than
+`x, y`, so every scroll view *without* snapping animated to the mirror of where it was. It
+reported a negative content offset, which the clamping makes impossible, and that
+impossibility is what gave it away.
+
+**The throttle dropped the last event.** `scrollEventThrottle` already never dropped the
+first - a list that has not reported its first offset never virtualises - but the *last* one
+matters just as much and for the same reason: a throttled event dropped at the end of a
+gesture leaves JavaScript believing the list stopped wherever the throttle happened to
+sample, and nothing corrects it. The label read 26 while the content sat at 184. The end of
+a drag and the end of a settle now force an unthrottled event.
+
+`rn-host` gained `--drag x1,y1,x2,y2` for this, sent as a press, eight moves and a release -
+a snap only happens on release, and a click has no travel.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

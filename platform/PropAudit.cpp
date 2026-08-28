@@ -242,14 +242,16 @@ void auditScrollViewProps(const char *component, const ScrollViewProps &props) {
     AUDIT(centerContent, Status::Handled);
     AUDIT(contentInset, Status::Handled);
     AUDIT(contentInsetAdjustmentBehavior, Status::Missing);
-    AUDIT(decelerationRate, Status::Missing);
+    AUDIT(decelerationRate, Status::Handled);
     AUDIT(directionalLockEnabled, Status::Missing);
-    AUDIT(disableIntervalMomentum, Status::Missing);
+    // Nothing to disable: it exists to stop momentum carrying a scroll past the snap point
+    // next to where the finger left, and this settles to the nearest point by construction.
+    AUDIT(disableIntervalMomentum, Status::Handled);
     AUDIT(indicatorStyle, Status::Handled);
     AUDIT(isInvertedVirtualizedList, Status::Missing);
     AUDIT(keyboardDismissMode, Status::Missing);
     AUDIT(maintainVisibleContentPosition, Status::Missing);
-    AUDIT(pagingEnabled, Status::Missing);
+    AUDIT(pagingEnabled, Status::Handled);
     // Android-only in React Native's own view config, and this platform falls to the iOS
     // branch - so it never reaches C++ and the indicators fade, as they do on iOS.
     AUDIT(persistentScrollbar, Status::Unreachable);
@@ -260,11 +262,11 @@ void auditScrollViewProps(const char *component, const ScrollViewProps &props) {
     AUDIT(scrollsToTop, Status::Missing);
     AUDIT(showsHorizontalScrollIndicator, Status::Handled);
     AUDIT(showsVerticalScrollIndicator, Status::Handled);
-    AUDIT(snapToAlignment, Status::Missing);
-    AUDIT(snapToEnd, Status::Missing);
-    AUDIT(snapToInterval, Status::Missing);
-    AUDIT(snapToOffsets, Status::Missing);
-    AUDIT(snapToStart, Status::Missing);
+    AUDIT(snapToAlignment, Status::Handled);
+    AUDIT(snapToEnd, Status::Handled);
+    AUDIT(snapToInterval, Status::Handled);
+    AUDIT(snapToOffsets, Status::Handled);
+    AUDIT(snapToStart, Status::Handled);
 
     // A television has no rubber band to stretch, no pinch to zoom, and no mouse whose
     // drag could be cancelled. Named rather than left silent, so that nobody implements

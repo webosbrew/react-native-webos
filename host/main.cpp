@@ -91,7 +91,13 @@ int main(int argc, char *argv[]) {
                                          "ms");
     parser.addOption(crashOption);
 
+    // Dragging, because a snap only happens on release and a click has no travel. Sent as
+    // press, a few moves, then release - the same shape a real gesture has, and enough for
+    // the drag slop to be exceeded.
+    const QCommandLineOption dragOption("drag", "Drag x1,y1 to x2,y2.", "x1,y1,x2,y2");
+
     const QCommandLineOption clickOption("click", "Click at x,y (repeatable).", "x,y");
+    parser.addOption(dragOption);
     const QCommandLineOption clickAfterOption("click-after", "Milliseconds to wait first.",
                                               "ms", QStringLiteral("1500"));
     parser.addOption(clickOption);
@@ -157,6 +163,30 @@ int main(int argc, char *argv[]) {
             volatile int *nowhere = nullptr;
             *nowhere = 1;
         });
+    }
+
+    if (parser.isSet(dragOption)) {
+        const QStringList n = parser.value(dragOption).split(QLatin1Char(','));
+        const QPointF from(n.value(0).toDouble(), n.value(1).toDouble());
+        const QPointF to(n.value(2).toDouble(), n.value(3).toDouble());
+        QTimer::singleShot(parser.value(clickAfterOption).toInt(), &window,
+                           [&window, from, to]() {
+                               auto send = [&window](QEvent::Type type, const QPointF &at,
+                                                     Qt::MouseButton button,
+                                                     Qt::MouseButtons buttons) {
+                                   QMouseEvent event(type, at, at, button, buttons,
+                                                     Qt::NoModifier);
+                                   QCoreApplication::sendEvent(&window, &event);
+                               };
+                               send(QEvent::MouseButtonPress, from, Qt::LeftButton,
+                                    Qt::LeftButton);
+                               for (int step = 1; step <= 8; ++step) {
+                                   const QPointF at = from + (to - from) * (step / 8.0);
+                                   send(QEvent::MouseMove, at, Qt::NoButton, Qt::LeftButton);
+                               }
+                               send(QEvent::MouseButtonRelease, to, Qt::LeftButton,
+                                    Qt::NoButton);
+                           });
     }
 
     if (parser.isSet(clickOption)) {

@@ -3,6 +3,7 @@
 #include <QtCore/QTimer>
 
 #include <cmath>
+#include <limits>
 
 #include <react/renderer/components/scrollview/ScrollViewEventEmitter.h>
 
@@ -25,6 +26,27 @@ WebOSScrollView::WebOSScrollView(QQuickItem *parent)
     // Anything outside the scroll view's own rectangle is not drawn - without this the
     // content simply overflows and paints across whatever is beside it.
     setClip(true);
+
+    settle_.setEasingCurve(QEasingCurve::OutCubic);
+    connect(&settle_, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        const QPointF at = value.toPointF();
+        content_->setX(at.x());
+        content_->setY(at.y());
+        showIndicators();
+        emitScrollEvent();
+    });
+    connect(&settle_, &QVariantAnimation::finished, this, [this] {
+        // Forced: this is where the scroll actually ended, and a throttled event dropped
+        // here leaves the app believing the list stopped somewhere it did not.
+        emitScrollEvent(true);
+        if (auto emitter =
+                    std::dynamic_pointer_cast<const ScrollViewEventEmitter>(eventEmitter())) {
+            ScrollEvent event{};
+            event.contentOffset = {static_cast<Float>(-content_->x()),
+                                   static_cast<Float>(-content_->y())};
+            emitter->onMomentumScrollEnd(event);
+        }
+    });
 
     // Driving opacity from an animation rather than a timer step keeps the fade smooth
     // without this class owning a clock.
@@ -74,6 +96,20 @@ void WebOSScrollView::applyScrollProps(const ScrollViewProps &props) {
                                  props.scrollIndicatorInsets.top,
                                  props.scrollIndicatorInsets.right,
                                  props.scrollIndicatorInsets.bottom);
+
+    pagingEnabled_ = props.pagingEnabled;
+    snapToInterval_ = props.snapToInterval;
+    snapToOffsets_.clear();
+    snapToOffsets_.reserve(props.snapToOffsets.size());
+    for (const Float offset : props.snapToOffsets) {
+        snapToOffsets_.push_back(static_cast<qreal>(offset));
+    }
+    std::sort(snapToOffsets_.begin(), snapToOffsets_.end());
+    snapAlignment_ = props.snapToAlignment;
+    snapToStart_ = props.snapToStart;
+    snapToEnd_ = props.snapToEnd;
+    decelerationRate_ = props.decelerationRate > 0 ? props.decelerationRate : 0.998;
+    disableIntervalMomentum_ = props.disableIntervalMomentum;
 
     // A throttle of zero means every event, which is also what React Native means by it.
     scrollEventThrottleMs_ = std::max(0, static_cast<int>(props.scrollEventThrottle));
@@ -154,7 +190,7 @@ QSizeF WebOSScrollView::contentSize() const {
     return QSizeF(right, bottom);
 }
 
-void WebOSScrollView::emitScrollEvent() const {
+void WebOSScrollView::emitScrollEvent(bool force) const {
     auto emitter = std::dynamic_pointer_cast<const ScrollViewEventEmitter>(eventEmitter());
     if (!emitter) {
         return;
@@ -164,7 +200,7 @@ void WebOSScrollView::emitScrollEvent() const {
     // milliseconds. It exists because onScroll crosses to the JavaScript thread, and a list
     // that scrolls smoothly can generate one per frame. Never dropping the first event
     // matters - a list that has not reported its first offset never virtualises at all.
-    if (scrollEventThrottleMs_ > 0) {
+    if (scrollEventThrottleMs_ > 0 && !force) {
         if (sinceLastScrollEvent_.isValid() &&
             sinceLastScrollEvent_.elapsed() < scrollEventThrottleMs_) {
             return;
@@ -453,16 +489,116 @@ bool WebOSScrollView::beginOrContinueDrag(const QPointF &scenePoint) {
     return true;
 }
 
+// Where a scroll should come to rest.
+//
+// Three ways to ask, in React Native's own order of precedence: an explicit list of
+// offsets, a repeating interval, or a page the size of the viewport. All three are
+// expressed as content offsets, so the arithmetic is the same once the candidate list
+// exists - and all three respect snapToStart and snapToEnd, which decide whether the ends
+// of the content are themselves valid resting places.
+QPointF WebOSScrollView::settleTarget() const {
+    const bool horizontal = contentSize().width() > width();
+    const qreal current = horizontal ? -content_->x() : -content_->y();
+    const qreal viewport = horizontal ? width() : height();
+    const qreal extent = horizontal ? contentSize().width() : contentSize().height();
+    const qreal furthest = std::max<qreal>(0, extent - viewport);
+
+    // snapToAlignment moves the point being matched from the leading edge of the viewport
+    // to its centre or trailing edge, which is what makes a centred carousel centre.
+    qreal bias = 0;
+    switch (snapAlignment_) {
+        case ScrollViewSnapToAlignment::Center: bias = viewport / 2; break;
+        case ScrollViewSnapToAlignment::End: bias = viewport; break;
+        case ScrollViewSnapToAlignment::Start: break;
+    }
+
+    std::vector<qreal> candidates;
+    if (!snapToOffsets_.empty()) {
+        for (const qreal offset : snapToOffsets_) {
+            candidates.push_back(offset - bias);
+        }
+    } else {
+        const qreal step = snapToInterval_ > 0 ? snapToInterval_
+                                               : (pagingEnabled_ ? viewport : 0);
+        if (step <= 0) {
+            // Nothing asked for a resting place, so the resting place is where it is. The
+            // content POSITION, not the offset - animateTo takes a position, and returning
+            // the negated offset here mirrored every unsnapped scroll about zero.
+            return QPointF(content_->x(), content_->y());
+        }
+        for (qreal at = 0; at <= furthest + step; at += step) {
+            candidates.push_back(at - bias);
+        }
+    }
+    if (candidates.empty()) {
+        return QPointF(content_->x(), content_->y());
+    }
+
+    // snapToStart/snapToEnd false means the very beginning or the very end is not somewhere
+    // the scroll may settle - the content keeps going past it to the next real snap point.
+    qreal best = candidates.front();
+    qreal bestDistance = std::numeric_limits<qreal>::max();
+    for (qreal candidate : candidates) {
+        const qreal clamped = std::clamp(candidate, qreal(0), furthest);
+        if (!snapToStart_ && qFuzzyIsNull(clamped)) {
+            continue;
+        }
+        if (!snapToEnd_ && qFuzzyCompare(clamped + 1, furthest + 1)) {
+            continue;
+        }
+        const qreal distance = std::abs(clamped - current);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = clamped;
+        }
+    }
+    best = std::clamp(best, qreal(0), furthest);
+    return horizontal ? QPointF(-best, content_->y()) : QPointF(content_->x(), -best);
+}
+
+void WebOSScrollView::animateTo(const QPointF &offset) {
+    const QPointF from(content_->x(), content_->y());
+    if ((offset - from).manhattanLength() < 0.5) {
+        return;
+    }
+
+    // decelerationRate as React Native means it: 0.998 is "normal", 0.99 is "fast", and a
+    // faster rate settles sooner. The mapping is chosen so that the two named values give
+    // durations a viewer would recognise rather than being literally exponential.
+    const int duration = static_cast<int>(std::clamp(
+            120.0 + (decelerationRate_ - 0.99) * 30000.0, 120.0, 420.0));
+
+    auto emitter = std::dynamic_pointer_cast<const ScrollViewEventEmitter>(eventEmitter());
+    if (emitter) {
+        ScrollEvent event{};
+        event.contentOffset = {static_cast<Float>(-from.x()), static_cast<Float>(-from.y())};
+        emitter->onMomentumScrollBegin(event);
+    }
+
+    settle_.stop();
+    settle_.setStartValue(from);
+    settle_.setEndValue(offset);
+    settle_.setDuration(duration);
+    settle_.start();
+}
+
 void WebOSScrollView::endDrag() {
     if (dragging_) {
         dragging_ = false;
         ungrabMouse();
+        emitScrollEvent(true);
+        // disableIntervalMomentum has nothing to disable here. It exists to stop momentum
+        // carrying a scroll past the snap point next to where the finger left; this settles
+        // to the NEAREST point by construction, so the behaviour it asks for is what
+        // already happens. Read, and satisfied rather than ignored.
+        animateTo(settleTarget());
     }
     pressed_ = false;
 }
 
 // The same gesture, when the press landed on the scroll view itself rather than on a child.
 void WebOSScrollView::mousePressEvent(QMouseEvent *event) {
+    settle_.stop();  // a new touch takes over from whatever the last one was settling into
     pressed_ = true;
     dragging_ = false;
     dragStartScenePoint_ = mapToScene(event->localPos());
