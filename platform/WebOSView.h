@@ -185,6 +185,7 @@ private:
     QColor outlineColor_;
     qreal outlineWidth_{0};
     qreal outlineOffset_{0};
+    OutlineStyle outlineStyle_{OutlineStyle::Solid};
     QSGGeometryNode *outlineNode_{nullptr};
     WebOSDecorationMaterial *outlineMaterial_{nullptr};
     QPointF lastTouchPoint_;

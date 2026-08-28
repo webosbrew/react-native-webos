@@ -11,8 +11,9 @@ namespace facebook::react::webos {
 
 namespace {
 
-QSGMaterialType g_typePlain;
-QSGMaterialType g_typeClipped;
+// One per variant: Qt caches a shader per type, so plain, clipped, dashed and both
+// must be distinguishable.
+QSGMaterialType g_types[4];
 
 // The local position travels as a texture coordinate rather than being read back off
 // aVertex, which would be the obvious thing and is a trap: when the batch renderer merges
@@ -56,6 +57,77 @@ varying highp vec2 vPos;
 // Only present in the clipping variant. Three more uniform vectors takes the total to
 // sixteen, which is all GLES 2 guarantees a fragment shader - so a view with no clipping
 // ancestor gets a shader without them rather than everything paying for the rare case.
+// Only present in the dashed variant. Three more vectors, which is why this is a variant
+// rather than a flag - see kClipUniforms for the same reasoning.
+constexpr char kDashUniforms[] = R"(
+uniform highp vec4 uSegA;    // top edge, top-right corner, right edge, bottom-right corner
+uniform highp vec4 uSegB;    // bottom edge, bottom-left corner, left edge, top-left corner
+uniform highp vec4 uDash;    // dash, gap, perimeter, unused
+)";
+
+constexpr char kDashHelpers[] = R"(
+// How far around the outline a point lies, in the same units as the segment lengths.
+//
+// Eight segments walked clockwise from where the top-left corner meets the top edge. A
+// fragment in a corner box is placed by its angle within that corner's ellipse, scaled by
+// the corner's arc length; everything else belongs to whichever edge it is nearest, which
+// for a fragment inside the border ring is the edge it is part of.
+//
+// The angle is a fraction of a quarter turn rather than a true arc-length parameter. On a
+// circular corner the two agree exactly; on a very eccentric elliptical one the dashes
+// bunch slightly. Computing real elliptical arc length per fragment needs an integral, and
+// the error here is well under a dash.
+highp float rrPerimeter(highp vec2 pos, highp vec2 size, highp vec4 rh, highp vec4 rv) {
+    highp float s1 = uSegA.x;
+    highp float s2 = s1 + uSegA.y;
+    highp float s3 = s2 + uSegA.z;
+    highp float s4 = s3 + uSegA.w;
+    highp float s5 = s4 + uSegB.x;
+    highp float s6 = s5 + uSegB.y;
+    highp float s7 = s6 + uSegB.z;
+    highp float quarter = 1.5707963;
+
+    // Corner boxes first: a fragment in one belongs to the arc, not to either edge.
+    if (pos.x < rh.x && pos.y < rv.x && rh.x > 0.0 && rv.x > 0.0) {
+        highp float dx = (rh.x - pos.x) / rh.x;
+        highp float dy = (rv.x - pos.y) / rv.x;
+        return s7 + (atan(dy, dx) / quarter) * uSegB.w;
+    }
+    if (pos.x > size.x - rh.y && pos.y < rv.y && rh.y > 0.0 && rv.y > 0.0) {
+        highp float dx = (pos.x - (size.x - rh.y)) / rh.y;
+        highp float dy = (rv.y - pos.y) / rv.y;
+        return s1 + (atan(dx, dy) / quarter) * uSegA.y;
+    }
+    if (pos.x > size.x - rh.z && pos.y > size.y - rv.z && rh.z > 0.0 && rv.z > 0.0) {
+        highp float dx = (pos.x - (size.x - rh.z)) / rh.z;
+        highp float dy = (pos.y - (size.y - rv.z)) / rv.z;
+        return s3 + (atan(dy, dx) / quarter) * uSegA.w;
+    }
+    if (pos.x < rh.w && pos.y > size.y - rv.w && rh.w > 0.0 && rv.w > 0.0) {
+        highp float dx = (rh.w - pos.x) / rh.w;
+        highp float dy = (pos.y - (size.y - rv.w)) / rv.w;
+        return s5 + (atan(dx, dy) / quarter) * uSegB.y;
+    }
+
+    // Otherwise the nearest edge, walked in the same clockwise direction.
+    highp float dTop = pos.y;
+    highp float dBottom = size.y - pos.y;
+    highp float dLeft = pos.x;
+    highp float dRight = size.x - pos.x;
+    highp float nearest = min(min(dTop, dBottom), min(dLeft, dRight));
+    if (nearest == dTop) {
+        return pos.x - rh.x;
+    }
+    if (nearest == dRight) {
+        return s2 + (pos.y - rv.y);
+    }
+    if (nearest == dBottom) {
+        return s4 + ((size.x - rh.z) - pos.x);
+    }
+    return s6 + ((size.y - rv.w) - pos.y);
+}
+)";
+
 constexpr char kClipUniforms[] = R"(
 uniform highp vec4 uClipRect;
 uniform highp vec4 uClipRadiiH;
@@ -118,7 +190,9 @@ void main() {
     lowp vec4 colour = vec4(uBackground.rgb * uBackground.a, uBackground.a) * covOuter;
 
     lowp vec4 border = uParams.w > 0.5 ? uBorderTop : sideColour(vPos, size);
-    lowp vec4 ring = vec4(border.rgb * border.a, border.a) * covRing;
+    lowp float dashCoverage = 1.0;
+DASH_HOOK
+    lowp vec4 ring = vec4(border.rgb * border.a, border.a) * covRing * dashCoverage;
 
     // The border over the background, source-over. A side with no colour therefore lets the
     // background through rather than punching a hole in it, which is what makes
@@ -133,20 +207,45 @@ CLIP_HOOK
 // Substituted into the body above. Multiplying the premultiplied result by coverage is a
 // mask, and the right one: it cuts alpha and colour together, so a clipped edge fades out
 // rather than darkening towards black.
+// Substituted into the body. A square wave along the perimeter, antialiased over a pixel
+// so the ends of a dash are as smooth as the edges of the border they are part of.
+constexpr char kDashApply[] = R"(
+    {
+        highp float around = rrPerimeter(vPos, size, uRadiiH, uRadiiV);
+        highp float pattern = uDash.x + uDash.y;
+        if (pattern > 0.0) {
+            highp float into = mod(around, pattern);
+            dashCoverage = clamp((uDash.x - into) / aa + 0.5, 0.0, 1.0) *
+                           clamp(into / aa + 0.5, 0.0, 1.0);
+        }
+    }
+)";
+
 constexpr char kClipApply[] = R"(
     gl_FragColor *= rrCoverage(vPos, uClipRect, uClipRadiiH, uClipRadiiV, aa);
 )";
 
-std::string buildFragment(bool clipped) {
+std::string buildFragment(bool clipped, bool dashed) {
     std::string source = kFragmentPrologue;
     if (clipped) {
         source += kClipUniforms;
     }
+    if (dashed) {
+        source += kDashUniforms;
+    }
     source += kRoundedRectGLSL;
+    if (dashed) {
+        source += kDashHelpers;
+    }
     source += kFragmentBody;
-    const std::string hook = "CLIP_HOOK";
-    const size_t at = source.find(hook);
-    source.replace(at, hook.size(), clipped ? kClipApply : "");
+    auto substitute = [&source](const std::string &hook, const char *with) {
+        const size_t at = source.find(hook);
+        if (at != std::string::npos) {
+            source.replace(at, hook.size(), with);
+        }
+    };
+    substitute("CLIP_HOOK", clipped ? kClipApply : "");
+    substitute("DASH_HOOK", dashed ? kDashApply : "");
     return source;
 }
 
@@ -161,8 +260,8 @@ QVector4D premultiplyFree(const QColor &color) {
 
 class Shader : public QSGMaterialShader {
 public:
-    explicit Shader(bool clipped)
-        : clipped_(clipped), fragment_(buildFragment(clipped)) {}
+    Shader(bool clipped, bool dashed)
+        : clipped_(clipped), dashed_(dashed), fragment_(buildFragment(clipped, dashed)) {}
 
     const char *vertexShader() const override { return kVertexShader; }
     const char *fragmentShader() const override { return fragment_.c_str(); }
@@ -193,6 +292,11 @@ public:
             clipRect_ = program()->uniformLocation("uClipRect");
             clipRadiiH_ = program()->uniformLocation("uClipRadiiH");
             clipRadiiV_ = program()->uniformLocation("uClipRadiiV");
+        }
+        if (dashed_) {
+            segA_ = program()->uniformLocation("uSegA");
+            segB_ = program()->uniformLocation("uSegB");
+            dash_ = program()->uniformLocation("uDash");
         }
     }
 
@@ -227,6 +331,14 @@ public:
                                                      s.apex[1][0], s.apex[1][1]));
         program()->setUniformValue(apexB_, QVector4D(s.apex[2][0], s.apex[2][1],
                                                      s.apex[3][0], s.apex[3][1]));
+        if (dashed_) {
+            program()->setUniformValue(segA_, QVector4D(s.segments[0], s.segments[1],
+                                                        s.segments[2], s.segments[3]));
+            program()->setUniformValue(segB_, QVector4D(s.segments[4], s.segments[5],
+                                                        s.segments[6], s.segments[7]));
+            program()->setUniformValue(dash_, QVector4D(s.dashLength, s.gapLength,
+                                                        s.perimeter, 0.0f));
+        }
         if (clipped_) {
             const RoundedRect &c = s.clip;
             program()->setUniformValue(clipRect_, QVector4D(c.x, c.y, c.width, c.height));
@@ -237,6 +349,7 @@ public:
 
 private:
     const bool clipped_;
+    const bool dashed_;
     const std::string fragment_;
 
     // How wide one device pixel is, in the item coordinates the distance field is measured
@@ -279,6 +392,9 @@ private:
     int clipRect_{-1};
     int clipRadiiH_{-1};
     int clipRadiiV_{-1};
+    int segA_{-1};
+    int segB_{-1};
+    int dash_{-1};
 };
 
 }  // namespace
@@ -298,16 +414,18 @@ bool DecorationState::operator==(const DecorationState &other) const {
            borderColors[3] == other.borderColors[3] &&
            uniformBorderColor == other.uniformBorderColor &&
            std::memcmp(apex, other.apex, sizeof(apex)) == 0 &&
-           clipped == other.clipped && clip == other.clip;
+           clipped == other.clipped && clip == other.clip && dashed == other.dashed &&
+           std::memcmp(segments, other.segments, sizeof(segments)) == 0 &&
+           dashLength == other.dashLength && gapLength == other.gapLength;
 }
 
 QSGMaterialType *WebOSDecorationMaterial::type() const {
     // A different type per variant, because Qt caches one shader per type.
-    return state_.clipped ? &g_typeClipped : &g_typePlain;
+    return &g_types[(state_.clipped ? 1 : 0) | (state_.dashed ? 2 : 0)];
 }
 
 QSGMaterialShader *WebOSDecorationMaterial::createShader() const {
-    return new Shader(state_.clipped);
+    return new Shader(state_.clipped, state_.dashed);
 }
 
 int WebOSDecorationMaterial::compare(const QSGMaterial *other) const {

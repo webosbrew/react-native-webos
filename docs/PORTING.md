@@ -2204,6 +2204,42 @@ a drag and the end of a settle now force an unthrottled event.
 `rn-host` gained `--drag x1,y1,x2,y2` for this, sent as a press, eight moves and a release -
 a snap only happens on release, and a click has no travel.
 
+## Dashed and dotted borders
+
+The distance field knows how far a fragment is from the edge and nothing about how far
+**along** it, which is the whole difficulty: a dash pattern is a function of arc length
+around the outline.
+
+So the perimeter is measured on the CPU - four straight runs and four elliptical corners -
+and handed to the shader as eight segment lengths. A fragment in a corner box is placed by
+its angle within that corner's ellipse; everything else belongs to the edge it is nearest,
+which for a fragment inside the border ring is the edge it is part of. Alpha is then a
+square wave along that parameter, antialiased over a pixel so the end of a dash is as smooth
+as the edge of the border it belongs to.
+
+**Corner arc length is Ramanujan's approximation**, a quarter of it, which is accurate to a
+few parts in a million and costs two square roots instead of an integral. The *position*
+within a corner uses the angle as a fraction of a quarter turn rather than true arc length:
+on a circular corner the two agree exactly, and on an eccentric elliptical one the dashes
+bunch by less than a dash.
+
+**The pattern is scaled so a whole number fits the perimeter.** Without that the last dash
+before the seam is a different length from every other one, which reads as a bug rather than
+as a style. CSS proportions otherwise: a dash is three times the border thickness with a gap
+of two, a dot is one and one.
+
+Dashing is a fourth shader variant, so plain, clipped, dashed and both are separate
+`QSGMaterialType`s - the same reasoning as clipping, since three more uniform vectors on top
+of the clip's three would put the common case over what GLES 2 guarantees.
+
+**`outlineStyle` is implemented and does not arrive.** `outlineWidth` and `outlineColor`
+reach C++ from the same `style` object; `outlineStyle` comes through as `Solid` whatever the
+app sets. `ReactNativeStyleAttributes` lists it, `BaseViewProps` parses it on both the
+`convertRawProp` and iterator-setter paths, no parse error is logged, the string is in the
+bundle, and adding it to this platform's own view config changes nothing. The code stays
+because `borderStyle` - the same three values, the same machinery, the same shader variant -
+works; this is one plumbing question away rather than unimplemented.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

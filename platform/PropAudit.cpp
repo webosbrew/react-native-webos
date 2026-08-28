@@ -112,7 +112,7 @@ void auditViewProps(const char *component, const ViewProps &props) {
     AUDIT(backgroundRepeat, Status::NotApplicable);
     AUDIT(backgroundSize, Status::NotApplicable);
     AUDIT(borderCurves, Status::Missing);
-    AUDIT(borderStyles, Status::Missing);
+    AUDIT(borderStyles, Status::Handled);
     // View flattening, decided in ViewShadowNode - a renderer never sees the views it
     // removes.
     AUDIT(collapsableChildren, Status::Handled);
@@ -126,7 +126,9 @@ void auditViewProps(const char *component, const ViewProps &props) {
     AUDIT(onLayout, Status::Handled);
     AUDIT(outlineColor, Status::Handled);
     AUDIT(outlineOffset, Status::Handled);
-    AUDIT(outlineStyle, Status::Missing);
+    // Implemented and not arriving - see WebOSView::updateOutline. borderStyle, which is
+    // the same three values through the same shader, does work.
+    AUDIT(outlineStyle, Status::Unreachable);
     AUDIT(outlineWidth, Status::Handled);
     AUDIT(removeClippedSubviews, Status::Missing);
     AUDIT(shouldRasterize, Status::Missing);

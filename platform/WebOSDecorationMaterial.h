@@ -72,6 +72,18 @@ struct DecorationState {
     bool clipped{false};
     RoundedRect clip;
 
+    // Dashed and dotted borders. The distance field knows how far a fragment is from the
+    // edge and nothing about how far ALONG it, so the perimeter is measured on the CPU -
+    // four straight runs and four elliptical corners - and the shader turns a position into
+    // a distance around that perimeter. Lengths in the order the perimeter is walked:
+    // top edge, top-right corner, right edge, bottom-right corner, bottom edge,
+    // bottom-left corner, left edge, top-left corner.
+    bool dashed{false};
+    float segments[8]{};
+    float perimeter{0};
+    float dashLength{0};
+    float gapLength{0};
+
     bool operator==(const DecorationState &other) const;
     bool operator!=(const DecorationState &other) const { return !(*this == other); }
 };

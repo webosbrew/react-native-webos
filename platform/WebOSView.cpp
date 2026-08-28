@@ -506,6 +506,73 @@ DecorationState WebOSView::decorationState() const {
             borderMetrics_.borderColors.top == borderMetrics_.borderColors.right;
     state.uniformBorderColor = uniformColor;
 
+    // borderStyle: dashed and dotted need to know how far around the outline a fragment
+    // lies, which means measuring the perimeter here - the shader has no way to integrate
+    // one. Per side in React Native, but a dash pattern that changed halfway round would
+    // look like a mistake, so the first side that asks for one decides.
+    const auto &styles = borderMetrics_.borderStyles;
+    const BorderStyle style = styles.top != BorderStyle::Solid      ? styles.top
+                              : styles.right != BorderStyle::Solid  ? styles.right
+                              : styles.bottom != BorderStyle::Solid ? styles.bottom
+                                                                    : styles.left;
+    if (style != BorderStyle::Solid && anyBorderWidth(widths)) {
+        state.dashed = true;
+        const qreal thickness =
+                std::max({widths.top, widths.right, widths.bottom, widths.left});
+
+        auto clampH = [&](float value) { return std::min<qreal>(value, bounds.width() / 2); };
+        auto clampV = [&](float value) { return std::min<qreal>(value, bounds.height() / 2); };
+        const qreal tlH = clampH(radii.topLeft.horizontal);
+        const qreal tlV = clampV(radii.topLeft.vertical);
+        const qreal trH = clampH(radii.topRight.horizontal);
+        const qreal trV = clampV(radii.topRight.vertical);
+        const qreal brH = clampH(radii.bottomRight.horizontal);
+        const qreal brV = clampV(radii.bottomRight.vertical);
+        const qreal blH = clampH(radii.bottomLeft.horizontal);
+        const qreal blV = clampV(radii.bottomLeft.vertical);
+
+        // A quarter of Ramanujan's ellipse perimeter - accurate to a few parts in a
+        // million, which is far better than the corner needs and cheaper than an integral.
+        auto quarterArc = [](qreal a, qreal b) {
+            if (a <= 0 && b <= 0) {
+                return qreal(0);
+            }
+            const qreal h = ((a - b) * (a - b)) / ((a + b) * (a + b));
+            const qreal full = M_PI * (a + b) * (1 + (3 * h) / (10 + std::sqrt(4 - 3 * h)));
+            return full / 4;
+        };
+
+        const qreal top = std::max<qreal>(0, bounds.width() - tlH - trH);
+        const qreal right = std::max<qreal>(0, bounds.height() - trV - brV);
+        const qreal bottom = std::max<qreal>(0, bounds.width() - brH - blH);
+        const qreal left = std::max<qreal>(0, bounds.height() - blV - tlV);
+        const qreal segments[8] = {top,    quarterArc(trH, trV), right, quarterArc(brH, brV),
+                                   bottom, quarterArc(blH, blV), left,  quarterArc(tlH, tlV)};
+        qreal perimeter = 0;
+        for (int i = 0; i < 8; ++i) {
+            state.segments[i] = static_cast<float>(segments[i]);
+            perimeter += segments[i];
+        }
+        state.perimeter = static_cast<float>(perimeter);
+
+        // CSS proportions: a dash is about three times the border thickness with a gap of
+        // two, and a dot is a square of one with a gap of one.
+        qreal dash = style == BorderStyle::Dotted ? thickness : thickness * 3;
+        qreal gap = style == BorderStyle::Dotted ? thickness : thickness * 2;
+
+        // Rounded so a whole number of patterns fits the perimeter. Without this the last
+        // dash before the seam is a different length from every other one, which is the
+        // sort of detail that reads as a bug rather than as a style.
+        if (perimeter > 0 && dash + gap > 0) {
+            const qreal count = std::max<qreal>(1, std::round(perimeter / (dash + gap)));
+            const qreal scale = perimeter / (count * (dash + gap));
+            dash *= scale;
+            gap *= scale;
+        }
+        state.dashLength = static_cast<float>(dash);
+        state.gapLength = static_cast<float>(gap);
+    }
+
     // Where the mitres cross, which is what divides the ring into four wedges that tile it
     // exactly. Only meaningful when the sides differ, but cheap enough to always compute.
     //
@@ -630,6 +697,52 @@ void WebOSView::updateOutline(QSGNode *root) {
         state.innerRadiiV[i] = std::max(0.0f, rv[i] - static_cast<float>(outlineWidth_));
     }
     state.uniformBorderColor = true;
+
+    // outlineStyle, through the same perimeter machinery the border uses - an outline is a
+    // ring like any other, just a larger one.
+    //
+    // It does not currently arrive. outlineWidth and outlineColor reach C++ from the same
+    // `style` object and outlineStyle does not, coming through as Solid whatever the app
+    // sets; ReactNativeStyleAttributes lists it, BaseViewProps parses it on both the
+    // convertRawProp and iterator-setter paths, no parse error is logged, and the string is
+    // present in the bundle. Adding it to this platform's own view config changes nothing.
+    // Kept because borderStyle - the same three values, the same machinery, the same shader
+    // variant - does work, so this is one plumbing question away rather than unimplemented.
+    if (outlineStyle_ != OutlineStyle::Solid) {
+        state.dashed = true;
+        auto quarterArc = [](qreal a, qreal b) {
+            if (a <= 0 && b <= 0) {
+                return qreal(0);
+            }
+            const qreal h = ((a - b) * (a - b)) / ((a + b) * (a + b));
+            return (M_PI * (a + b) * (1 + (3 * h) / (10 + std::sqrt(4 - 3 * h)))) / 4;
+        };
+        const qreal top = std::max<qreal>(0, box.width() - rh[0] - rh[1]);
+        const qreal right = std::max<qreal>(0, box.height() - rv[1] - rv[2]);
+        const qreal bottomEdge = std::max<qreal>(0, box.width() - rh[2] - rh[3]);
+        const qreal leftEdge = std::max<qreal>(0, box.height() - rv[3] - rv[0]);
+        const qreal segments[8] = {top,        quarterArc(rh[1], rv[1]),
+                                   right,      quarterArc(rh[2], rv[2]),
+                                   bottomEdge, quarterArc(rh[3], rv[3]),
+                                   leftEdge,   quarterArc(rh[0], rv[0])};
+        qreal perimeter = 0;
+        for (int i = 0; i < 8; ++i) {
+            state.segments[i] = static_cast<float>(segments[i]);
+            perimeter += segments[i];
+        }
+        state.perimeter = static_cast<float>(perimeter);
+        qreal dash = outlineStyle_ == OutlineStyle::Dotted ? outlineWidth_ : outlineWidth_ * 3;
+        qreal gap = outlineStyle_ == OutlineStyle::Dotted ? outlineWidth_ : outlineWidth_ * 2;
+        if (perimeter > 0 && dash + gap > 0) {
+            const qreal count = std::max<qreal>(1, std::round(perimeter / (dash + gap)));
+            const qreal scale = perimeter / (count * (dash + gap));
+            dash *= scale;
+            gap *= scale;
+        }
+        state.dashLength = static_cast<float>(dash);
+        state.gapLength = static_cast<float>(gap);
+    }
+
     state.innerX = static_cast<float>(outlineWidth_);
     state.innerY = static_cast<float>(outlineWidth_);
     state.innerWidth = static_cast<float>(std::max(0.0, box.width() - 2 * outlineWidth_));
