@@ -1715,10 +1715,48 @@ semantics; `WebOSView::effectiveBlendMode()` walks up to the nearest ancestor th
 Text inside a blended subtree is the exception - it is drawn with Qt's own text material,
 which knows nothing about any of this.
 
-**`isolation: isolate` is still unimplemented**, and `RN_WEBOS_PROPS=1` still reports it. It
-bounds an inherited mode here, but what it is actually FOR is giving a subtree a backdrop of
-its own, and that is the layer this port does not have. Bounding the inheritance is a side
-effect, not the feature, so an app that sets it is told.
+### isolation, and the layer that was reachable after all
+
+`isolation: isolate` asks for a subtree to be composited on its own before it reaches the
+page, so that blending inside it sees the group rather than everything painted behind it.
+That needs a render target, and the three obvious ways to get one are all shut:
+`grabToImage()` is asynchronous and goes through the CPU, `ShaderEffectSource` is QML, and
+`QSGLayer` is private API whose useful methods are pure virtuals - so using it means trusting
+that the vtable slot order has not moved across every Qt version a television ships, which
+the symbol dumps cannot tell you and which would break silently if it were wrong.
+
+Qt has the thing already, though: `QQuickItem`'s own `layer` renders an item and its children
+into an FBO and draws the result as a texture. Reaching it from C++ looks shut too, and the
+last step is the interesting one:
+
+- `QQuickItemLayer` is declared in a private header, so it cannot be named.
+- The `layer` property is declared with `Q_PRIVATE_PROPERTY`, which does put a real property
+  on `QQuickItem`'s metaobject - `indexOfProperty("layer")` finds it at runtime.
+- But `QQuickItemLayer*` is never registered with the meta-type system. `userType()` is 0,
+  and `QMetaProperty::read()` gives up and returns an invalid `QVariant`. This is where the
+  route looks closed, and it is not.
+- `QMetaObject::metacall` is public, and `argv[0]` is the raw slot the getter writes into,
+  with no `QVariant` in the middle. The unregistered type stops mattering. From there
+  `enabled` is an ordinary bool property, set by name.
+
+`WebOSView::setLayerEnabled` is those four lines. Everything in it is resolved by NAME at run
+time - the property index comes from the metaobject, never from a header - which is what
+makes it safe across the Qt versions televisions ship, and is exactly what QSGLayer would not
+have been. It costs nothing at the floor: `rn-example-verify` still reports nothing from
+webOS 3.4.0 up. An item that never isolates never touches the metaobject at all.
+
+See `example-iso`. Both cards are identical apart from the one word, and the blended square
+is `plus-lighter`, so what it lands on is obvious: un-isolated it adds to the bright stripe
+behind the card and blows out; isolated it has nothing behind it to add to and stays orange.
+The card has to be TRANSPARENT for the test to mean anything - the first version of it gave
+the card a background, so the square blended against that in both cases and the two looked
+identical.
+
+**What this does not fix.** A layer gives the subtree its own target, but Qt draws the
+resulting texture with Qt's material, and this port has no hook on that draw. So group
+blending is still per-fragment, `filter` still does not reach descendants, and text in a
+blended subtree still does not blend - all three want control of how the layer is composited,
+not merely that a layer exists.
 
 ### One trap worth naming
 

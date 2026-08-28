@@ -5,6 +5,8 @@
 #include <QtCore/QtGlobal>
 
 #include <QtQuick/QQuickWindow>
+#include <QtCore/QMetaProperty>
+#include <QtCore/QVariant>
 #include <QtQuick/QSGGeometryNode>
 #include <QtQuick/QSGFlatColorMaterial>
 
@@ -380,6 +382,8 @@ void WebOSView::applyProps(const ViewProps &props) {
         // they have to be asked again.
         invalidateSubtreeBlend();
     }
+
+    setLayerEnabled(isolates_);
 
     // No accessibility bus to publish to: the television has a screen reader - the
     // audioGuidance system setting is on by default - but it reads the system UI and web
@@ -835,6 +839,44 @@ void WebOSView::updateOutline(QSGNode *root) {
     points[2].set(l, b, l - ox, b - oy);
     points[3].set(r, b, r - ox, b - oy);
     outlineNode_->markDirty(QSGNode::DirtyGeometry);
+}
+
+void WebOSView::setLayerEnabled(bool enabled) {
+    // isolation: isolate, which asks for the subtree to be composited on its own before it
+    // reaches the page. Qt already does exactly that - QQuickItem's `layer` renders an item
+    // and its children into an FBO and draws the result as a texture - and everything about
+    // reaching it from C++ looks shut at first:
+    //
+    //   - QQuickItemLayer lives in a private header, so it cannot be named.
+    //   - The `layer` property is declared with Q_PRIVATE_PROPERTY, so property("layer")
+    //     is a real property on QQuickItem's metaobject...
+    //   - ...but its type is never registered with the meta-type system. userType() is 0
+    //     and QMetaProperty::read() gives up and hands back an invalid QVariant.
+    //
+    // QMetaObject::metacall is the way through, and it is public API. argv[0] is the raw
+    // return slot the property getter writes into, with no QVariant in the middle, so the
+    // unregistered type stops mattering. QQuickItemLayer derives from QObject first and
+    // singly, so the pointer needs no adjustment, and from there `enabled` is an ordinary
+    // bool property set by name.
+    //
+    // Everything here is resolved by NAME at run time - the property index comes from the
+    // metaobject, not from a header - which is what makes this safe across the Qt versions
+    // televisions ship, and is exactly what using QSGLayer directly would not be.
+    if (!enabled && !layerWasEnabled_) {
+        return;  // The common case: no layer was ever asked for, so none has to be made.
+    }
+    static const int index = QQuickItem::staticMetaObject.indexOfProperty("layer");
+    if (index < 0) {
+        return;
+    }
+    QObject *layerObject = nullptr;
+    void *argv[] = {&layerObject, nullptr, nullptr};
+    QMetaObject::metacall(this, QMetaObject::ReadProperty, index, argv);
+    if (layerObject == nullptr) {
+        return;
+    }
+    layerObject->setProperty("enabled", enabled);
+    layerWasEnabled_ = enabled;
 }
 
 void WebOSView::invalidateSubtreeBlend() {

@@ -122,6 +122,12 @@ protected:
     void invalidateSubtreeBlend();
     void invalidateSubtreeClip();
 
+    // Turn QQuickItem's own layer on or off, which is what isolation: isolate needs: the
+    // subtree rendered to a texture first, so that blending inside it sees the group and
+    // not the page. Reached through the metaobject rather than the private header it is
+    // declared in - see the definition.
+    void setLayerEnabled(bool enabled);
+
     // The walk both use. `endsInheritance` is asked about each descendant view and answers
     // whether to go no deeper: that view resolves the inherited value to itself, so nothing
     // below it changed.
@@ -248,6 +254,9 @@ private:
     bool clipsToBounds_{false};
     BlendMode blendMode_{BlendMode::Normal};
     bool isolates_{false};
+    // Whether a layer was ever turned on, so that the overwhelmingly common case - an app
+    // that never asks to isolate - does not touch the metaobject at all.
+    bool layerWasEnabled_{false};
     // accessibilityViewIsModal: focus must not leave this subtree while it is mounted -
     // which on a television is the whole of what "modal" means, since focus is the pointer.
     bool focusIsModal_{false};
