@@ -232,8 +232,11 @@ void WebOSImageView::computeGeometry(QRectF &target, QRectF &source) const {
 QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) {
     QSGNode *root = WebOSView::updatePaintNode(oldNode, data);
     if (nodeWasRebuilt()) {
+        // The scene graph threw the old tree away, taking the material and the texture it
+        // owned with it. Nothing here is deleted by hand for that reason.
         fadeNode_ = nullptr;
         imageNode_ = nullptr;
+        material_ = nullptr;
         imageDirty_ = true;
     }
 
@@ -254,6 +257,11 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
             delete fadeNode_;
             fadeNode_ = nullptr;
             imageNode_ = nullptr;
+            // Both of these were missing. The material belongs to the node just deleted,
+            // so the pointer is dangling from here on; and the texture it owned went with
+            // it, so whatever is built next has to upload again or draw nothing.
+            material_ = nullptr;
+            imageDirty_ = true;
         }
         return root;
     }
@@ -284,7 +292,12 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
     if (imageDirty_) {
         // The texture is the image as it was decoded. Nothing is baked into it, so
         // changing a tint costs an upload of nothing and a uniform.
-        texture_.reset(window()->createTextureFromImage(shown_));
+        //
+        // Handed to the MATERIAL rather than held here: this item is destroyed on the GUI
+        // thread while its node is deleted later by the scene graph, so a texture owned by
+        // the item outlives nothing and can be freed while a batch is still queued to draw
+        // it. See WebOSImageMaterial::setOwnedTexture.
+        material_->setOwnedTexture(window()->createTextureFromImage(shown_));
         blur_.invalidate();
         imageDirty_ = false;
     }
@@ -292,9 +305,15 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
     // The blur runs here rather than in the material because it needs a render target
     // between its two passes. It redraws only when the image or the radius changed, and
     // hands back a texture the material treats like any other.
-    QSGTexture *drawn = texture_.get();
+    QSGTexture *drawn = material_->ownedTexture();
     if (blurRadius_ > 0) {
-        if (QSGTexture *blurred = blur_.apply(window(), texture_.get(), blurRadius_)) {
+        // Borrowed, not owned: the blur pass keeps and reuses its result. That makes the
+        // blurred case carry the same hazard this item just shed - the pass is a member of
+        // this item, so its result and the FBO behind it die with the item rather than
+        // with the node. Fixing it properly means the pass outliving the item, which is a
+        // larger change than this one; blurRadius is rare and it is recorded as its own
+        // piece of work.
+        if (QSGTexture *blurred = blur_.apply(window(), material_->ownedTexture(), blurRadius_)) {
             drawn = blurred;
         }
     }

@@ -57,7 +57,6 @@ private:
     // simple node's material has nowhere to put a mask.
     QSGGeometryNode *textureNode_{nullptr};
     WebOSImageMaterial *material_{nullptr};
-    std::unique_ptr<QSGTexture> texture_;
 };
 
 }  // namespace facebook::react::webos

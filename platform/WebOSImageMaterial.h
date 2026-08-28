@@ -53,8 +53,26 @@ public:
     QSGMaterialShader *createShader() const override;
     int compare(const QSGMaterial *other) const override;
 
+    ~WebOSImageMaterial() override;
+
+    // What gets drawn. Borrowed - the caller keeps ownership - because it may be a texture
+    // some other pass owns and reuses, such as a blur result.
     void setTexture(QSGTexture *texture);
     QSGTexture *texture() const { return texture_; }
+
+    // The decoded image, owned HERE and deliberately so.
+    //
+    // A QSGTexture referenced by a node must outlive that node, and a QQuickItem is not
+    // the thing that decides when the node dies: the item is destroyed on the GUI thread,
+    // while its node is handed to the scene graph and deleted later, on the render thread.
+    // An item that owned the texture therefore freed it while a batch was still queued to
+    // draw it, and the renderer called bind() on a dangling pointer - which is exactly the
+    // fault this fixed, seen whenever a list of images was scrolled or unmounted.
+    //
+    // The material is owned by the node (QSGNode::OwnsMaterial), so anything the material
+    // owns dies with the node, in the right order and on the right thread.
+    void setOwnedTexture(QSGTexture *texture);
+    QSGTexture *ownedTexture() const { return ownedTexture_; }
 
     void setTint(const QColor &tint);
     const QColor &tint() const { return tint_; }
@@ -83,6 +101,7 @@ public:
 
 private:
     QSGTexture *texture_{nullptr};
+    QSGTexture *ownedTexture_{nullptr};
     QColor tint_;
     ColorFilter filter_{{}};
     bool selfMaskActive_{false};

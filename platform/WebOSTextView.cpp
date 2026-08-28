@@ -126,8 +126,14 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
         // these numbers would then be positioning against something invisible.
         emitTextLayout(layout, metricsFor(layout));
 
-        texture_.reset(window()->createTextureFromImage(image));
-        material_->setTexture(texture_.get());
+        // Owned by the MATERIAL, not by this item. The item is destroyed on the GUI
+        // thread; its node is deleted later, by the scene graph, on the render thread. A
+        // texture owned here was therefore freed while a batch was still queued to draw
+        // it, and the renderer called bind() on a dangling pointer. Since the node owns
+        // the material, a texture the material owns dies with the node instead - in the
+        // right order and on the right thread.
+        material_->setOwnedTexture(window()->createTextureFromImage(image));
+        material_->setTexture(material_->ownedTexture());
         textDirty_ = false;
     }
 

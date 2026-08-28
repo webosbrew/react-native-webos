@@ -65,7 +65,6 @@ private:
     QSGOpacityNode *fadeNode_{nullptr};
     QSGGeometryNode *imageNode_{nullptr};
     WebOSImageMaterial *material_{nullptr};
-    std::unique_ptr<QSGTexture> texture_;
     // Holds the framebuffers the blur renders through, and the blurred texture itself.
     // Idle - no allocation at all - until something asks for a radius.
     WebOSBlurPass blur_;

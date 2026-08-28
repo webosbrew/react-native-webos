@@ -37,3 +37,20 @@ foreach (_dependency IN ITEMS fast_float fmt double-conversion glog folly)
     add_subdirectory("${RN_WEBOS_THIRD_PARTY_DIR}/${_dependency}"
             "third-party/${_dependency}")
 endforeach ()
+
+# What it takes to build this with -fsanitize=address.
+#
+# folly's leak annotations are emitted from a HEADER - SanitizeLeak.h calls
+# detail::annotate_object_leaked_impl behind kIsSanitizeAddress, which is a compile-time
+# constant - so any translation unit of ours built with ASan references them, whether or
+# not folly itself was. Their definitions are in SanitizeLeak.cpp, which folly's own
+# CMakeLists does not compile, and the link fails on an undefined symbol that has nothing
+# to do with this project.
+#
+# Worth having rather than working around: a sanitizer build of the host target is the
+# fastest way to the bottom of a use-after-free in the scene graph, and rediscovering this
+# link error each time is a waste.
+if (CMAKE_CXX_FLAGS MATCHES "sanitize=address")
+    target_sources(folly_runtime PRIVATE
+            "${RN_WEBOS_THIRD_PARTY_DIR}/folly/folly/memory/SanitizeLeak.cpp")
+endif ()

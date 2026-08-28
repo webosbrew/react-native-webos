@@ -106,6 +106,19 @@ void reportCrash(int signalNumber, siginfo_t *info, void *rawContext) {
 }  // namespace
 
 void installCrashHandler() {
+    // Not under a sanitizer. AddressSanitizer installs its own handler for the same
+    // signals and reports far more than this one can - the freed object, the stack that
+    // freed it, the stack that allocated it. Installing over it replaces a real diagnosis
+    // with a backtrace, and worse, the two fight: ASan reports DEADLYSIGNAL, this handler
+    // runs, faults again inside the fault, and the pair loop until the disk fills. That is
+    // not hypothetical - it produced a 206-million-line log the first time.
+#if defined(__SANITIZE_ADDRESS__)
+    return;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+    return;
+#endif
+#endif
     struct sigaction action {};
     action.sa_sigaction = &reportCrash;
     action.sa_flags = SA_SIGINFO;

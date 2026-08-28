@@ -267,6 +267,20 @@ int WebOSImageMaterial::compare(const QSGMaterial *other) const {
     return 0;
 }
 
+WebOSImageMaterial::~WebOSImageMaterial() {
+    delete ownedTexture_;
+}
+
+void WebOSImageMaterial::setOwnedTexture(QSGTexture *texture) {
+    if (ownedTexture_ == texture) {
+        return;
+    }
+    // The one being replaced goes now, on the render thread, while nothing is drawing:
+    // setOwnedTexture is only ever called from updatePaintNode.
+    delete ownedTexture_;
+    ownedTexture_ = texture;
+}
+
 void WebOSImageMaterial::setTexture(QSGTexture *texture) {
     texture_ = texture;
     // Edge taps come back as the edge rather than wrapping to the far side of the image:
