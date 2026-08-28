@@ -170,11 +170,15 @@ void auditImageProps(const char *component, const ImageProps &props) {
     AUDIT(blurRadius, Status::Handled);
 
     AUDIT(capInsets, Status::Missing);
-    AUDIT(defaultSource, Status::Missing);
-    AUDIT(fadeDuration, Status::Missing);
-    AUDIT(loadingIndicatorSource, Status::Missing);
-    AUDIT(overlayColor, Status::Missing);
-    AUDIT(shouldNotifyLoadEvents, Status::Missing);
+    AUDIT(defaultSource, Status::Handled);
+    // Implemented, but Android-only in the view config so it never arrives here. Making
+    // it live is a view-config change, not a renderer one.
+    AUDIT(fadeDuration, Status::NotApplicable);
+    AUDIT(loadingIndicatorSource, Status::NotApplicable);
+    AUDIT(overlayColor, Status::NotApplicable);
+    // Android-only in React Native's view config, and this platform takes the iOS branch
+    // where a renderer is expected to emit unconditionally - which it now does.
+    AUDIT(shouldNotifyLoadEvents, Status::NotApplicable);
     AUDIT(internal_analyticTag, Status::NotApplicable);
     AUDIT(progressiveRenderingEnabled, Status::NotApplicable);
     AUDIT(resizeMethod, Status::NotApplicable);

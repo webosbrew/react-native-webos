@@ -1,5 +1,7 @@
 #include "WebOSImageView.h"
 
+#include <react/renderer/components/image/ImageEventEmitter.h>
+
 #include "ImageLoader.h"
 
 #include <QtCore/QByteArray>
@@ -19,7 +21,12 @@
 namespace facebook::react::webos {
 
 
-WebOSImageView::WebOSImageView(QQuickItem *parent) : WebOSView(parent) {}
+WebOSImageView::WebOSImageView(QQuickItem *parent) : WebOSView(parent) {
+    fadeIn_.setEasingCurve(QEasingCurve::OutCubic);
+    connect(&fadeIn_, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
+        fadeOpacity_ = value.toReal();
+        update();
+    });}
 
 namespace {
 
@@ -53,6 +60,26 @@ void WebOSImageView::applyImageProps(const ImageProps &props) {
     // The first source that names anything. React Native sends several when an app gives
     // it a set to choose from by size; without a network fetch there is nothing to choose
     // on, so the first is as good as the algorithm.
+    // fadeDuration is implemented and does not currently arrive: React Native declares it
+    // only in the ANDROID branch of ImageViewNativeComponent's view config, and this
+    // platform takes the iOS branch. The code is kept because the fade is right for a
+    // television - a wall of posters popping in is worse than one that settles - and
+    // because making it live is a view-config change rather than a renderer one. Same
+    // story for overlayColor and loadingIndicatorSrc.
+    fadeDuration_ = static_cast<int>(props.fadeDuration);
+
+    // defaultSource is what shows while the real one loads; loadingIndicatorSource is the
+    // same idea under Android's name, and whichever the app set is the one used.
+    std::string placeholder = props.defaultSource.uri;
+    if (placeholder.empty()) {
+        placeholder = props.loadingIndicatorSource.uri;
+    }
+    if (placeholder != placeholderUri_) {
+        placeholderUri_ = placeholder;
+        placeholderImage_ = QImage();
+        beginLoad(QString::fromStdString(placeholder), true);
+    }
+
     std::string uri;
     if (!props.sources.empty()) {
         uri = props.sources.front().uri;
@@ -66,33 +93,94 @@ void WebOSImageView::applyImageProps(const ImageProps &props) {
     image_ = QImage();
     imageDirty_ = true;
     update();
+    beginLoad(QString::fromStdString(uri), false);
+}
+
+const ImageEventEmitter *WebOSImageView::imageEmitter() const {
+    // Not gated on shouldNotifyLoadEvents: that prop only exists in the Android branch of
+    // ImageViewNativeComponent's view config, and this platform takes the iOS branch -
+    // where the renderer is expected to emit unconditionally. Gating on it meant no image
+    // event ever fired.
+    return dynamic_cast<const ImageEventEmitter *>(eventEmitter().get());
+}
+
+// Starts a load and reports it. Nothing here emitted a load event at all before, so
+// RNTester's Image Loading Events page sat empty and every app waiting on onLoad waited
+// forever.
+void WebOSImageView::beginLoad(const QString &uri, bool isDefault) {
+    if (uri.isEmpty()) {
+        return;
+    }
+    if (!isDefault) {
+        if (const auto *events = imageEmitter()) {
+            events->onLoadStart();
+        }
+    }
 
     // Asynchronous, and `this` is watched rather than captured: on a television a view is
     // unmounted the moment its row scrolls away, which is often before its artwork has
     // finished decoding.
-    ImageLoader::instance().load(QString::fromStdString(uri), this,
-                                 [this, uri](const QImage &image) {
-                                     // A later source may have been set while this one was
-                                     // in flight; the last one asked for is the one shown.
-                                     if (uri != uri_) {
-                                         return;
-                                     }
-                                     image_ = image;
-                                     imageDirty_ = true;
-                                     update();
-                                 });
+    const std::string wanted = uri.toStdString();
+    ImageLoader::instance().load(uri, this, [this, wanted, isDefault](const QImage &image) {
+        if (isDefault) {
+            // A placeholder that arrives after the real image is not worth showing.
+            if (wanted != placeholderUri_ || !image_.isNull()) {
+                return;
+            }
+            placeholderImage_ = image;
+            imageDirty_ = true;
+            update();
+            return;
+        }
+        // A later source may have been set while this one was in flight; the last one
+        // asked for is the one shown.
+        if (wanted != uri_) {
+            return;
+        }
+        const auto *events = imageEmitter();
+        if (image.isNull()) {
+            if (events != nullptr) {
+                ImageErrorInfo error;
+                error.error = "could not load " + wanted;
+                events->onError(error);
+                events->onLoadEnd();
+            }
+            return;
+        }
+        image_ = image;
+        imageDirty_ = true;
+        if (fadeDuration_ > 0) {
+            fadeOpacity_ = 0;
+            fadeIn_.stop();
+            fadeIn_.setStartValue(0.0);
+            fadeIn_.setEndValue(1.0);
+            fadeIn_.setDuration(fadeDuration_);
+            fadeIn_.start();
+        } else {
+            fadeOpacity_ = 1;
+        }
+        update();
+        if (events != nullptr) {
+            ImageSource source;
+            source.uri = wanted;
+            source.size = {static_cast<Float>(image.width()),
+                           static_cast<Float>(image.height())};
+            events->onLoad(source);
+            events->onLoadEnd();
+        }
+    });
 }
 
 void WebOSImageView::computeGeometry(QRectF &target, QRectF &source) const {
     const QRectF bounds = boundingRect();
-    source = QRectF(0, 0, image_.width(), image_.height());
+    source = QRectF(0, 0, shown_.width(), shown_.height());
     target = bounds;
 
-    if (image_.isNull() || bounds.isEmpty()) {
+    if (shown_.isNull() || bounds.isEmpty()) {
         return;
     }
 
-    const qreal imageRatio = static_cast<qreal>(image_.width()) / image_.height();
+    const qreal imageRatio = static_cast<qreal>(shown_.width()) / shown_.height();
     const qreal boundsRatio = bounds.width() / bounds.height();
 
     switch (resizeMode_) {
@@ -110,18 +198,18 @@ void WebOSImageView::computeGeometry(QRectF &target, QRectF &source) const {
             // The whole box, cropping the image - so the crop is expressed as a source
             // rectangle rather than by drawing outside the item.
             QSizeF size = imageRatio > boundsRatio
-                          ? QSizeF(image_.height() * boundsRatio, image_.height())
-                          : QSizeF(image_.width(), image_.width() / boundsRatio);
-            source = QRectF((image_.width() - size.width()) / 2,
-                            (image_.height() - size.height()) / 2, size.width(), size.height());
+                          ? QSizeF(shown_.height() * boundsRatio, shown_.height())
+                          : QSizeF(shown_.width(), shown_.width() / boundsRatio);
+            source = QRectF((shown_.width() - size.width()) / 2,
+                            (shown_.height() - size.height()) / 2, size.width(), size.height());
             break;
         }
         case ImageResizeMode::Center: {
             // Actual size, centred - and behaving like Contain when it does not fit.
-            if (image_.width() <= bounds.width() && image_.height() <= bounds.height()) {
-                target = QRectF(bounds.x() + (bounds.width() - image_.width()) / 2,
-                                bounds.y() + (bounds.height() - image_.height()) / 2,
-                                image_.width(), image_.height());
+            if (shown_.width() <= bounds.width() && shown_.height() <= bounds.height()) {
+                target = QRectF(bounds.x() + (bounds.width() - shown_.width()) / 2,
+                                bounds.y() + (bounds.height() - shown_.height()) / 2,
+                                shown_.width(), shown_.height());
             } else {
                 QSizeF size = imageRatio > boundsRatio
                               ? QSizeF(bounds.width(), bounds.width() / imageRatio)
@@ -144,20 +232,38 @@ void WebOSImageView::computeGeometry(QRectF &target, QRectF &source) const {
 QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) {
     QSGNode *root = WebOSView::updatePaintNode(oldNode, data);
     if (nodeWasRebuilt()) {
+        fadeNode_ = nullptr;
         imageNode_ = nullptr;
         imageDirty_ = true;
     }
 
-    if (image_.isNull() || width() <= 0 || height() <= 0) {
-        if (imageNode_ != nullptr) {
-            root->removeChildNode(imageNode_);
-            delete imageNode_;
+    // The placeholder stands in until the real image arrives. Everything below - geometry,
+    // masks, effects - then works on whichever one is being shown.
+    const bool showingPlaceholder = image_.isNull() && !placeholderImage_.isNull();
+    if (showingPlaceholder && shown_.cacheKey() != placeholderImage_.cacheKey()) {
+        shown_ = placeholderImage_;
+        imageDirty_ = true;
+    } else if (!image_.isNull() && shown_.cacheKey() != image_.cacheKey()) {
+        shown_ = image_;
+        imageDirty_ = true;
+    }
+
+    if (shown_.isNull() || width() <= 0 || height() <= 0) {
+        if (fadeNode_ != nullptr) {
+            root->removeChildNode(fadeNode_);
+            delete fadeNode_;
+            fadeNode_ = nullptr;
             imageNode_ = nullptr;
         }
         return root;
     }
 
     if (imageNode_ == nullptr) {
+        // An opacity node above the image, so fadeDuration multiplies with whatever
+        // opacity the view already has rather than replacing it - and so the fade costs
+        // nothing to draw when it is not running.
+        fadeNode_ = new QSGOpacityNode();
+        insertContentNode(root, fadeNode_);
         imageNode_ = new QSGGeometryNode();
         auto *geometry = new QSGGeometry(maskedAttributes(), 4);
         geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
@@ -168,14 +274,17 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
         imageNode_->setMaterial(material_);
         imageNode_->setFlag(QSGNode::OwnsMaterial, true);
 
-        insertContentNode(root, imageNode_);
+        fadeNode_->appendChildNode(imageNode_);
         imageDirty_ = true;
+    }
+    if (fadeNode_ != nullptr) {
+        fadeNode_->setOpacity(fadeOpacity_);
     }
 
     if (imageDirty_) {
         // The texture is the image as it was decoded. Nothing is baked into it, so
         // changing a tint costs an upload of nothing and a uniform.
-        texture_.reset(window()->createTextureFromImage(image_));
+        texture_.reset(window()->createTextureFromImage(shown_));
         blur_.invalidate();
         imageDirty_ = false;
     }
@@ -226,7 +335,7 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
     // Texture coordinates are the source rectangle scaled into 0..1. Against the image's
     // own size, not the texture's: a blurred image is drawn from a smaller target than it
     // was decoded into, and `source` is in image pixels either way.
-    const QSize imageSize = image_.size();
+    const QSize imageSize = shown_.size();
     QRectF uv(0, 0, 1, 1);
     if (!imageSize.isEmpty()) {
         uv = QRectF(source.x() / imageSize.width(), source.y() / imageSize.height(),

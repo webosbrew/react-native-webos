@@ -399,11 +399,22 @@ jsi::Value ImageLoaderModule::prefetchImage(jsi::Runtime &runtime, jsi::String u
 }
 
 jsi::Value ImageLoaderModule::queryCache(jsi::Runtime &runtime,
-                                         std::vector<std::string> /*uris*/) {
-    // An empty answer means "nothing is cached", which every caller already handles - and
-    // is true of anything this platform can promise, since Qt's cache is not consulted by
-    // uri here.
-    return resolved(runtime, jsi::Object(runtime));
+                                         std::vector<std::string> uris) {
+    // The decode cache is keyed by uri, so this can answer honestly. It used to return an
+    // empty object always - "nothing is cached" - which was true of what this function knew
+    // rather than of what the cache held, and made Image.queryCache useless for the thing
+    // it exists for: deciding whether to show a placeholder.
+    //
+    // "memory" is the only answer possible here. React Native also defines "disk" and
+    // "disk/memory", and this platform has no disk cache to speak of.
+    jsi::Object result(runtime);
+    for (const std::string &uri : uris) {
+        if (ImageLoader::instance().isCached(QString::fromStdString(uri))) {
+            result.setProperty(runtime, jsi::String::createFromUtf8(runtime, uri),
+                               jsi::String::createFromUtf8(runtime, "memory"));
+        }
+    }
+    return resolved(runtime, std::move(result));
 }
 
 void ImageLoaderModule::abortRequest(jsi::Runtime & /*runtime*/, double /*requestId*/) {}

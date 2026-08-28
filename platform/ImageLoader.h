@@ -41,6 +41,11 @@ public:
     // callback is dropped rather than run against a destroyed view.
     void load(const QString &uri, QObject *owner, Callback callback);
 
+    // Whether the decoded pixels for this uri are in memory right now. Image.queryCache
+    // asks this; it used to answer "nothing is cached" unconditionally, which was true of
+    // what it knew rather than of what the cache held.
+    bool isCached(const QString &uri) const;
+
 protected:
     bool event(QEvent *event) override;
 

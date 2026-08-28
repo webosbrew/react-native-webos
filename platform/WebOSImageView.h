@@ -14,10 +14,13 @@
 
 #include "WebOSView.h"
 
+#include <react/renderer/components/image/ImageEventEmitter.h>
 #include <react/renderer/components/image/ImageProps.h>
 
+#include <QtCore/QVariantAnimation>
 #include <QtGui/QImage>
 #include <QtQuick/QSGGeometryNode>
+#include <QtQuick/QSGOpacityNode>
 
 #include <memory>
 
@@ -40,10 +43,26 @@ private:
     // rectangle to draw into and the part of the source to take.
     void computeGeometry(QRectF &target, QRectF &source) const;
 
+    const ImageEventEmitter *imageEmitter() const;
+    void beginLoad(const QString &uri, bool isDefault);
+
     QImage image_;
+    // Whichever of image_ or placeholderImage_ is currently on screen.
+    QImage shown_;
+    // What to show while the real one is loading, or when it failed. React Native calls it
+    // defaultSource; loadingIndicatorSource is the same idea with a different name, and
+    // whichever is set wins.
+    QImage placeholderImage_;
+    std::string placeholderUri_;
+    // fadeDuration, in milliseconds. The image fades in when it arrives rather than
+    // appearing at once, which is what stops a list of posters flickering as it scrolls.
+    int fadeDuration_{0};
+    qreal fadeOpacity_{1};
+    QVariantAnimation fadeIn_;
     // See WebOSView::focusRing_ for why child nodes are held rather than looked up.
     // A geometry node rather than QSGSimpleTextureNode, because the effects live in the
     // material and a simple texture node owns its own.
+    QSGOpacityNode *fadeNode_{nullptr};
     QSGGeometryNode *imageNode_{nullptr};
     WebOSImageMaterial *material_{nullptr};
     std::unique_ptr<QSGTexture> texture_;

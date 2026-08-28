@@ -1996,6 +1996,44 @@ counts*, and a screenshot cannot show where a press would have landed: the test 
 pixels outside a 60x40 button and reads the counter the app rendered. Without the flag the
 only options were to reason about it or to install it on a television.
 
+## Image load events, and where Android props go to die
+
+**No image event was ever emitted.** Not `onLoadStart`, not `onLoad`, not `onLoadEnd`, not
+`onError` - so RNTester's Image Loading Events page sat empty and any app waiting on
+`onLoad` waited for ever. They fire now, with `onLoad` carrying the source and the decoded
+size, and a failed load producing `onError` followed by `onLoadEnd`.
+
+The first attempt gated them on `shouldNotifyLoadEvents`, which looked like the right thing
+and meant **nothing fired at all**. That prop exists only in the ANDROID branch of
+`ImageViewNativeComponent`'s view config; this platform takes the iOS branch, where a
+renderer is expected to emit unconditionally.
+
+**`defaultSource` works** - a placeholder shown until the real image arrives, and left in
+place if it never does.
+
+**`ImageLoader.queryCache` used to lie.** It returned an empty object always, commented as
+"nothing is cached", which was true of what the function knew rather than of what the cache
+held - the decode cache is keyed by uri and could have answered all along. It reports
+`memory` for what it has, which is the only honest answer here; React Native also defines
+`disk` and `disk/memory` and this platform has no disk cache.
+
+### Which Image props can never arrive
+
+The iOS branch of that view config declares `blurRadius`, `capInsets`, `defaultSource`,
+`resizeMode`, `source`, `tintColor` and the load events. It does **not** declare
+`fadeDuration`, `overlayColor`, `loadingIndicatorSrc` or `shouldNotifyLoadEvents` - those
+are Android's, and on this platform they never reach C++ whatever the renderer does.
+
+`fadeDuration` is implemented anyway. A wall of posters popping in is worse than one that
+settles, the code is small, and making it live is a **view-config change rather than a
+renderer one** - so the honest thing is to leave it working and say why it is quiet, not to
+delete it and lose the finding.
+
+That is the fifth prop in a day whose absence turned out to be a view-config question. The
+pattern is worth stating plainly: **when a prop appears to be ignored, read the view config
+before reading the renderer.** RN's own components branch on `Platform.OS`, and a platform
+that is neither `android` nor `ios` inherits whichever branch the `else` happens to be.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

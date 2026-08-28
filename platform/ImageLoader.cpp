@@ -89,6 +89,10 @@ ImageLoader &ImageLoader::instance() {
     return loader;
 }
 
+bool ImageLoader::isCached(const QString &uri) const {
+    return cache_.find(uri) != cache_.end();
+}
+
 void ImageLoader::remember(const QString &uri, const QImage &image) {
     if (image.isNull()) {
         return;
