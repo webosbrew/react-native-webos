@@ -1953,6 +1953,49 @@ an app written for Android expects, and text selection is not implemented rather
 half-implemented behind a gesture nobody would find. If it is ever wanted, the honest
 starting point is deciding what the viewer would press - not what the renderer would draw.
 
+## hitSlop, outlines, and a third prop that was never missing
+
+**`transformOrigin` already worked.** `BaseViewProps::resolveTransform` bakes the origin
+into the matrix as a translation *relative to the centre* - and the centre is exactly what
+`QQuickItem` rotates about - so the existing decomposition carries it through untouched.
+Measured against theory on a 90x90 square rotated 30 degrees: predicted centre shift
+`(-28.5, 16.5)` for a top-left origin, measured `(-28.7, 15.8)`; predicted `(28.5, -16.5)`
+for bottom-right, measured `(28.3, -16.4)`.
+
+That is the third prop this port thought was missing and was not, after `onLayout` and
+`zIndex`. All three for the same reason: React Native's own C++ does the work above the
+renderer. **A prop absent from `platform/` is not evidence of anything** - the only test is
+to set it and look.
+
+**`hitSlop` is a `contains()` override.** Qt asks an item whether a point is inside it, and
+the default answer is its own rectangle; hitSlop makes the answer bigger without the layout
+knowing. On a television that matters more than on a phone - the pointer is a Magic Remote
+wobbling at three metres.
+
+**The outline is its own node**, drawn over the content with the decoration material
+configured as a ring. CSS puts it outside the border box, offset by `outline-offset`, taking
+no space in layout - which is what makes it right for a focus indicator that must not move
+anything. The corner radius grows with the box so the outline stays parallel to the edge it
+traces.
+
+### Where each prop actually lives
+
+`hitSlop` needed an entry in `js/BaseViewConfig.webos.js`; the outline properties did not.
+The difference is that outline is a **style** property, arriving through
+`ReactNativeStyleAttributes` with the rest of `style`, while `hitSlop` is a plain prop and
+needs naming. Both were confirmed by removing the entry and checking the behaviour survived,
+rather than by leaving redundant lines in the config.
+
+That is now four props in one day whose absence was a view-config question rather than a
+renderer one - `persistentScrollbar`, `multiline`, the TextInput set, and `hitSlop`.
+
+### Verified by pressing and typing, not by looking
+
+`rn-host` gained `--click x,y` alongside `--type`. `hitSlop` is a rule about *where a press
+counts*, and a screenshot cannot show where a press would have landed: the test clicks 17
+pixels outside a 60x40 button and reads the counter the app rendered. Without the flag the
+only options were to reason about it or to install it on a television.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

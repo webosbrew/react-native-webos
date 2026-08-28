@@ -280,6 +280,25 @@ void WebOSView::applyProps(const ViewProps &props) {
         update();
     }
 
+    // hitSlop widens what counts as a press without touching the layout - the usual reason
+    // a small control is hard to hit with a pointer, and on a television the pointer is a
+    // Magic Remote wobbling at three metres.
+    hitSlop_ = QMarginsF(props.hitSlop.left, props.hitSlop.top, props.hitSlop.right,
+                         props.hitSlop.bottom);
+
+    // outline draws outside the border box and takes no space in layout, which is exactly
+    // what makes it useful for a focus indicator that must not move anything.
+    const QColor outline = toQColor(props.outlineColor);
+    const qreal newOutlineWidth = static_cast<qreal>(props.outlineWidth);
+    const qreal newOutlineOffset = static_cast<qreal>(props.outlineOffset);
+    if (outline != outlineColor_ || !qFuzzyCompare(outlineWidth_ + 1, newOutlineWidth + 1) ||
+        !qFuzzyCompare(outlineOffset_ + 1, newOutlineOffset + 1)) {
+        outlineColor_ = outline;
+        outlineWidth_ = newOutlineWidth;
+        outlineOffset_ = newOutlineOffset;
+        update();
+    }
+
     // pointerEvents, which nothing here honoured. React Native uses a full-window view
     // with `box-none` to lay things over an app - the development bundle mounts one - and
     // treating that as an ordinary target meant it took every press in the window and the
@@ -527,6 +546,107 @@ DecorationState WebOSView::decorationState() const {
 // earned its cost yet. A rotated ancestor is approximated by the bounding box of its mapped
 // rectangle, which is what mapRectFromItem gives; that is wrong for a rotated rounded clip
 // and right for every other case.
+// Qt asks this for hit testing, and the default is the item's own rectangle. hitSlop makes
+// the answer larger without the layout knowing.
+bool WebOSView::contains(const QPointF &point) const {
+    if (hitSlop_.isNull()) {
+        return QQuickItem::contains(point);
+    }
+    return QRectF(-hitSlop_.left(), -hitSlop_.top(),
+                  width() + hitSlop_.left() + hitSlop_.right(),
+                  height() + hitSlop_.top() + hitSlop_.bottom())
+            .contains(point);
+}
+
+void WebOSView::updateOutline(QSGNode *root) {
+    const bool wanted = outlineWidth_ > 0 && outlineColor_.alpha() > 0 && width() > 0 &&
+                        height() > 0;
+    if (!wanted) {
+        if (outlineNode_ != nullptr) {
+            root->removeChildNode(outlineNode_);
+            delete outlineNode_;
+            outlineNode_ = nullptr;
+            outlineMaterial_ = nullptr;
+        }
+        return;
+    }
+
+    if (outlineNode_ == nullptr) {
+        outlineNode_ = new QSGGeometryNode();
+        auto *geometry = new QSGGeometry(QSGGeometry::defaultAttributes_TexturedPoint2D(), 4);
+        geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+        outlineNode_->setGeometry(geometry);
+        outlineNode_->setFlag(QSGNode::OwnsGeometry, true);
+        outlineMaterial_ = new WebOSDecorationMaterial();
+        outlineNode_->setMaterial(outlineMaterial_);
+        outlineNode_->setFlag(QSGNode::OwnsMaterial, true);
+        // Appended: an outline is drawn over the content, which is what lets it mark a
+        // focused control without the control having to leave room for it.
+        root->appendChildNode(outlineNode_);
+    }
+
+    // CSS puts the outline outside the border box, offset by outline-offset, and its own
+    // width grows outwards from there. The corner radius grows with the box so the outline
+    // stays parallel to the edge it is tracing.
+    const qreal grow = outlineOffset_ + outlineWidth_;
+    const QRectF box = boundingRect().adjusted(-grow, -grow, grow, grow);
+
+    DecorationState state;
+    state.width = static_cast<float>(box.width());
+    state.height = static_cast<float>(box.height());
+    const auto &radii = borderMetrics_.borderRadii;
+    const float bump = static_cast<float>(grow);
+    auto grownRadius = [bump](float r) { return r > 0 ? r + bump : 0.0f; };
+    const float rh[4] = {grownRadius(radii.topLeft.horizontal),
+                         grownRadius(radii.topRight.horizontal),
+                         grownRadius(radii.bottomRight.horizontal),
+                         grownRadius(radii.bottomLeft.horizontal)};
+    const float rv[4] = {grownRadius(radii.topLeft.vertical),
+                         grownRadius(radii.topRight.vertical),
+                         grownRadius(radii.bottomRight.vertical),
+                         grownRadius(radii.bottomLeft.vertical)};
+    for (int i = 0; i < 4; ++i) {
+        state.radiiH[i] = rh[i];
+        state.radiiV[i] = rv[i];
+        state.borderColors[i] = outlineColor_;
+        const float inner = std::max(0.0f, rh[i] - static_cast<float>(outlineWidth_));
+        state.innerRadiiH[i] = inner;
+        state.innerRadiiV[i] = std::max(0.0f, rv[i] - static_cast<float>(outlineWidth_));
+    }
+    state.uniformBorderColor = true;
+    state.innerX = static_cast<float>(outlineWidth_);
+    state.innerY = static_cast<float>(outlineWidth_);
+    state.innerWidth = static_cast<float>(std::max(0.0, box.width() - 2 * outlineWidth_));
+    state.innerHeight = static_cast<float>(std::max(0.0, box.height() - 2 * outlineWidth_));
+    RoundedRect ancestor;
+    state.clipped = effectiveClip(ancestor);
+    if (state.clipped) {
+        // The clip is in this view's coordinates and the outline shader works in the
+        // outline box's, so it moves with the box.
+        ancestor.x -= static_cast<float>(box.x());
+        ancestor.y -= static_cast<float>(box.y());
+        state.clip = ancestor;
+    }
+    if (state != outlineMaterial_->state()) {
+        outlineMaterial_->setState(state);
+        outlineNode_->markDirty(QSGNode::DirtyMaterial);
+    }
+
+    const QRectF quad = box.adjusted(-1, -1, 1, 1);
+    auto *points = outlineNode_->geometry()->vertexDataAsTexturedPoint2D();
+    const float l = static_cast<float>(quad.left());
+    const float t = static_cast<float>(quad.top());
+    const float r = static_cast<float>(quad.right());
+    const float b = static_cast<float>(quad.bottom());
+    const float ox = static_cast<float>(box.left());
+    const float oy = static_cast<float>(box.top());
+    points[0].set(l, t, l - ox, t - oy);
+    points[1].set(r, t, r - ox, t - oy);
+    points[2].set(l, b, l - ox, b - oy);
+    points[3].set(r, b, r - ox, b - oy);
+    outlineNode_->markDirty(QSGNode::DirtyGeometry);
+}
+
 bool WebOSView::effectiveClip(RoundedRect &out) const {
     for (QQuickItem *ancestor = parentItem(); ancestor != nullptr;
          ancestor = ancestor->parentItem()) {
@@ -834,6 +954,8 @@ void WebOSView::updateGradients(QSGNode *root) {
         gradientNodes_.clear();
         gradientMaterials_.clear();
         gradientRamps_.clear();
+        outlineNode_ = nullptr;
+        outlineMaterial_ = nullptr;
         for (size_t i = 0; i < count; ++i) {
             auto *node = new QSGGeometryNode();
             auto *geometry = new QSGGeometry(shadowAttributes(), 4);
@@ -1131,6 +1253,8 @@ QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*da
         gradientNodes_.clear();
         gradientMaterials_.clear();
         gradientRamps_.clear();
+        outlineNode_ = nullptr;
+        outlineMaterial_ = nullptr;
         shadowNodes_.clear();
         shadowMaterials_.clear();
         backgroundNode_ = nullptr;
@@ -1148,6 +1272,7 @@ QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*da
     updateBackground(root);
     updateGradients(root);
     updateShadows(root);
+    updateOutline(root);
     updateFocusRing(root);
     return root;
 }

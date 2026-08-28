@@ -141,6 +141,10 @@ const validAttributes = {
     zIndex: true,
 
     pointerEvents: true,
+    // hitSlop is a prop rather than a style, so it needs an entry of its own - the outline
+    // properties do not, because they arrive through ReactNativeStyleAttributes with the
+    // rest of `style`. Absent from this list means absent from C++ entirely.
+    hitSlop: true,
     removeClippedSubviews: true,
     collapsable: true,
     collapsableChildren: true,

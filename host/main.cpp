@@ -76,6 +76,14 @@ int main(int argc, char *argv[]) {
                                              "ms", QStringLiteral("1500"));
     parser.addOption(typeOption);
     parser.addOption(typeAfterOption);
+
+    // Clicking, for the same reason as --type: hitSlop and pointerEvents are rules about
+    // where a press counts, and a screenshot cannot show where a press would have landed.
+    const QCommandLineOption clickOption("click", "Click at x,y (repeatable).", "x,y");
+    const QCommandLineOption clickAfterOption("click-after", "Milliseconds to wait first.",
+                                              "ms", QStringLiteral("1500"));
+    parser.addOption(clickOption);
+    parser.addOption(clickAfterOption);
     parser.process(app);
 
     const QStringList wh = parser.value(sizeOption).split(QLatin1Char('x'));
@@ -131,6 +139,26 @@ int main(int argc, char *argv[]) {
     // The same surface name the television starts, so an app needs no host-specific entry.
     host.startSurface("WebOSExample", width, height);
     host.enableFastRefresh();
+
+    if (parser.isSet(clickOption)) {
+        const QStringList points = parser.values(clickOption);
+        QTimer::singleShot(parser.value(clickAfterOption).toInt(), &window,
+                           [&window, points]() {
+                               for (const QString &spec : points) {
+                                   const QStringList xy = spec.split(QLatin1Char(','));
+                                   const QPointF at(xy.value(0).toDouble(),
+                                                    xy.value(1).toDouble());
+                                   QMouseEvent press(QEvent::MouseButtonPress, at, at,
+                                                     Qt::LeftButton, Qt::LeftButton,
+                                                     Qt::NoModifier);
+                                   QMouseEvent release(QEvent::MouseButtonRelease, at, at,
+                                                       Qt::LeftButton, Qt::NoButton,
+                                                       Qt::NoModifier);
+                                   QCoreApplication::sendEvent(&window, &press);
+                                   QCoreApplication::sendEvent(&window, &release);
+                               }
+                           });
+    }
 
     if (parser.isSet(typeOption)) {
         const QString text = parser.value(typeOption);

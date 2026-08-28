@@ -92,6 +92,10 @@ public:
     bool isFocused() const { return focused_; }
 
 protected:
+    // Qt asks this whether a point is inside; hitSlop is what makes the answer bigger than
+    // the item.
+    bool contains(const QPointF &point) const override;
+
     // The nearest rounded clipping ancestor, in this view's coordinates. False when there
     // is none, or when the only clipping ancestor has square corners and Qt's own scissor
     // already handles it. Subclasses need it to mask their own content.
@@ -146,6 +150,8 @@ private:
     // inset ones. Rebuilt when the list changes; the shapes are recomputed every pass
     // because they depend on the size.
     void updateShadows(QSGNode *root);
+    // The CSS outline: a ring outside the border box that takes no space in layout.
+    void updateOutline(QSGNode *root);
     std::vector<ShadowState> shadowStates() const;
     // backgroundImage: one node per gradient, between the background and the content.
     void updateGradients(QSGNode *root);
@@ -170,6 +176,14 @@ private:
     SharedViewEventEmitter eventEmitter_;
     Tag tag_{};
     QMarginsF contentInsets_;
+    // hitSlop widens the area that counts as a press without changing the layout, which is
+    // how a small control stays easy to hit.
+    QMarginsF hitSlop_;
+    QColor outlineColor_;
+    qreal outlineWidth_{0};
+    qreal outlineOffset_{0};
+    QSGGeometryNode *outlineNode_{nullptr};
+    WebOSDecorationMaterial *outlineMaterial_{nullptr};
     QPointF lastTouchPoint_;
     // Whether a touch is in flight. Qt releases the implicit grab after an ordinary
     // release too, so ungrab alone is not evidence that anything needs cancelling.

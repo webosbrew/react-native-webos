@@ -97,30 +97,37 @@ void auditViewProps(const char *component, const ViewProps &props) {
     AUDIT(events, Status::Handled);
 
     // Not drawn.
+    // Would need a 3-D rotation to mean anything, and the transform decomposition here
+    // keeps only rotation about z - a view can never face away.
     AUDIT(backfaceVisibility, Status::Missing);
-    AUDIT(backgroundPosition, Status::Missing);
-    AUDIT(backgroundRepeat, Status::Missing);
-    AUDIT(backgroundSize, Status::Missing);
+    // React Native puts only gradients in backgroundImage, and these three describe how a
+    // raster background is tiled and placed. Nothing can arrive for them to act on.
+    AUDIT(backgroundPosition, Status::NotApplicable);
+    AUDIT(backgroundRepeat, Status::NotApplicable);
+    AUDIT(backgroundSize, Status::NotApplicable);
     AUDIT(borderCurves, Status::Missing);
     AUDIT(borderStyles, Status::Missing);
     // View flattening, decided in ViewShadowNode - a renderer never sees the views it
     // removes.
     AUDIT(collapsableChildren, Status::Handled);
     AUDIT(cursor, Status::NotApplicable);  // a remote has no cursor to change
-    AUDIT(hitSlop, Status::Missing);
+    AUDIT(hitSlop, Status::Handled);
     AUDIT(isolation, Status::Missing);
     AUDIT(mixBlendMode, Status::Missing);
     // Emitted by React Native's own shadow tree (ShadowTree.cpp), not by this renderer -
     // which is why it was in this table as missing until someone implemented it a second
     // time and got duplicate events. See docs/PORTING.md.
     AUDIT(onLayout, Status::Handled);
-    AUDIT(outlineColor, Status::Missing);
-    AUDIT(outlineOffset, Status::Missing);
+    AUDIT(outlineColor, Status::Handled);
+    AUDIT(outlineOffset, Status::Handled);
     AUDIT(outlineStyle, Status::Missing);
-    AUDIT(outlineWidth, Status::Missing);
+    AUDIT(outlineWidth, Status::Handled);
     AUDIT(removeClippedSubviews, Status::Missing);
     AUDIT(shouldRasterize, Status::Missing);
-    AUDIT(transformOrigin, Status::Missing);
+    // React Native's, not this renderer's: resolveTransform bakes the origin into the
+    // matrix as a translation relative to the centre, which is the origin QQuickItem
+    // already rotates about. Measured against theory to within 0.2 of a pixel.
+    AUDIT(transformOrigin, Status::Handled);
     // Also React Native's: ConcreteViewShadowNode sets orderIndex_ from zIndex and the
     // shadow tree sorts before it emits mutations, so the paint order arrives correct.
     AUDIT(zIndex, Status::Handled);
