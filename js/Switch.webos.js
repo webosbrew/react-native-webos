@@ -14,6 +14,8 @@
 import * as React from 'react';
 import {Animated, Pressable, View} from 'react-native';
 
+import {colors} from './theme.webos';
+
 const TRACK_WIDTH = 84;
 const TRACK_HEIGHT = 44;
 const THUMB = 34;
@@ -40,8 +42,8 @@ export default function Switch({
         }).start();
     }, [value, position]);
 
-    const onTrack = trackColor?.true ?? '#41cd52';
-    const offTrack = trackColor?.false ?? ios_backgroundColor ?? '#30363d';
+    const onTrack = trackColor?.true ?? colors.toggleTrackActive;
+    const offTrack = trackColor?.false ?? ios_backgroundColor ?? colors.toggleTrack;
 
     return (
         <Pressable
@@ -62,7 +64,7 @@ export default function Switch({
                     // there is no pointer here and focus is the only thing that says which
                     // control a press will reach.
                     borderWidth: 2,
-                    borderColor: focused ? '#ffffff' : 'transparent',
+                    borderColor: focused ? colors.focusSurface : 'transparent',
                     justifyContent: 'center',
                 },
                 style,
@@ -73,7 +75,7 @@ export default function Switch({
                     width: THUMB,
                     height: THUMB,
                     borderRadius: THUMB / 2,
-                    backgroundColor: thumbColor ?? '#ffffff',
+                    backgroundColor: thumbColor ?? colors.toggleThumb,
                     transform: [
                         {
                             translateX: position.interpolate({

@@ -12,11 +12,13 @@
 import * as React from 'react';
 import {Animated, Easing, View} from 'react-native';
 
+import {colors} from './theme.webos';
+
 const SIZES = {small: 24, large: 44};
 
 export default function ActivityIndicator({
     animating = true,
-    color = '#c9d1d9',
+    color = colors.foregroundSub,
     size = 'small',
     hidesWhenStopped = true,
     style,

@@ -22,6 +22,8 @@
 import * as React from 'react';
 import {Pressable, Text, View} from 'react-native';
 
+import {colors, radius} from './theme.webos';
+
 // Module state, because Alert.alert is imperative and can be called from anywhere - an
 // event handler, a promise rejection, a native event - with no component in sight.
 let show = null;
@@ -80,14 +82,14 @@ function Button({button, onDone}) {
             }}
             style={{
                 minWidth: 200, height: 68, paddingLeft: 28, paddingRight: 28,
-                marginLeft: 12, borderRadius: 10, borderWidth: 2, justifyContent: 'center',
-                borderColor: focused ? '#ffffff' : '#30363d',
-                backgroundColor: focused ? '#1f6feb' : '#21262d',
+                marginLeft: 12, borderRadius: radius.control, borderWidth: 2, justifyContent: 'center',
+                borderColor: focused ? colors.focusSurface : 'transparent',
+                backgroundColor: focused ? colors.focusSurface : colors.popupSurface,
             }}>
             <Text
                 style={{
                     fontSize: 24, textAlign: 'center',
-                    color: destructive ? '#f85149' : '#ffffff',
+                    color: destructive ? colors.error : focused ? colors.onFocusSurface : colors.onPopupSurface,
                 }}>
                 {button.text ?? 'OK'}
             </Text>
@@ -127,23 +129,23 @@ export function AlertHost() {
             collapsable={false}
             style={{
                 position: 'absolute', left: 0, top: 0, right: 0, bottom: 0,
-                backgroundColor: 'rgba(1, 4, 9, 0.72)',
+                backgroundColor: 'rgba(0, 0, 0, 0.72)',
                 alignItems: 'center', justifyContent: 'center',
             }}>
             <View
                 style={{
                     minWidth: 760, maxWidth: 1200, paddingLeft: 44, paddingRight: 44,
                     paddingTop: 36, paddingBottom: 32,
-                    borderRadius: 16, borderWidth: 1, borderColor: '#30363d',
-                    backgroundColor: '#161b22',
+                    borderRadius: radius.popup,
+                    backgroundColor: colors.popupBackground,
                 }}>
                 {current.title ? (
-                    <Text style={{fontSize: 34, color: '#ffffff', marginBottom: 12}}>
+                    <Text style={{fontSize: 34, color: colors.onPopup, marginBottom: 12}}>
                         {current.title}
                     </Text>
                 ) : null}
                 {current.message ? (
-                    <Text style={{fontSize: 24, color: '#c9d1d9', marginBottom: 28}}>
+                    <Text style={{fontSize: 24, color: colors.onPopupSub, marginBottom: 28}}>
                         {current.message}
                     </Text>
                 ) : null}

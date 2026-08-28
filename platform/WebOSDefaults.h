@@ -24,6 +24,12 @@
  * what this port renders at. A 4K surface would want doubling, and nothing here does that
  * yet.
  *
+ * THE OTHER HALF. js/theme.webos.js holds the same palette for the widgets built in
+ * JavaScript - Switch, ActivityIndicator, Alert. The split is not arbitrary: a default that
+ * changes LAYOUT has to be a style, because Yoga only sees what JavaScript sends it, while
+ * one that only changes PAINT can stay here. Both files quote the same Limestone tokens, so
+ * a value changed in one should be changed in the other.
+ *
  * BORROWED vs CHOSEN. Every value says where it came from. "Limestone" and "Sandstone" are
  * measured. "Chosen" is this port's own, and each says why - usually because a web layout
  * gets an answer from CSS that Yoga has to be told instead.
