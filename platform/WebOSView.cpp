@@ -207,10 +207,23 @@ void WebOSView::applyLayoutMetrics(const LayoutMetrics &layoutMetrics) {
 }
 
 void WebOSView::applyProps(const ViewProps &props) {
-    const QColor color = toQColor(props.backgroundColor);
-    const BorderMetrics borders = props.resolveBorderMetrics(
+    // Unset, not transparent: SharedColor is falsy when the app said nothing, which is
+    // what lets a control supply its own look without overriding an app that deliberately
+    // asked for transparent. See defaultBackgroundColor().
+    const QColor color =
+            props.backgroundColor ? toQColor(props.backgroundColor) : defaultBackgroundColor();
+    BorderMetrics borders = props.resolveBorderMetrics(
             LayoutMetrics{.frame = {.origin = {}, .size = {static_cast<Float>(width()),
                                                            static_cast<Float>(height())}}});
+    // Same rule for the corners, and only when every one of them is unset - an app that
+    // rounds three corners and squares the fourth meant it.
+    if (const float fallbackRadius = defaultBorderRadius();
+        fallbackRadius > 0 && !anyBorderRadius(borders.borderRadii)) {
+        borders.borderRadii.topLeft = {fallbackRadius, fallbackRadius};
+        borders.borderRadii.topRight = {fallbackRadius, fallbackRadius};
+        borders.borderRadii.bottomLeft = {fallbackRadius, fallbackRadius};
+        borders.borderRadii.bottomRight = {fallbackRadius, fallbackRadius};
+    }
 
     // Any of it changes the shape descendants are masked to: effectiveClip() takes the
     // PADDING box, so the widths matter as much as the radii.

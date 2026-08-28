@@ -1,6 +1,14 @@
 #include "TextInputComponent.h"
 
+#include <react/renderer/core/LayoutConstraints.h>
 #include <react/renderer/core/ValueFactory.h>
+
+#include <QtGui/QFontMetricsF>
+
+#include "TextSupport.h"
+#include "WebOSDefaults.h"
+
+#include <algorithm>
 
 namespace facebook::react {
 
@@ -33,6 +41,51 @@ void WebOSTextInputEventEmitter::onEndEditing(const std::string &text) const {
 
 void WebOSTextInputEventEmitter::onSubmitEditing(const std::string &text) const {
     dispatchEvent("submitEditing", payloadWithText(text));
+}
+
+
+// How big an input wants to be when nothing has said otherwise.
+//
+// Measured the same way the text itself is measured - through TextSupport, so that the
+// size Yoga is told and the glyphs WebOSTextInputView draws come from one font - and then
+// held to Sandstone's own input metrics, which is what makes an unstyled field here look
+// like an unstyled field everywhere else on the television.
+//
+// The placeholder is measured when there is no text, because that is what will be on
+// screen, and a field that grows the moment someone types is worse than one that starts
+// the right size.
+Size WebOSTextInputShadowNode::measureContent(
+        const LayoutContext & /*layoutContext*/,
+        const LayoutConstraints &layoutConstraints) const {
+    namespace defaults = webos::defaults;
+    const auto &props = getConcreteProps();
+
+    const QFont font = webos::fontFor(props.textAttributes, defaults::kFontSizeBody);
+    const QFontMetricsF metrics(font);
+
+    const std::string &shown = props.text.empty() ? props.placeholder : props.text;
+    const QString text = QString::fromStdString(shown);
+
+    // boundingRect rather than advance: an advance is where the NEXT glyph starts, which
+    // clips an italic or a script face whose last glyph leans past it.
+    const qreal textWidth = text.isEmpty() ? 0 : metrics.boundingRect(text).width();
+
+    // Multiline grows with its lines; a single line is one line however long the text is.
+    // The same place WebOSTextInputView reads it from, so that the size Yoga is given and
+    // the number of lines actually drawn cannot disagree.
+    const int requested = static_cast<int>(props.paragraphAttributes.maximumNumberOfLines);
+    const int lines = props.multiline ? std::max(1, requested) : 1;
+    const qreal textHeight = metrics.height() * lines;
+
+    // Sandstone's InputField is 3.5rem tall with .625rem of padding either side, and its
+    // height is a floor rather than the answer: a font larger than the default has to
+    // still fit. See WebOSDefaults.h for where these come from.
+    const Float width = static_cast<Float>(
+            std::max<qreal>(textWidth + 2 * defaults::kInputPaddingX, defaults::kInputMinWidth));
+    const Float height = static_cast<Float>(
+            std::max<qreal>(textHeight, defaults::kInputHeight));
+
+    return layoutConstraints.clamp({.width = width, .height = height});
 }
 
 }  // namespace facebook::react

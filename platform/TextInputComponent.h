@@ -35,9 +35,31 @@ public:
     void onSubmitEditing(const std::string &text) const;
 };
 
-using WebOSTextInputShadowNode =
-        ConcreteViewShadowNode<WebOSTextInputComponentName, BaseTextInputProps,
-                               WebOSTextInputEventEmitter>;
+// A shadow node rather than an alias, because a text input has to MEASURE ITSELF.
+//
+// This was the difference between an unstyled <TextInput /> here and one on iOS or
+// Android: theirs report an intrinsic size from the text and the font, ours was a plain
+// ConcreteViewShadowNode with no measureContent, so Yoga had nothing to go on and gave it
+// 0x0. An app that set no height got a control two pixels wide - present, focusable, and
+// invisible.
+class WebOSTextInputShadowNode final
+    : public ConcreteViewShadowNode<WebOSTextInputComponentName, BaseTextInputProps,
+                                    WebOSTextInputEventEmitter> {
+public:
+    using ConcreteViewShadowNode::ConcreteViewShadowNode;
+
+    static ShadowNodeTraits BaseTraits() {
+        auto traits = ConcreteViewShadowNode::BaseTraits();
+        // Measurable, and a leaf: the text is drawn by the renderer, not by child nodes,
+        // so Yoga must ask rather than descend.
+        traits.set(ShadowNodeTraits::Trait::LeafYogaNode);
+        traits.set(ShadowNodeTraits::Trait::MeasurableYogaNode);
+        return traits;
+    }
+
+    Size measureContent(const LayoutContext &layoutContext,
+                        const LayoutConstraints &layoutConstraints) const override;
+};
 
 using WebOSTextInputComponentDescriptor = ConcreteComponentDescriptor<WebOSTextInputShadowNode>;
 

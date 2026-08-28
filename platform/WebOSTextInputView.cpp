@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "TextSupport.h"
+#include "WebOSDefaults.h"
 
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
@@ -17,6 +18,8 @@
 #include <react/renderer/graphics/ColorComponents.h>
 
 namespace facebook::react::webos {
+
+namespace defaults = facebook::react::webos::defaults;
 
 namespace {
 
@@ -38,11 +41,19 @@ WebOSTextInputView::WebOSTextInputView(QQuickItem *parent) : WebOSView(parent) {
     setActiveFocusOnTab(true);
 }
 
+QColor WebOSTextInputView::defaultBackgroundColor() const {
+    return defaults::kSurface;
+}
+
+float WebOSTextInputView::defaultBorderRadius() const {
+    return defaults::kInputRadius;
+}
+
 void WebOSTextInputView::applyTextInputProps(const BaseTextInputProps &props) {
     placeholder_ = QString::fromStdString(props.placeholder);
-    placeholderColor_ = toQColor(props.placeholderTextColor, QColor(QStringLiteral("#6e7681")));
+    placeholderColor_ = toQColor(props.placeholderTextColor, defaults::kForegroundDim);
     textAttributes_ = props.textAttributes;
-    textColor_ = toQColor(props.textAttributes.foregroundColor, QColor(QStringLiteral("#ffffff")));
+    textColor_ = toQColor(props.textAttributes.foregroundColor, defaults::kForeground);
     // secureTextEntry is not in the shared props - it is one of the things each platform's
     // own class adds - so a password field shows its characters until this platform grows
     // its own prop for it.
@@ -148,7 +159,7 @@ void WebOSTextInputView::buildLayout(QTextLayout &layout, qreal contentWidth) co
 int WebOSTextInputView::caretLineDelta(int delta) const {
     const QMarginsF &insets = contentInsets();
     const qreal contentWidth = std::max(0.0, width() - insets.left() - insets.right());
-    QTextLayout layout(displayText(), fontFor(textAttributes_));
+    QTextLayout layout(displayText(), fontFor(textAttributes_, defaults::kFontSizeBody));
     buildLayout(layout, contentWidth);
     if (layout.lineCount() == 0) {
         return caret_;
@@ -445,7 +456,10 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
 
         const QString shown = displayText();
         const bool isPlaceholder = (text_ + preedit_).isEmpty();
-        QFont font = fontFor(textAttributes_);
+        // Sandstone sets an input's text at 1.25rem, where React Native's cross-platform
+        // default is 14 - a size chosen for a phone held at arm's length. The same number
+        // is used to measure the field, in WebOSTextInputShadowNode::measureContent.
+        QFont font = fontFor(textAttributes_, defaults::kFontSizeBody);
         painter.setFont(font);
         painter.setPen(isPlaceholder ? placeholderColor_ : textColor_);
 
@@ -454,7 +468,14 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
         // centred in the whole frame, so a field with any horizontal padding had its text
         // against the border and a field with uneven vertical padding had it off centre -
         // which is what RNTester's search box looked like.
-        const QMarginsF &insets = contentInsets();
+        // Sandstone's InputField carries .625rem either side. An app that sets its own
+        // padding gets that instead; this only fills the gap where there is none, so the
+        // text does not sit against the border of the box drawn behind it.
+        QMarginsF insets = contentInsets();
+        if (insets.left() <= 0 && insets.right() <= 0) {
+            insets.setLeft(defaults::kInputPaddingX);
+            insets.setRight(defaults::kInputPaddingX);
+        }
         const qreal contentLeft = insets.left();
         const qreal contentTop = insets.top();
         const qreal contentWidth = std::max(0.0, width() - insets.left() - insets.right());

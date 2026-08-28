@@ -28,7 +28,7 @@ QString toQString(const AttributedString &attributedString) {
     return text;
 }
 
-QFont fontFor(const TextAttributes &textAttributes) {
+QFont fontFor(const TextAttributes &textAttributes, float defaultPixelSize) {
     QFont font;
     if (!textAttributes.fontFamily.empty()) {
         font.setFamily(QString::fromStdString(textAttributes.fontFamily));
@@ -36,7 +36,7 @@ QFont fontFor(const TextAttributes &textAttributes) {
 
     // Pixels, not points: React Native sizes are device-independent pixels, and a TV
     // renders at 1:1. setPointSize would scale them by the display's DPI.
-    float fontSize = isSet(textAttributes.fontSize) ? textAttributes.fontSize : kDefaultFontSize;
+    float fontSize = isSet(textAttributes.fontSize) ? textAttributes.fontSize : defaultPixelSize;
     if (isSet(textAttributes.fontSizeMultiplier) && textAttributes.fontSizeMultiplier > 0) {
         fontSize *= textAttributes.fontSizeMultiplier;
     }

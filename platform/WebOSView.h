@@ -106,6 +106,19 @@ protected:
     // already handles it. Subclasses need it to mask their own content.
     bool effectiveClip(RoundedRect &out) const;
 
+    // What this control looks like when the app has said nothing.
+    //
+    // A plain <View> is transparent and square, which is right - it is a box, not a
+    // control. A <TextInput> is not: on iOS and Android an unstyled one is a visible,
+    // sized, usable field because the OS supplies one, and here nobody does. So each view
+    // that IS a control answers for itself, and the answer is read at the point the prop
+    // would have been read - never written back into the props object, because
+    // RN_WEBOS_PROPS tells "the app set this" from "we defaulted it" by diffing against a
+    // default-constructed ViewProps, and baking ours in would make the audit report this
+    // port's own choices as app intent.
+    virtual QColor defaultBackgroundColor() const { return QColor(Qt::transparent); }
+    virtual float defaultBorderRadius() const { return 0.0f; }
+
     // The blend mode this view's own drawing composites with: its own mixBlendMode, or the
     // nearest ancestor's, since CSS blends an element's whole subtree and not just the
     // element. The walk stops at `isolation: isolate`, which is the containing half of what

@@ -26,7 +26,13 @@ QString toQString(const AttributedString &attributedString);
 // The font one fragment asks for. fontFamily is passed to Qt's matcher, which falls back
 // to the system font when the TV has nothing by that name - the usual case, since a TV
 // ships few fonts and a React Native app names iOS or Android ones.
-QFont fontFor(const TextAttributes &textAttributes);
+// `defaultPixelSize` is what a fragment with no fontSize of its own gets. It is a
+// parameter rather than a constant because a control and a paragraph want different
+// answers - Sandstone sets an input's text at 1.25rem where React Native's cross-platform
+// default is 14 - and because the size Yoga is told and the glyphs drawn must come from
+// one number. See WebOSDefaults.h.
+QFont fontFor(const TextAttributes &textAttributes,
+              float defaultPixelSize = kDefaultFontSize);
 
 // Per-fragment formats, as character ranges over the string toQString built.
 QVector<QTextLayout::FormatRange> formatsFor(const AttributedString &attributedString);

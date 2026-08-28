@@ -39,6 +39,12 @@ public:
     bool handleFocusKey(const std::string &key) override;
 
 protected:
+    // Sandstone's InputField: a #4c5059 body with a .25rem corner. Without these an
+    // unstyled input is a transparent rectangle with a placeholder floating in it, which
+    // is not what an unstyled input looks like anywhere else.
+    QColor defaultBackgroundColor() const override;
+    float defaultBorderRadius() const override;
+
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
     void inputMethodEvent(QInputMethodEvent *event) override;
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
