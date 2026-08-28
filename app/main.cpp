@@ -23,6 +23,8 @@
 #include "webos_shell.h"
 
 #include <signal.h>
+
+#include "CrashHandler.h"
 #include <string.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -42,48 +44,13 @@ QString bundlePath(const QString &fileName) {
 
 namespace {
 
-// A crash on a television is a fault dialog and a gzipped core file nobody can read. This
-// prints what addr2line needs instead: the faulting address, the link register - which
-// names the caller when the pc is garbage - and where each library was loaded.
-void reportCrash(int signalNumber, siginfo_t *info, void *rawContext) {
-    auto *context = static_cast<ucontext_t *>(rawContext);
-    fprintf(stderr, "\nsignal %d at %p\n", signalNumber, info->si_addr);
-#if defined(__arm__)
-    fprintf(stderr, "  pc = 0x%lx\n  lr = 0x%lx\n  sp = 0x%lx\n",
-            static_cast<unsigned long>(context->uc_mcontext.arm_pc),
-            static_cast<unsigned long>(context->uc_mcontext.arm_lr),
-            static_cast<unsigned long>(context->uc_mcontext.arm_sp));
-#endif
-    if (FILE *maps = fopen("/proc/self/maps", "r")) {
-        char line[512];
-        while (fgets(line, sizeof(line), maps) != nullptr) {
-            if (strstr(line, "r-xp") != nullptr) {
-                fputs(line, stderr);
-            }
-        }
-        fclose(maps);
-    }
-    std::fflush(nullptr);
-    _exit(1);
-}
-
-void installCrashHandler() {
-    struct sigaction action {};
-    action.sa_sigaction = &reportCrash;
-    action.sa_flags = SA_SIGINFO;
-    sigaction(SIGSEGV, &action, nullptr);
-    sigaction(SIGBUS, &action, nullptr);
-    sigaction(SIGILL, &action, nullptr);
-    sigaction(SIGABRT, &action, nullptr);
-}
-
 }  // namespace
 
 int main(int argc, char *argv[]) {
     // First statement: the clock everything below is reported against.
     facebook::react::webos::processStart();
 
-    installCrashHandler();
+    facebook::react::webos::installCrashHandler();
     // SAM gives a native app no console: stdout and stderr go nowhere, and an app that
     // fails at startup does so silently. Everything printed - React Native's own glog
     // output included - goes to a file instead, which is the only way to see why.

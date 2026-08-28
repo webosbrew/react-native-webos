@@ -2089,6 +2089,37 @@ Saying so matters because the three categories imply different actions: `Missing
 `Unreachable` is a note, `NotApplicable` is a decision already made. RNTester's report is
 now three lines - one of each.
 
+## A crash that names itself
+
+The handler printed pc, lr and the memory maps, and every crash in this port was diagnosed
+by working out the offsets from those by hand. That arithmetic is the part people get wrong,
+and it is the part a machine should do.
+
+It prints a backtrace now, each frame as `module+0xoffset` - the form `addr2line` takes
+directly:
+
+    arm-webos-linux-gnueabi-addr2line -f -C -e build/app/rn-example 0x6d8c62
+
+**`_Unwind_Backtrace`, not `backtrace(3)` and not libunwind.** It lives in libgcc, which is
+already linked, and reads the same `.ARM.exidx` tables the C++ exception machinery uses - so
+it works at `-O2` with no frame pointers, which is exactly the build that crashes.
+`backtrace(3)` on armv7 without frame pointers returns one or two frames and stops.
+libunwind is on the television but is another dependency for no gain.
+
+The unwinder cannot always cross the signal trampoline back into the faulting function,
+which is why pc and lr are still printed separately: between the three, the frame that
+actually failed is always named. The maps are still printed too, because a frame the
+unwinder could not attribute is still findable by hand, and a corrupted stack produces no
+backtrace at all.
+
+`dladdr` needs libdl on this television - glibc kept it there until 2.34 and the set is on
+2.12 - so `CMAKE_DL_LIBS` is now linked.
+
+**The handler is shared with the host target**, which gained `--crash <ms>`. That is not a
+convenience: it is the only way to know the unwinder works without crashing a television on
+purpose, and it is how the output above was checked. `addr2line` on the deliberate fault
+resolves to `host/main.cpp:158`, which is the line that dereferences the null pointer.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

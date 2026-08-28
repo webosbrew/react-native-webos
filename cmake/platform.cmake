@@ -94,6 +94,7 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSGradientMaterial.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSColorFilter.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/PropAudit.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/CrashHandler.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSImageMaterial.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/Networking.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ImageLoader.cpp"

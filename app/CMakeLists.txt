@@ -14,7 +14,10 @@ target_link_libraries(rn-example PRIVATE
         react_webos_qt
         react_webos_platform
         ${RN_WEBOS_LIBS}
-        qt5-tv)
+        qt5-tv
+        # dladdr, which turns a crash backtrace into module+offset that addr2line takes
+        # directly. glibc keeps it in libdl until 2.34, and the television is on 2.12.
+        ${CMAKE_DL_LIBS})
 
 # The stubs are a link-time fiction, so no RPATH may point at them. lib/ is where the ipk
 # puts what it does ship, and $ORIGIN is resolved by the loader at startup.
@@ -87,7 +90,8 @@ target_link_libraries(rn-official PRIVATE
         react_webos_qt
         react_webos_platform
         ${RN_WEBOS_LIBS}
-        qt5-tv)
+        qt5-tv
+        ${CMAKE_DL_LIBS})
 
 set_target_properties(rn-official PROPERTIES
         SKIP_BUILD_RPATH TRUE

@@ -22,6 +22,8 @@
 #include <QtCore/QCommandLineParser>
 #include <QtCore/QTimer>
 #include <QtCore/QMap>
+#include "CrashHandler.h"
+
 #include <QtGui/QImage>
 #include <QtCore/QFileInfo>
 #include <QtGui/QGuiApplication>
@@ -34,6 +36,11 @@
 #include <cstdio>
 
 int main(int argc, char *argv[]) {
+    // The same handler the television installs. A segfault on a desktop is no more
+    // legible by default, and sharing it is the only way to know the unwinder works
+    // without crashing a set on purpose.
+    facebook::react::webos::installCrashHandler();
+
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("rn-host"));
 
@@ -79,6 +86,11 @@ int main(int argc, char *argv[]) {
 
     // Clicking, for the same reason as --type: hitSlop and pointerEvents are rules about
     // where a press counts, and a screenshot cannot show where a press would have landed.
+    // Deliberate crash, so the backtrace can be checked without waiting for a real one.
+    const QCommandLineOption crashOption("crash", "Segfault after this many milliseconds.",
+                                         "ms");
+    parser.addOption(crashOption);
+
     const QCommandLineOption clickOption("click", "Click at x,y (repeatable).", "x,y");
     const QCommandLineOption clickAfterOption("click-after", "Milliseconds to wait first.",
                                               "ms", QStringLiteral("1500"));
@@ -139,6 +151,13 @@ int main(int argc, char *argv[]) {
     // The same surface name the television starts, so an app needs no host-specific entry.
     host.startSurface("WebOSExample", width, height);
     host.enableFastRefresh();
+
+    if (parser.isSet(crashOption)) {
+        QTimer::singleShot(parser.value(crashOption).toInt(), &window, [] {
+            volatile int *nowhere = nullptr;
+            *nowhere = 1;
+        });
+    }
 
     if (parser.isSet(clickOption)) {
         const QStringList points = parser.values(clickOption);
