@@ -81,14 +81,19 @@ function Button({button, onDone}) {
                 }
             }}
             style={{
-                minWidth: 200, height: 68, paddingLeft: 28, paddingRight: 28,
-                marginLeft: 12, borderRadius: radius.control, borderWidth: 2, justifyContent: 'center',
+                // Limestone's Button geometry, halved from UHD: height 132, min-width 300,
+                // h-padding 60, border-width 6, and @lime-component-spacing 36 between.
+                // The COLOURS are the popup set rather than the standard one, because a
+                // button inside an alert sits on a pale panel.
+                minWidth: 150, height: 66, paddingLeft: 30, paddingRight: 30,
+                marginLeft: 18, borderRadius: radius.control, borderWidth: 3,
+                justifyContent: 'center',
                 borderColor: focused ? colors.focusSurface : 'transparent',
                 backgroundColor: focused ? colors.focusSurface : colors.popupSurface,
             }}>
             <Text
                 style={{
-                    fontSize: 24, textAlign: 'center',
+                    fontSize: 30, textAlign: 'center', fontWeight: '600',
                     color: destructive ? colors.error : focused ? colors.onFocusSurface : colors.onPopupSurface,
                 }}>
                 {button.text ?? 'OK'}
@@ -134,18 +139,22 @@ export function AlertHost() {
             }}>
             <View
                 style={{
-                    minWidth: 760, maxWidth: 1200, paddingLeft: 44, paddingRight: 44,
-                    paddingTop: 36, paddingBottom: 32,
+                    // @lime-alert-overlay-width 1128 and -padding 90, halved.
+                    width: 564, paddingLeft: 45, paddingRight: 45,
+                    paddingTop: 45, paddingBottom: 45,
                     borderRadius: radius.popup,
                     backgroundColor: colors.popupBackground,
                 }}>
                 {current.title ? (
-                    <Text style={{fontSize: 34, color: colors.onPopup, marginBottom: 12}}>
+                    <Text style={{fontSize: 54, color: colors.onPopup, marginBottom: 12}}>
                         {current.title}
                     </Text>
                 ) : null}
+                {/* marginBottom is @lime-alert-overlay-buttons-margin-top, 72 halved. The
+                    message's own size is left alone: its variable resolves through a LESS
+                    #guide indirection that was not chased. */}
                 {current.message ? (
-                    <Text style={{fontSize: 24, color: colors.onPopupSub, marginBottom: 28}}>
+                    <Text style={{fontSize: 24, color: colors.onPopupSub, marginBottom: 36}}>
                         {current.message}
                     </Text>
                 ) : null}
