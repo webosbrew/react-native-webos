@@ -10,8 +10,8 @@
  * out of the batch that set it, those two turn some other colour, and this is the test the
  * state-restore in WebOSBlendMode.cpp exists to pass.
  */
-import React from 'react';
-import {Text, View} from 'react-native';
+import React, {useState} from 'react';
+import {Pressable, ScrollView, Text, View} from 'react-native';
 
 const MODES = [
   'normal', 'multiply', 'screen', 'overlay',
@@ -64,12 +64,43 @@ function Inherited() {
   );
 }
 
+// A mode set on a SCROLL VIEW, toggled at run time.
+//
+// Two things at once. A ScrollView parents its children to a plain QQuickItem rather than to
+// a React view, so the walk that tells descendants their inherited mode changed has to pass
+// straight through items that are not views - stopping there would skip the contents of
+// every scroll view in the tree. And plus-lighter is the one mode that needs no extension,
+// so this is testable on a desktop as well as on the set.
+function ScrollBlend() {
+  const [on, setOn] = useState(false);
+  return (
+    <Pressable onPress={() => setOn(v => !v)} style={{width: 200, alignItems: 'center'}}>
+      <View style={{width: 170, height: 90, flexDirection: 'row'}}>
+        <View style={{flex: 1, backgroundColor: '#202030'}} />
+        <View style={{flex: 1, backgroundColor: '#7080a0'}} />
+        <View style={{flex: 1, backgroundColor: '#e8e0d0'}} />
+        <ScrollView
+          style={{
+            position: 'absolute', left: 20, top: 15, width: 130, height: 60,
+            mixBlendMode: on ? 'plus-lighter' : 'normal',
+          }}>
+          <View style={{width: 130, height: 60, backgroundColor: '#e07020'}} />
+        </ScrollView>
+      </View>
+      <Text style={{color: '#ccc', fontSize: 14, marginTop: 4}}>
+        scroll view: {on ? 'plus-lighter' : 'normal'}
+      </Text>
+    </Pressable>
+  );
+}
+
 export default function App() {
   return (
     <View style={{flex: 1, backgroundColor: '#111', padding: 16}}>
       <View style={{flexDirection: 'row', flexWrap: 'wrap'}}>
         {MODES.map(m => <Swatch key={m} mode={m} />)}
         <Inherited />
+        <ScrollBlend />
       </View>
 
       {/* Drawn last, and deliberately unblended. Both must come out as themselves. */}

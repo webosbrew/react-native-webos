@@ -113,9 +113,36 @@ protected:
     // nothing above asked for anything, which is almost always.
     BlendMode effectiveBlendMode() const;
 
-    // Ask every descendant that inherits this view's mode to rebuild. Stops where the
-    // inheritance would.
+    // Ask every descendant that inherits this view's blend mode, or its clip shape, to
+    // rebuild. Each stops where its own inheritance stops.
+    //
+    // Both are needed because both are resolved by walking UP - effectiveBlendMode() and
+    // effectiveClip() - and then cached in a descendant's material. A descendant has no way
+    // to learn that the ancestor it resolved against has changed, so it has to be told.
     void invalidateSubtreeBlend();
+    void invalidateSubtreeClip();
+
+    // The walk both use. `endsInheritance` is asked about each descendant view and answers
+    // whether to go no deeper: that view resolves the inherited value to itself, so nothing
+    // below it changed.
+    //
+    // Descends through items that are NOT React views rather than stopping at them -
+    // WebOSScrollView parents its children to a plain QQuickItem, so stopping would skip
+    // the entire contents of every scroll view.
+    template <typename EndsInheritance>
+    static void invalidateFrom(QQuickItem *parent, EndsInheritance endsInheritance) {
+        for (QQuickItem *child : parent->childItems()) {
+            auto *view = dynamic_cast<WebOSView *>(child);
+            if (view == nullptr) {
+                invalidateFrom(child, endsInheritance);
+                continue;
+            }
+            view->update();
+            if (!endsInheritance(view)) {
+                invalidateFrom(child, endsInheritance);
+            }
+        }
+    }
     const BorderMetrics &borderMetrics() const { return borderMetrics_; }
     // The composed CSS colour filter for this view. Solid colours and gradient ramps are
     // filtered on the CPU; textures carry it into the shader.

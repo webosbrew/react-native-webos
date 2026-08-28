@@ -210,7 +210,11 @@ void WebOSView::applyProps(const ViewProps &props) {
             LayoutMetrics{.frame = {.origin = {}, .size = {static_cast<Float>(width()),
                                                            static_cast<Float>(height())}}});
 
-    if (color != backgroundColor_ || borders != borderMetrics_) {
+    // Any of it changes the shape descendants are masked to: effectiveClip() takes the
+    // PADDING box, so the widths matter as much as the radii.
+    const bool metricsChanged = borders != borderMetrics_;
+
+    if (color != backgroundColor_ || metricsChanged) {
         backgroundColor_ = color;
         borderMetrics_ = borders;
         backgroundDirty_ = true;
@@ -345,9 +349,19 @@ void WebOSView::applyProps(const ViewProps &props) {
     // rotation, where it is a scissor rectangle and costs nothing. Everything else is
     // masked in the fragment shader instead, by descendants asking this view for its
     // shape. See effectiveClip() below.
+    const bool wasClipping = clipsToBounds_;
     clipsToBounds_ = props.getClipsContentToBounds();
     const bool rotated = !qFuzzyIsNull(rotation());
     setClip(clipsToBounds_ && !anyBorderRadius(borderMetrics_.borderRadii) && !rotated);
+
+    // Descendants cached this view's shape when they resolved effectiveClip(), so they have
+    // to be asked again when it changes - when this view starts or stops clipping, and when
+    // it goes on clipping but to a different shape. Usually a geometry change comes with it
+    // and marks children dirty anyway, which is why this has never been visible; `overflow`
+    // toggled on its own, or a radius animated at a fixed size, is where it would be.
+    if (clipsToBounds_ != wasClipping || (clipsToBounds_ && metricsChanged)) {
+        invalidateSubtreeClip();
+    }
 
     // accessibilityViewIsModal: while this is mounted, focus stays inside it. On a
     // television that is the entirety of what modal means - there is no pointer to click
@@ -361,9 +375,7 @@ void WebOSView::applyProps(const ViewProps &props) {
         blendMode_ = props.mixBlendMode;
         isolates_ = props.isolation == Isolation::Isolate;
         // Descendants resolved their mode from this one and cached it in a material, so
-        // they have to be asked again. Nothing else inherited down this tree needs it: a
-        // clip change comes with a geometry change, which already marks children dirty,
-        // and a mode can change on its own.
+        // they have to be asked again.
         invalidateSubtreeBlend();
     }
 
@@ -824,15 +836,18 @@ void WebOSView::updateOutline(QSGNode *root) {
 }
 
 void WebOSView::invalidateSubtreeBlend() {
-    for (QQuickItem *child : childItems()) {
-        if (auto *view = dynamic_cast<WebOSView *>(child)) {
-            // An isolating child ends the inheritance, so nothing below it changed.
-            if (view->blendMode_ == BlendMode::Normal && !view->isolates_) {
-                view->invalidateSubtreeBlend();
-            }
-            view->update();
-        }
-    }
+    // A view with a mode of its own, or one that isolates, ends the inheritance.
+    invalidateFrom(this, [](const WebOSView *view) {
+        return view->blendMode_ != BlendMode::Normal || view->isolates_;
+    });
+}
+
+void WebOSView::invalidateSubtreeClip() {
+    // A clipping view ends it: everything below resolves effectiveClip() to that view and
+    // not to this one, so nothing below it changed. True even when the clipping view has
+    // square corners, where effectiveClip() answers "no shader mask" - that answer came
+    // from that view too.
+    invalidateFrom(this, [](const WebOSView *view) { return view->clipsToBounds_; });
 }
 
 BlendMode WebOSView::effectiveBlendMode() const {
