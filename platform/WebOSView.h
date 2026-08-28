@@ -78,6 +78,9 @@ public:
     // resting on a control nobody can see is a remote that appears to have stopped working.
     // isVisible() accounts for ancestors, so hiding a screen hides everything in it.
     bool isFocusable() const { return focusable_ && isVisible(); }
+    bool focusIsModal() const { return focusIsModal_; }
+    const QString &accessibilityLabel() const { return accessibilityLabel_; }
+    const QString &testId() const { return testId_; }
 
     // Offered a key before the focus manager acts on it. Returning true keeps the key: a
     // text field uses this to move its caret, and lets go at the ends so that the next
@@ -191,6 +194,13 @@ private:
     QPointF pressScenePoint_;
     bool draggingToScroll_{false};
     bool clipsToBounds_{false};
+    // accessibilityViewIsModal: focus must not leave this subtree while it is mounted -
+    // which on a television is the whole of what "modal" means, since focus is the pointer.
+    bool focusIsModal_{false};
+    // Debugging aids rather than behaviour: this television has a screen reader but no bus
+    // to publish an accessibility tree to, so these are what -p focusLog=1 prints.
+    QString accessibilityLabel_;
+    QString testId_;
     bool focusable_{false};
     bool focused_{false};
     bool nodeWasRebuilt_{false};

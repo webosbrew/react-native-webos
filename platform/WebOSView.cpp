@@ -349,6 +349,22 @@ void WebOSView::applyProps(const ViewProps &props) {
     const bool rotated = !qFuzzyIsNull(rotation());
     setClip(clipsToBounds_ && !anyBorderRadius(borderMetrics_.borderRadii) && !rotated);
 
+    // accessibilityViewIsModal: while this is mounted, focus stays inside it. On a
+    // television that is the entirety of what modal means - there is no pointer to click
+    // outside with, so a dialog that lets the remote wander behind it is simply broken.
+    focusIsModal_ = props.accessibilityViewIsModal;
+
+    // No accessibility bus to publish to: the television has a screen reader - the
+    // audioGuidance system setting is on by default - but it reads the system UI and web
+    // apps, and there is no AT-SPI and no Qt accessibility plugin on the set for a native
+    // app to speak through. So a label is a debugging aid here, printed by focusLog, and
+    // honesty about that is better than storing it and implying it is announced.
+    accessibilityLabel_ = QString::fromStdString(props.accessibilityLabel);
+    testId_ = QString::fromStdString(props.testId);
+    // objectName is what external tooling and Qt's own dumps read, so a testID set by an
+    // end-to-end test is visible from outside the process.
+    setObjectName(testId_);
+
     // Whether the remote can land here.
     //
     // `accessible` is React Native's cross-platform "this is an element a user interacts

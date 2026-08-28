@@ -2049,6 +2049,46 @@ is on screen is worse than one that gets no numbers at all.
 `isSelectable` is not implemented, for the same reason `<TextInput>` has no selection: a
 remote has no gesture for it.
 
+## Accessibility: a screen reader with no way in
+
+The television **has** a screen reader and it is on by default -
+`luna://com.webos.settingsservice/getSystemSettings` reports `audioGuidance: "on"`. What it
+does not have is any way for a native Qt application to speak to it: no `libatspi`, no Qt
+accessibility plugin on the set. LG's audio guidance reads the system UI and web apps, and a
+Qt app publishes no accessibility tree for it to read.
+
+So `accessibilityLabel`, `accessibilityHint`, `accessibilityValue`, `accessibilityActions`
+and the live-region props are stored and **not announced**, and the audit reports them as
+*unreachable* rather than missing. An app is right to set them; nothing here can deliver
+them. They are printed by `-p focusLog=1`, which makes them a debugging aid rather than a
+lie.
+
+**`accessibilityViewIsModal` is real behaviour, and it is focus behaviour.** On a television
+there is no pointer to click outside a dialog with, so "modal" means exactly one thing:
+focus does not leave. The first implementation only applied that where focus *settled*,
+which looked right and was not - an arrow key still walked out of the dialog, Enter pressed
+a button behind it, and the settle afterwards pulled focus back so the screenshot looked
+correct. **The press had already happened.** Containment belongs in the directional search
+itself.
+
+Innermost modal wins, so a dialog opened from a dialog keeps focus rather than handing it
+back.
+
+**`testID` becomes `objectName`**, so an end-to-end test or a Qt object dump can find a view
+from outside the process.
+
+### The audit grew a fourth status
+
+`Missing` and `NotApplicable` were not enough. A prop that React Native declares only in the
+Android branch of a view config, or one the television offers nothing to deliver, is neither
+"we could do this and have not" nor "meaningless here" - it is **unreachable**, and no work
+in this renderer changes that. `persistentScrollbar`, `fadeDuration`, `overlayColor`,
+`shouldNotifyLoadEvents` and the accessibility labels are all in that category.
+
+Saying so matters because the three categories imply different actions: `Missing` is a task,
+`Unreachable` is a note, `NotApplicable` is a decision already made. RNTester's report is
+now three lines - one of each.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

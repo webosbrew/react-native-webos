@@ -113,6 +113,27 @@ QQuickItem *FocusManager::topmostFocusBranch() const {
     return nullptr;
 }
 
+// The innermost mounted view that declares itself modal, if any. Innermost because a
+// modal opened from a modal should hold focus rather than handing it back.
+QQuickItem *FocusManager::modalFocusBranch() const {
+    QQuickItem *found = nullptr;
+    int bestDepth = -1;
+    for (const auto &[tag, view] : views_) {
+        if (view == nullptr || !view->focusIsModal() || !view->isVisible()) {
+            continue;
+        }
+        int depth = 0;
+        for (const QQuickItem *walk = view; walk != nullptr; walk = walk->parentItem()) {
+            ++depth;
+        }
+        if (depth > bestDepth) {
+            bestDepth = depth;
+            found = view;
+        }
+    }
+    return found;
+}
+
 void FocusManager::settleFocusAfterTransaction() {
     // The card underneath is not hidden. @react-navigation/stack only detaches inactive
     // screens on web, Android and Apple - CardStack.js decides that from Platform.OS - so
@@ -124,6 +145,13 @@ void FocusManager::settleFocusAfterTransaction() {
     // navigator: focus belongs in the frontmost branch that has anything focusable.
     // May be null, which means "nothing covers the screen" rather than "give up".
     QQuickItem *branch = topmostFocusBranch();
+
+    // A modal subtree wins over z-order: accessibilityViewIsModal says focus belongs
+    // inside it whatever else is mounted, and a <Modal> that lets the remote wander onto
+    // the screen behind it is worse than one that traps focus.
+    if (QQuickItem *modal = modalFocusBranch()) {
+        branch = modal;
+    }
 
     auto *focused = viewForTag(focusedTag_);
     if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
@@ -158,6 +186,11 @@ void FocusManager::settleFocusAfterTransaction() {
         for (const auto &[tag, view] : views_) {
             if (view->isFocusable()) {
                 const QRectF r = absoluteRect(view);
+                const QString label = view->testId().isEmpty() ? view->accessibilityLabel()
+                                                               : view->testId();
+                if (!label.isEmpty()) {
+                    fprintf(stderr, "[focus]   \"%s\"\n", qPrintable(label));
+                }
                 fprintf(stderr, "[focus]   focusable %d at %g,%g %gx%g under=%d\n",
                         static_cast<int>(tag), r.x(), r.y(), r.width(), r.height(),
                         isUnder(view, branch) ? 1 : 0);
@@ -223,10 +256,19 @@ Tag FocusManager::findInDirection(const std::string &key) const {
     const QRectF from = absoluteRect(current);
     const QPointF fromCenter = from.center();
 
+    // A modal subtree contains the search, not just where focus settles: without this an
+    // arrow key walks straight out of a dialog onto whatever is behind it, and the next
+    // Enter presses something the viewer cannot see. Settling afterwards would put focus
+    // back, which hides the bug rather than fixing it - the press has already happened.
+    const QQuickItem *modal = modalFocusBranch();
+
     Tag best = 0;
     qreal bestScore = std::numeric_limits<qreal>::max();
     for (const auto &[tag, view] : views_) {
         if (tag == focusedTag_ || !view->isFocusable()) {
+            continue;
+        }
+        if (modal != nullptr && !isUnder(view, modal)) {
             continue;
         }
         const QRectF rect = absoluteRect(view);

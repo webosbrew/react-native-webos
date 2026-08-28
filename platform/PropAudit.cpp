@@ -22,6 +22,12 @@ namespace {
 enum class Status {
     Handled,        // the renderer reads it
     Missing,        // it does not, and it should
+    // The prop cannot arrive or cannot be delivered, for a reason outside this renderer -
+    // React Native declares it only in a branch of a view config this platform does not
+    // take, or the television offers nothing to deliver it through. Distinct from Missing,
+    // because no amount of work here fixes it, and distinct from NotApplicable, because
+    // the prop is perfectly meaningful on a television and an app is right to set it.
+    Unreachable,
     NotApplicable,  // meaningless on a television, and saying so beats silence
 };
 
@@ -135,24 +141,24 @@ void auditViewProps(const char *component, const ViewProps &props) {
     // Accessibility. `accessible` is what makes an app navigable by remote, so it earns its
     // keep; the rest is unread.
     AUDIT(accessible, Status::Handled);
-    AUDIT(accessibilityActions, Status::Missing);
+    AUDIT(accessibilityActions, Status::Unreachable);
     AUDIT(accessibilityElementsHidden, Status::Handled);
-    AUDIT(accessibilityHint, Status::Missing);
-    AUDIT(accessibilityLabel, Status::Missing);
+    AUDIT(accessibilityHint, Status::Unreachable);
+    AUDIT(accessibilityLabel, Status::Unreachable);
     AUDIT(accessibilityLabelledBy, Status::Missing);
-    AUDIT(accessibilityLanguage, Status::Missing);
-    AUDIT(accessibilityLiveRegion, Status::Missing);
+    AUDIT(accessibilityLanguage, Status::Unreachable);
+    AUDIT(accessibilityLiveRegion, Status::Unreachable);
     AUDIT(accessibilityOrder, Status::Missing);
     AUDIT(accessibilityRole, Status::Handled);
     AUDIT(accessibilityState, Status::Handled);
-    AUDIT(accessibilityValue, Status::Missing);
-    AUDIT(accessibilityViewIsModal, Status::Missing);
+    AUDIT(accessibilityValue, Status::Unreachable);
+    AUDIT(accessibilityViewIsModal, Status::Handled);
     AUDIT(importantForAccessibility, Status::Handled);
-    AUDIT(onAccessibilityAction, Status::Missing);
+    AUDIT(onAccessibilityAction, Status::Unreachable);
     AUDIT(onAccessibilityEscape, Status::Missing);
     AUDIT(onAccessibilityTap, Status::Missing);
     AUDIT(role, Status::Missing);
-    AUDIT(testId, Status::Missing);
+    AUDIT(testId, Status::Handled);
     AUDIT(accessibilityIgnoresInvertColors, Status::NotApplicable);
     AUDIT(accessibilityLargeContentTitle, Status::NotApplicable);
     AUDIT(accessibilityRespondsToUserInteraction, Status::NotApplicable);
@@ -173,12 +179,12 @@ void auditImageProps(const char *component, const ImageProps &props) {
     AUDIT(defaultSource, Status::Handled);
     // Implemented, but Android-only in the view config so it never arrives here. Making
     // it live is a view-config change, not a renderer one.
-    AUDIT(fadeDuration, Status::NotApplicable);
-    AUDIT(loadingIndicatorSource, Status::NotApplicable);
-    AUDIT(overlayColor, Status::NotApplicable);
+    AUDIT(fadeDuration, Status::Unreachable);
+    AUDIT(loadingIndicatorSource, Status::Unreachable);
+    AUDIT(overlayColor, Status::Unreachable);
     // Android-only in React Native's view config, and this platform takes the iOS branch
     // where a renderer is expected to emit unconditionally - which it now does.
-    AUDIT(shouldNotifyLoadEvents, Status::NotApplicable);
+    AUDIT(shouldNotifyLoadEvents, Status::Unreachable);
     AUDIT(internal_analyticTag, Status::NotApplicable);
     AUDIT(progressiveRenderingEnabled, Status::NotApplicable);
     AUDIT(resizeMethod, Status::NotApplicable);
@@ -246,7 +252,7 @@ void auditScrollViewProps(const char *component, const ScrollViewProps &props) {
     AUDIT(pagingEnabled, Status::Missing);
     // Android-only in React Native's own view config, and this platform falls to the iOS
     // branch - so it never reaches C++ and the indicators fade, as they do on iOS.
-    AUDIT(persistentScrollbar, Status::NotApplicable);
+    AUDIT(persistentScrollbar, Status::Unreachable);
     AUDIT(scrollEnabled, Status::Handled);
     AUDIT(scrollEventThrottle, Status::Handled);
     AUDIT(scrollIndicatorInsets, Status::Handled);
@@ -286,6 +292,9 @@ void reportPropAudit() {
 
     fprintf(stderr, "\n[props] %d set by the app and not implemented",
             counts[Status::Missing]);
+    if (counts[Status::Unreachable] > 0) {
+        fprintf(stderr, ", %d that cannot reach this platform", counts[Status::Unreachable]);
+    }
     if (counts[Status::NotApplicable] > 0) {
         fprintf(stderr, ", %d not applicable to this platform",
                 counts[Status::NotApplicable]);
@@ -293,9 +302,17 @@ void reportPropAudit() {
     fprintf(stderr, "\n");
 
     for (const Finding &finding : findings()) {
-        const char *note = finding.status == Status::NotApplicable
-                                   ? " (not applicable on a television)"
-                                   : "";
+        const char *note = "";
+        switch (finding.status) {
+            case Status::NotApplicable:
+                note = " (not applicable on a television)";
+                break;
+            case Status::Unreachable:
+                note = " (cannot reach this platform)";
+                break;
+            default:
+                break;
+        }
         fprintf(stderr, "[props] %s: %s%s\n", finding.component.c_str(),
                 finding.prop.c_str(), note);
     }

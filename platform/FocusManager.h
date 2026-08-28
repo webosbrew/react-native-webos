@@ -73,6 +73,8 @@ private:
     void focus(Tag tag);
     // Scrolls whatever containers are needed so that a newly focused view is on screen.
     static void revealInAncestors(WebOSView *view);
+    // The innermost view declaring accessibilityViewIsModal, which focus must stay inside.
+    QQuickItem *modalFocusBranch() const;
     void activate();
     WebOSView *viewForTag(Tag tag) const;
     // Absolute rectangle, since views are positioned relative to their parents.
