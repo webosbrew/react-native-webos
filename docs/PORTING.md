@@ -1928,9 +1928,49 @@ it is 5.3.1, and what remains below that is five symbols on 3.4.0 through 4.10.0
 `QRunnable`'s typeinfo and destructor, `QQuickWindow::createRectangleNode`,
 `QTextLayout::setFormats` and `QNetworkAccessManager::sendCustomRequest`.
 
+All five have since been paid off; the floor is **webOS 3.4.0**. See "How the floor reached
+webOS 3.4.0" below.
+
 Worth noticing how that happened: nobody set out to lower the floor. Fixing the caret
 properly happened to remove a dependency, and the verify target is what noticed. Running it
 after every change is what turns that into a result rather than a coincidence.
+
+### How the floor reached webOS 3.4.0
+
+Two more passes, both driven by the dumps rather than by hardware - the pre-webOS-6 sets in
+this drawer have not answered in months, so the only honest instrument was static.
+
+**5.3.1 to 4.4.2** was one symbol: `QQuickWindow::createRectangleNode`, Qt 5.8, and the only
+Qt Quick call in the whole ipk that 3.4.0 through 4.10.0 lack. `makeRectangleNode()` and
+`setRectangleNode()` in `WebOSView` build the same `QSGGeometryNode` with a
+`QSGFlatColorMaterial` by hand, both Qt 5.0. Two smaller debts went with it: `libatomic.so.1`
+is now shipped, and `Networking` uses the Qt 5.0 `QIODevice` overload of `sendCustomRequest`
+rather than the 5.8 `QByteArray` one.
+
+**4.4.2 to 3.4.0** was the remaining three, and they turned out to be one story. All three
+appear in the dumps from Qt 5.6 onward and are absent on 5.4.1 and older:
+
+- `QTextLayout::setFormats` arrived in 5.6. `setAdditionalFormats` does the same job, takes
+  a `QList` instead of a `QVector`, is deprecated rather than removed in the 5.15 headers
+  this compiles against, and is exported by **every** webOS release back to Qt 5.0.0.
+  `TextSupport::applyFormats` is the one place that call now lives.
+- `QRunnable`'s typeinfo and destructor were never a Qt version floor in the usual sense.
+  Before 5.6 the destructor was *inline* in `qrunnable.h`, so every user emitted the vtable
+  and typeinfo into its own object file and libQt5Core exported neither. 5.6 moved it out of
+  line. Compiling against 5.15 headers therefore imports two symbols that older firmware has
+  no reason to have. `ImageLoader.cpp` defines `QRunnable::~QRunnable()` and gets both back -
+  the destructor is the key function, so defining it emits the typeinfo too. That is exactly
+  what a build against those sets' own headers produced, which is what makes it a fix rather
+  than a trick.
+
+**A trap in reading the dumps.** Symbols in them carry a version suffix - `_ZTI9QRunnable`
+appears as `_ZTI9QRunnable@Qt_5`. An exact-match search finds nothing, on every release, and
+the obvious conclusion is that no firmware exports it and the verify target is wrong. Split
+on `@` before comparing.
+
+What is left below 3.4.0 is genuinely bigger: webOS 2.2.3 wants six more - `QSurfaceFormat::
+defaultFormat`, three QString helpers, `QSGSimpleTextureNode::setOwnsTexture`,
+`QTimer::singleShotImpl` - and webOS 1.x wants those plus the whole of QtMultimedia.
 
 ## The rest of TextInput, and a way to type at it
 
@@ -2399,10 +2439,13 @@ everything else - which makes a release with unrelated gaps look clean. It is no
 2.2.3 is missing thirteen symbols this port uses, 3.4.0 through 4.10.0 seven, and 5.3.1
 two. None of them is from the effects work; they are older debts, mostly Qt version
 floors - `QFontMetricsF::horizontalAdvance` wants Qt 5.11, `QImage::sizeInBytes` wants
-5.10 - plus `QQuickWindow::createRectangleNode` and a handful of QString helpers. So the
-honest statement about the floor is that **webOS 6 is what has actually been run**, 5.3.1
-is two symbols away, and anything older needs those debts paid first. Adding a Qt call
-without running this target unfiltered is how the list grew.
+5.10 - plus `QQuickWindow::createRectangleNode` and a handful of QString helpers. Adding a
+Qt call without running this target unfiltered is how the list grew.
+
+Those debts have since been paid; see below. What has not changed is the distinction the
+paragraph above is really about: **webOS 6.4 is the only release this has actually been run
+on.** Everything from 3.4.0 up is a claim about symbols, which is a real claim - it is what
+stops the app dying on a lazy bind - and is not the same as having seen it start.
 
 **Qt has three blurs and none of them is reachable.** `qt_blurImage()` is exported by
 libQt5Widgets alone - zero symbols in Gui or Quick - and is private API besides;

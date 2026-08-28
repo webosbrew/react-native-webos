@@ -31,6 +31,15 @@ QFont fontFor(const TextAttributes &textAttributes);
 // Per-fragment formats, as character ranges over the string toQString built.
 QVector<QTextLayout::FormatRange> formatsFor(const AttributedString &attributedString);
 
+// Give a layout the formats formatsFor() produced.
+//
+// Worth a function of its own only because of which Qt call it makes. setFormats() is the
+// modern spelling and arrived in Qt 5.6 - and that one symbol was two firmware generations
+// of reach, since webOS 3.4.0 and 3.9.2 ship Qt 5.4.1. setAdditionalFormats does the same
+// job, differs only in taking a QList, is deprecated rather than gone in the 5.15 headers
+// this compiles against, and is exported by every webOS release from Qt 5.0.0 up.
+void applyFormats(QTextLayout &layout, const AttributedString &attributedString);
+
 // Lays the string out into `layout` and returns the size it occupies. Shared so that
 // measuring and painting cannot disagree; maxLines of 0 means unlimited.
 //

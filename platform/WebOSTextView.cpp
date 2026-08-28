@@ -114,7 +114,7 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
 
         QTextLayout layout(toQString(attributedString_));
         layout.setFont(fontFor(attributedString_.getFragments().front().textAttributes));
-        layout.setFormats(formatsFor(attributedString_));
+        applyFormats(layout, attributedString_);
         const auto &attributes = attributedString_.getFragments().front().textAttributes;
         layoutText(layout, width(), paragraphAttributes_.maximumNumberOfLines,
                    attributes.alignment.value_or(TextAlignment::Natural));

@@ -112,6 +112,21 @@ QVector<QTextLayout::FormatRange> formatsFor(const AttributedString &attributedS
     return formats;
 }
 
+void applyFormats(QTextLayout &layout, const AttributedString &attributedString) {
+    const QVector<QTextLayout::FormatRange> ranges = formatsFor(attributedString);
+    QList<QTextLayout::FormatRange> asList;
+    asList.reserve(ranges.size());
+    for (const QTextLayout::FormatRange &range : ranges) {
+        asList.append(range);
+    }
+    // Built by hand rather than with QVector::toList(), which is itself deprecated in 5.14
+    // and would trade one deprecation warning for another.
+    QT_WARNING_PUSH
+    QT_WARNING_DISABLE_DEPRECATED
+    layout.setAdditionalFormats(asList);
+    QT_WARNING_POP
+}
+
 QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
                   TextAlignment alignment) {
     QTextOption option = layout.textOption();

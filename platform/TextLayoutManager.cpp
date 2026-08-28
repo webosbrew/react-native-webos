@@ -43,7 +43,7 @@ TextMeasurement TextLayoutManager::measure(
     // The first fragment's font is the layout's own; per-fragment fonts arrive as formats,
     // but QTextLayout still needs one to compute line heights for empty ranges.
     layout.setFont(webos::fontFor(attributedString.getFragments().front().textAttributes));
-    layout.setFormats(webos::formatsFor(attributedString));
+    webos::applyFormats(layout, attributedString);
 
     const auto size = webos::layoutText(layout, layoutConstraints.maximumSize.width,
                                         paragraphAttributes.maximumNumberOfLines);
