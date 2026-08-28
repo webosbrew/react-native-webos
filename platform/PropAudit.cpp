@@ -130,9 +130,7 @@ void auditViewProps(const char *component, const ViewProps &props) {
     AUDIT(onLayout, Status::Handled);
     AUDIT(outlineColor, Status::Handled);
     AUDIT(outlineOffset, Status::Handled);
-    // Implemented and not arriving - see WebOSView::updateOutline. borderStyle, which is
-    // the same three values through the same shader, does work.
-    AUDIT(outlineStyle, Status::Unreachable);
+    AUDIT(outlineStyle, Status::Handled);
     AUDIT(outlineWidth, Status::Handled);
     AUDIT(removeClippedSubviews, Status::Missing);
     AUDIT(shouldRasterize, Status::Missing);

@@ -2302,13 +2302,22 @@ Dashing is a fourth shader variant, so plain, clipped, dashed and both are separ
 `QSGMaterialType`s - the same reasoning as clipping, since three more uniform vectors on top
 of the clip's three would put the common case over what GLES 2 guarantees.
 
-**`outlineStyle` is implemented and does not arrive.** `outlineWidth` and `outlineColor`
-reach C++ from the same `style` object; `outlineStyle` comes through as `Solid` whatever the
-app sets. `ReactNativeStyleAttributes` lists it, `BaseViewProps` parses it on both the
-`convertRawProp` and iterator-setter paths, no parse error is logged, the string is in the
-bundle, and adding it to this platform's own view config changes nothing. The code stays
-because `borderStyle` - the same three values, the same machinery, the same shader variant -
-works; this is one plumbing question away rather than unimplemented.
+**`outlineStyle` was never read, and was recorded as a plumbing problem for far too long.**
+The note that used to sit here said the prop did not arrive from JavaScript: that
+`ReactNativeStyleAttributes` listed it, `BaseViewProps` parsed it, no error was logged, and
+it still came through as `Solid` whatever the app set. All of that was true and none of it
+was the cause. `WebOSView::applyProps` read `outlineColor`, `outlineWidth` and
+`outlineOffset` out of the props and simply never mentioned `outlineStyle`, so the member
+kept its default forever. Every layer downstream was correct and was investigated first
+because the layers above it had been wrong five times before - which is a good prior and
+was the wrong one here.
+
+Worth a habit: before blaming the view config, check that the renderer reads the prop at
+all. `RN_WEBOS_PROPS=1` cannot catch this one, because its table is written by hand and this
+was recorded in it as `Unreachable` - a status that says "we know, it is upstream". A wrong
+line in that table is invisible in exactly the way a missing line is not. See
+`example-outline`, which puts each outline above a border of the same style so a mismatch
+is the whole test.
 
 ## Image effects
 

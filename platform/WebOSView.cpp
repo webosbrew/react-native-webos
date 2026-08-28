@@ -296,10 +296,12 @@ void WebOSView::applyProps(const ViewProps &props) {
     const qreal newOutlineWidth = static_cast<qreal>(props.outlineWidth);
     const qreal newOutlineOffset = static_cast<qreal>(props.outlineOffset);
     if (outline != outlineColor_ || !qFuzzyCompare(outlineWidth_ + 1, newOutlineWidth + 1) ||
-        !qFuzzyCompare(outlineOffset_ + 1, newOutlineOffset + 1)) {
+        !qFuzzyCompare(outlineOffset_ + 1, newOutlineOffset + 1) ||
+        props.outlineStyle != outlineStyle_) {
         outlineColor_ = outline;
         outlineWidth_ = newOutlineWidth;
         outlineOffset_ = newOutlineOffset;
+        outlineStyle_ = props.outlineStyle;
         update();
     }
 
