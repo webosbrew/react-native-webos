@@ -1780,9 +1780,36 @@ worth writing down because they turn "somehow draw it ourselves" into a shape:
    children, so a composited child would sink beneath its siblings. It has to be a sibling
    at the right stacking position, which is exactly why Qt builds one.
 
-So the remaining work is a small item of this port's own that draws another item's layer
-texture with this port's material. That is a real piece of work rather than a hook, and it
-is why the three limitations above are still limitations.
+So the remaining work looked like a small item of this port's own that draws another item's
+layer texture with this port's material. That was built, and it does not work, for a reason
+worth recording because it is not any of the obvious ones.
+
+**A layer texture drawn from a node that is not Qt's own effect source comes out wrong.**
+It renders at the right width and about a fifth of its height. Everything that could
+plausibly explain that was ruled out by test:
+
+- the texture CONTENT is correct - read back with glReadPixels into a PNG, it is exactly the
+  220x120 picture it should be
+- the geometry is correct - the built quad prints as (0,0)-(220,120), stride 24, 4 vertices
+- the item is correct - the same sibling item, at the same size, drawing a flat
+  QSGSimpleRectNode instead, fills its bounds exactly
+- the material is not ours - Qt's own QSGSimpleTextureNode gives the identical sliver
+- it is not the inherited clip, not a stale texture pointer (polled at 10Hz), and not the
+  atlas (normalizedTextureSubRect is 0,0 1x1)
+- and it is not the parenting, which was the first suspicion: the isolating view's parent
+  really is QQuickRootItem, because React Native flattens the wrapper views away
+
+So the only variable left is what the node IS. Drawing the same texture, at the same size,
+in the same frame: Qt's effect source gets it right and anything else gets a sliver. The
+likely mechanism is that a QSGLayer is not an ordinary texture - it has scheduleUpdate() and
+a bind() that expect to be driven by the layer's own node - and satisfying that from outside
+means reaching into exactly the private machinery this port exists to avoid.
+
+**The conclusion is to leave it.** What it would buy is three approximations made exact:
+group blending where a subtree overlaps itself, `filter` on descendants, and text inside a
+blended subtree. Each is documented above, each is the approximation every non-layered
+renderer makes, and none is worth coupling this port to Qt's layer internals. `isolation`
+already works, because it needs only that a layer EXIST - not that anyone but Qt draw it.
 
 ### One trap worth naming
 
