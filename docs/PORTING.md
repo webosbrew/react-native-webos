@@ -2120,6 +2120,50 @@ convenience: it is the only way to know the unwinder works without crashing a te
 purpose, and it is how the output above was checked. `addr2line` on the deliberate fault
 resolves to `host/main.cpp:158`, which is the line that dereferences the null pointer.
 
+## Platform.select, and why <Button> had no background
+
+React Native's own components are full of `Platform.select({ios: ..., android: ...})` with
+no `default`. By the letter of the contract an unknown platform gets `undefined` from those,
+and that is what this port returned - which is why RNTester's `<Button>` had no background,
+no corner radius and no font size. `styles.button` was literally `undefined`.
+
+`Platform.select` now tries `webos`, then `native`, then `default`, and then **`ios`**.
+
+The last step is a deliberate departure from the documented contract, and the reasoning is
+that a platform answering `undefined` to every such select is broken everywhere rather than
+in one place. iOS rather than Android because this platform is closer to it in the ways
+these selects care about - no elevation, no material palette, no ripple. Falling back to
+Android would ask for `elevation: 4`, which does nothing here, and paint everything material
+blue. An app that wants something else says so: `webos` is checked first and always wins.
+
+**One thing this does not fix.** `Button.js` also branches on `Platform.OS === 'ios'`
+directly, to decide whether `color` means the text or the background. That is an explicit
+comparison rather than a select, so a coloured `<Button>` here gets Android's behaviour - a
+tinted background - with iOS's blue text on top of it. Cosmetic, in a convenience component
+most apps replace, and fixing it means shimming `<Button>` rather than one line of
+`Platform`.
+
+## The leftovers list was mostly stale
+
+Three of the items carried in the handover as outstanding were not:
+
+* **`libjsi.so` is not "409 KB for two functions".** The application imports **48** symbols
+  from it - `HostObject`, `NativeState`, `Value`, `Array`, the exception types, and yes
+  `dynamicFromValue`/`valueFromDynamic`. The bulk of the file is `double_conversion` and
+  `fast_float`, which those two conversions pull in. `libhermesvm.so` imports none of it: it
+  has its own copy, which is exactly why jsi is a shared library here - two copies in one
+  process is an ODR violation with a SIGBUS at the end.
+* **No target-side `hermes` CLI is built.** Nothing produces one.
+* **`rn-official` does not ship a source bundle.** `webos_add_ipk` packages only the `.hbc`
+  when it exists; both bundles are listed so that a tree without `hermesc` still produces a
+  working ipk. Checked by unpacking the archive: one `bundle.webos.hbc`, no `.js`.
+
+Worth saying because a stale to-do list is worse than none - it spends attention on work
+already done and lends false weight to the items beside it. The remaining entries there are
+`package.json` staying `private` (the owner's call, not an agent's), `react-native-screens`
+being the JS stack only, and Qt's `childMouseEventFilter` never firing, which is still
+unexplained and still not in the way.
+
 ## Image effects
 
 `WebOSImageView` read one prop out of `ImageProps` - `resizeMode` - so `tintColor` and

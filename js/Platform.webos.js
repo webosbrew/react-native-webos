@@ -53,12 +53,32 @@ const Platform = {
         return false;
     },
 
+    // webos, then native, then default - React Native's own order - and then ios.
+    //
+    // That last step is a deliberate departure. React Native's contract says an unknown
+    // platform with no `default` gets `undefined`, and by the letter of it that is correct.
+    // In practice its own components are full of `Platform.select({ios, android})` with no
+    // default at all - <Button> is one, which is why RNTester's button had no background
+    // and no corner radius - and a platform that answers `undefined` to every one of those
+    // is broken everywhere rather than in one place.
+    //
+    // iOS rather than Android because this platform is closer to it in the ways these
+    // selects care about: no elevation, no material palette, no ripple. Falling back to
+    // Android would ask for `elevation: 4`, which does nothing here, and paint everything
+    // material blue.
+    //
+    // An app that wants something else says so - `webos` is checked first, and always wins.
     select(spec) {
-        return 'webos' in spec
-            ? spec.webos
-            : 'native' in spec
-              ? spec.native
-              : spec.default;
+        if ('webos' in spec) {
+            return spec.webos;
+        }
+        if ('native' in spec) {
+            return spec.native;
+        }
+        if ('default' in spec) {
+            return spec.default;
+        }
+        return spec.ios;
     },
 };
 
