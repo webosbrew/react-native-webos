@@ -31,6 +31,8 @@
 
 #include <react/renderer/components/view/primitives.h>
 
+#include "WebOSBlendMode.h"
+
 namespace facebook::react::webos {
 
 // Everything the shader needs, in one comparable lump. Kept as a struct so that two views
@@ -83,6 +85,12 @@ struct DecorationState {
     float perimeter{0};
     float dashLength{0};
     float gapLength{0};
+
+    // mixBlendMode, inherited from the nearest ancestor that set one. Part of the state
+    // rather than of the material so that compare() keeps two modes in separate batches:
+    // the equation is set once per batch, and a merged one would blend both with whichever
+    // mode happened to be asked for first.
+    BlendMode blend{BlendMode::Normal};
 
     bool operator==(const DecorationState &other) const;
     bool operator!=(const DecorationState &other) const { return !(*this == other); }

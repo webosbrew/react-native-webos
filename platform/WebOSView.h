@@ -42,6 +42,8 @@
 #include <react/renderer/components/view/ViewProps.h>
 #include <react/renderer/core/LayoutMetrics.h>
 
+#include "WebOSBlendMode.h"
+
 namespace facebook::react::webos {
 
 class WebOSView : public QQuickItem {
@@ -103,6 +105,17 @@ protected:
     // is none, or when the only clipping ancestor has square corners and Qt's own scissor
     // already handles it. Subclasses need it to mask their own content.
     bool effectiveClip(RoundedRect &out) const;
+
+    // The blend mode this view's own drawing composites with: its own mixBlendMode, or the
+    // nearest ancestor's, since CSS blends an element's whole subtree and not just the
+    // element. The walk stops at `isolation: isolate`, which is the containing half of what
+    // isolation means and the half a renderer without layers can honour. Normal when
+    // nothing above asked for anything, which is almost always.
+    BlendMode effectiveBlendMode() const;
+
+    // Ask every descendant that inherits this view's mode to rebuild. Stops where the
+    // inheritance would.
+    void invalidateSubtreeBlend();
     const BorderMetrics &borderMetrics() const { return borderMetrics_; }
     // The composed CSS colour filter for this view. Solid colours and gradient ramps are
     // filtered on the CPU; textures carry it into the shader.
@@ -206,6 +219,8 @@ private:
     QPointF pressScenePoint_;
     bool draggingToScroll_{false};
     bool clipsToBounds_{false};
+    BlendMode blendMode_{BlendMode::Normal};
+    bool isolates_{false};
     // accessibilityViewIsModal: focus must not leave this subtree while it is mounted -
     // which on a television is the whole of what "modal" means, since focus is the pointer.
     bool focusIsModal_{false};

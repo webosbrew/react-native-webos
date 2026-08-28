@@ -23,6 +23,8 @@
 #include <QtQuick/QSGMaterial>
 #include <QtQuick/QSGTexture>
 
+#include "WebOSBlendMode.h"
+
 namespace facebook::react::webos {
 
 struct GradientState {
@@ -38,6 +40,10 @@ struct GradientState {
     RoundedRect shape;
     bool clipped{false};
     RoundedRect clip;
+
+    // mixBlendMode, inherited from the nearest ancestor that set one. Part of the state so
+    // that compare() keeps two modes in separate batches - see WebOSBlendMode.h.
+    BlendMode blend{BlendMode::Normal};
 
     bool operator==(const GradientState &o) const;
     bool operator!=(const GradientState &o) const { return !(*this == o); }

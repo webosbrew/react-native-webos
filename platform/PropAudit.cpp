@@ -118,8 +118,12 @@ void auditViewProps(const char *component, const ViewProps &props) {
     AUDIT(collapsableChildren, Status::Handled);
     AUDIT(cursor, Status::NotApplicable);  // a remote has no cursor to change
     AUDIT(hitSlop, Status::Handled);
+    // Still reported, and deliberately, even though isolation IS read - see
+    // WebOSView::effectiveBlendMode. What it is for is giving a subtree a backdrop of its
+    // own, and that needs the render target this port does not have; bounding an inherited
+    // mode is a side effect, not the feature. An app that sets it should hear so.
     AUDIT(isolation, Status::Missing);
-    AUDIT(mixBlendMode, Status::Missing);
+    AUDIT(mixBlendMode, Status::Handled);
     // Emitted by React Native's own shadow tree (ShadowTree.cpp), not by this renderer -
     // which is why it was in this table as missing until someone implemented it a second
     // time and got duplicate events. See docs/PORTING.md.

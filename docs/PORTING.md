@@ -1637,30 +1637,100 @@ container with children will filter its own background and not the children.
 
 Doing it properly means rendering the subtree to a texture, and Qt offers no public way:
 `QQuickItem::grabToImage()` is asynchronous and goes through the CPU, `ShaderEffectSource`
-is QML, and `QSGLayer` is private API. Same wall as `mixBlendMode` - see below.
+is QML, and `QSGLayer` is private API. `mixBlendMode` below hit the same wall and got
+round it, but only because the blending hardware could do the compositing itself - which is
+no help to a filter chain.
 
-## mixBlendMode and isolation: read, and ignored
+## mixBlendMode: fifteen modes the blending hardware already knew
 
-Both are parsed and both do nothing, deliberately. A blend mode composites against what is
-already in the framebuffer, and there are three ways to get at that:
+This sat unimplemented for a long time behind a question nobody could answer from a desktop.
+A blend mode composites an element against what is ALREADY IN THE FRAMEBUFFER behind it, and
+a fragment shader cannot ordinarily read the framebuffer it is writing to. Three ways round
+that were on the table, and each looked shut:
 
-1. **Fixed-function blending** covers six of the seventeen modes - normal, multiply, screen,
-   darken, lighten, plus-lighter. But `QSGMaterial::Flag` has exactly one blending control,
-   `Blending`, on or off; there is no public way to ask for an equation, and setting GL
-   state by hand inside `updateState()` leaks into the next batch because Qt owns blend
-   state per pass.
+1. **Fixed-function blending** appeared to cover six of the seventeen modes. `QSGMaterial::Flag`
+   has exactly one blending control, `Blending`, on or off; there is no public way to ask for
+   an equation, and setting GL state inside `updateState()` leaks into the next batch because
+   Qt owns blend state per pass.
 2. **Reading the backdrop from a render target** is how browsers do it and needs `QSGLayer`,
    which is private API. The firmware exports it, but private symbols are not ABI-stable
    across the Qt versions televisions ship - and avoiding that is the whole reason this port
    compiles against public API only.
-3. **`EXT_shader_framebuffer_fetch`** would make every mode expressible for nothing. Whether
-   the television's GPU has it is unknown and cannot be settled on the host.
+3. **`EXT_shader_framebuffer_fetch`** would make every mode expressible for nothing, and
+   whether the television had it could not be settled on the host.
 
-The cheap next step is printing `GL_EXTENSIONS` from the set once. If the extension is
-there, this stops being hard.
+So the set was asked. `reportOpenGLCapabilities()` in `platform/CrashHandler.cpp` prints what
+the GPU can do, behind `RN_WEBOS_GL=1` or `-p glLog=1`, and the up7560 answered:
 
-`isolation: isolate` is meaningless until blending exists - it bounds a stacking context so
-that blending cannot reach further up, and there is nothing yet for it to bound.
+    [gl] vendor   ARM
+    [gl] renderer Mali-G52
+    [gl] version  OpenGL ES 3.2 v1.r23p0-01rel0.Bifrost-20230720.87cbbce
+    [gl] GL_EXT_shader_framebuffer_fetch        NO
+    [gl] GL_ARM_shader_framebuffer_fetch        yes
+    [gl] GL_KHR_blend_equation_advanced         yes
+    [gl] GL_KHR_blend_equation_advanced_coherent yes
+
+Route 3 was there under ARM's name rather than EXT's. But the better answer is the line below
+it: **`KHR_blend_equation_advanced` is the Photoshop blend set as blend EQUATIONS**, run by
+the blending hardware after the shader has finished. Fifteen of the seventeen CSS modes are
+one `glBlendEquation` call - `normal` is what everything already does and `plus-lighter` is
+`glBlendFunc(GL_ONE, GL_ONE)` - so all seventeen work, nothing reads the destination, nothing
+is drawn twice, and the cost is a state change. The `_coherent` variant means overlapping
+draws need no barrier between them. It also assumes a premultiplied source and uncorrelated
+overlap, which is exactly how Qt's scene graph composites, so no colour is converted going in.
+
+### Two things had to be solved anyway
+
+**The blend state must not leak.** This was objection 1, and the answer is
+`QSGMaterialShader::deactivate()` - public Qt 5.0 API, called by the batch renderer when it
+stops using a shader, both when it switches to another and once at the end of the pass.
+Setting the equation in `updateState()` and putting it back in `deactivate()` brackets exactly
+the draws that wanted it. Materials also compare unequal across modes, so the renderer never
+merges a multiply batch into a normal one. The blend example's last row is the test: a white
+bar and an unblended orange square drawn after every blended swatch, which come out white and
+orange.
+
+**The shader has to consent.** An advanced equation is not something the shader participates
+in, but it still has to declare a `blend_support` layout qualifier, or the spec says the
+result is undefined. On Mali undefined turns out to mean *nothing is drawn*: the first run on
+the television showed fifteen empty swatches beside a correct `normal` and a correct
+`plus-lighter`. ESSL 1.00 has no syntax for the qualifier, so `es310VertexShader()` and
+`es310FragmentShader()` in `platform/WebOSBlendMode.cpp` translate a shader to ESSL 3.10 -
+`attribute` and `varying` become `in` and `out`, `gl_FragColor` becomes a declared output,
+`texture2D` becomes `texture` - and add it. Each material keeps one copy of its GLSL rather
+than two to be edited in step. Only materials actually asked to blend get the converted
+shader, each behind its own `QSGMaterialType`, because a tile-based GPU pays to read back the
+tile for any draw declaring `blend_support` and there is no reason for every view to pay it.
+
+### What it does not do
+
+CSS blends an element as a GROUP: the subtree is composited to a layer and the layer is
+blended once. This blends each draw against the framebuffer as it goes, which is the same
+result whenever the subtree does not overlap itself and differs where it does - two
+overlapping children each blend with the backdrop rather than with the group. Getting that
+exact needs the render target this port cannot have, the same wall `filter` hits above.
+
+A mode set on a container does reach its descendants, which is the useful half of group
+semantics; `WebOSView::effectiveBlendMode()` walks up to the nearest ancestor that set one.
+Text inside a blended subtree is the exception - it is drawn with Qt's own text material,
+which knows nothing about any of this.
+
+**`isolation: isolate` is still unimplemented**, and `RN_WEBOS_PROPS=1` still reports it. It
+bounds an inherited mode here, but what it is actually FOR is giving a subtree a backdrop of
+its own, and that is the layer this port does not have. Bounding the inheritance is a side
+effect, not the feature, so an app that sets it is told.
+
+### One trap worth naming
+
+`needsDecorationMaterial()` has to return true when a blend mode is active. A view with no
+radius and no border is otherwise drawn as a plain `QSGGeometryNode` with Qt's
+`QSGFlatColorMaterial`, which has no idea there is an equation to set - so a square-cornered
+view with `mixBlendMode` would draw perfectly normally and read as the prop being ignored.
+The blend example missed this on its first pass only because every swatch in it happened to
+have a corner radius; the bug showed up the moment a test used square children.
+
+`example-blend` is the whole of it: one swatch per mode over a dark/mid/light backdrop, an
+inherited case, and the leak test.
 
 ## Asking the app what it wanted
 
@@ -2550,8 +2620,8 @@ driver now tracks the JavaScript one instead of resting at the ends:
 ## A second target, for working on the renderer
 
 The graphics work this port has left - `backgroundImage` gradients, `boxShadow`, `filter`,
-`mixBlendMode`, none of which `WebOSView::applyProps` reads yet, though ReactCommon has
-already parsed all four onto the props object it is handed - is the kind of work that is
+`mixBlendMode`, none of which `WebOSView::applyProps` read at the time, though ReactCommon
+had already parsed all four onto the props object it is handed - is the kind of work that is
 paced by how long it takes to see the result. Cross-compile, package an ipk, push it,
 install it through luna, launch it, take a screenshot: minutes per attempt, and no
 debugger.

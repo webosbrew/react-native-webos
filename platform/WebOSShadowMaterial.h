@@ -24,6 +24,8 @@
 #include <QtQuick/QSGGeometry>
 #include <QtQuick/QSGMaterial>
 
+#include "WebOSBlendMode.h"
+
 namespace facebook::react::webos {
 
 // Position plus the position within the view. Two attributes rather than one, because the
@@ -51,6 +53,10 @@ struct ShadowState {
     // out of it.
     bool clipped{false};
     RoundedRect clip;
+
+    // mixBlendMode, inherited from the nearest ancestor that set one. Part of the state so
+    // that compare() keeps two modes in separate batches - see WebOSBlendMode.h.
+    BlendMode blend{BlendMode::Normal};
 
     bool operator==(const ShadowState &o) const;
     bool operator!=(const ShadowState &o) const { return !(*this == o); }

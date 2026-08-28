@@ -90,6 +90,7 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSBlurPass.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSDecorationMaterial.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSRoundedRect.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSBlendMode.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSShadowMaterial.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSGradientMaterial.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSColorFilter.cpp"

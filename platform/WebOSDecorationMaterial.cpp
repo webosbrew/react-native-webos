@@ -13,7 +13,7 @@ namespace {
 
 // One per variant: Qt caches a shader per type, so plain, clipped, dashed and both
 // must be distinguishable.
-QSGMaterialType g_types[4];
+QSGMaterialType g_types[8];
 
 // The local position travels as a texture coordinate rather than being read back off
 // aVertex, which would be the obvious thing and is a trap: when the batch renderer merges
@@ -260,10 +260,21 @@ QVector4D premultiplyFree(const QColor &color) {
 
 class Shader : public QSGMaterialShader {
 public:
-    Shader(bool clipped, bool dashed)
-        : clipped_(clipped), dashed_(dashed), fragment_(buildFragment(clipped, dashed)) {}
+    Shader(bool clipped, bool dashed, bool blended)
+        : clipped_(clipped), dashed_(dashed),
+          vertex_(blended ? es310VertexShader(kVertexShader) : std::string(kVertexShader)),
+          fragment_(blended ? es310FragmentShader(buildFragment(clipped, dashed))
+                            : buildFragment(clipped, dashed)) {}
 
-    const char *vertexShader() const override { return kVertexShader; }
+    // Where the blend equation goes back to source-over. See WebOSBlendMode.h: the batch
+    // renderer calls this when it stops using this shader, which is the only hook that
+    // brackets a material's draws from the outside.
+    void deactivate() override {
+        QSGMaterialShader::deactivate();
+        resetBlendMode();
+    }
+
+    const char *vertexShader() const override { return vertex_.c_str(); }
     const char *fragmentShader() const override { return fragment_.c_str(); }
 
     char const *const *attributeNames() const override {
@@ -312,6 +323,8 @@ public:
         program()->setUniformValue(matrix_, renderState.combinedMatrix());
         program()->setUniformValue(opacity_, renderState.opacity());
 
+        applyBlendMode(s.blend);
+
         const float aa = antialiasWidth(renderState);
         program()->setUniformValue(params_,
                                    QVector4D(s.width, s.height, aa,
@@ -350,6 +363,7 @@ public:
 private:
     const bool clipped_;
     const bool dashed_;
+    const std::string vertex_;
     const std::string fragment_;
 
     // How wide one device pixel is, in the item coordinates the distance field is measured
@@ -416,16 +430,20 @@ bool DecorationState::operator==(const DecorationState &other) const {
            std::memcmp(apex, other.apex, sizeof(apex)) == 0 &&
            clipped == other.clipped && clip == other.clip && dashed == other.dashed &&
            std::memcmp(segments, other.segments, sizeof(segments)) == 0 &&
-           dashLength == other.dashLength && gapLength == other.gapLength;
+           dashLength == other.dashLength && gapLength == other.gapLength &&
+           blend == other.blend;
 }
 
 QSGMaterialType *WebOSDecorationMaterial::type() const {
     // A different type per variant, because Qt caches one shader per type.
-    return &g_types[(state_.clipped ? 1 : 0) | (state_.dashed ? 2 : 0)];
+    // The blended variant is a type of its own so that its ESSL 3.10 program is compiled
+    // once and used only by the draws that asked to blend - see WebOSBlendMode.h.
+    return &g_types[(state_.clipped ? 1 : 0) | (state_.dashed ? 2 : 0) |
+                    (blendModeIsAdvanced(state_.blend) ? 4 : 0)];
 }
 
 QSGMaterialShader *WebOSDecorationMaterial::createShader() const {
-    return new Shader(state_.clipped, state_.dashed);
+    return new Shader(state_.clipped, state_.dashed, blendModeIsAdvanced(state_.blend));
 }
 
 int WebOSDecorationMaterial::compare(const QSGMaterial *other) const {

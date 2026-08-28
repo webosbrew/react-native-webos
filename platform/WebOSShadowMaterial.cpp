@@ -13,6 +13,8 @@ namespace facebook::react::webos {
 namespace {
 
 QSGMaterialType g_type;
+// The ESSL 3.10 variant, for draws that go through an advanced blend equation.
+QSGMaterialType g_blendedType;
 
 constexpr char kVertexShader[] = R"(
 attribute highp vec4 aVertex;
@@ -98,9 +100,18 @@ void setRadii(QOpenGLShaderProgram *program, int h, int v, const RoundedRect &r)
 
 class Shader : public QSGMaterialShader {
 public:
-    Shader() : fragment_(buildFragment()) {}
+    explicit Shader(bool blended)
+        : vertex_(blended ? es310VertexShader(kVertexShader) : std::string(kVertexShader)),
+          fragment_(blended ? es310FragmentShader(buildFragment()) : buildFragment()) {}
 
-    const char *vertexShader() const override { return kVertexShader; }
+    // Puts the blend equation back. The batch renderer calls this when it stops using this
+    // shader, which is the only hook that brackets a material's draws from outside.
+    void deactivate() override {
+        QSGMaterialShader::deactivate();
+        resetBlendMode();
+    }
+
+    const char *vertexShader() const override { return vertex_.c_str(); }
     const char *fragmentShader() const override { return fragment_.c_str(); }
 
     char const *const *attributeNames() const override {
@@ -129,6 +140,8 @@ public:
                      QSGMaterial * /*oldMaterial*/) override {
         auto *material = static_cast<WebOSShadowMaterial *>(newMaterial);
         const ShadowState &s = material->state();
+
+        applyBlendMode(s.blend);
 
         program()->setUniformValue(matrix_, renderState.combinedMatrix());
         program()->setUniformValue(opacity_, renderState.opacity());
@@ -171,6 +184,8 @@ private:
         return 1.0f / scale;
     }
 
+    const std::string vertex_;
+
     const std::string fragment_;
     int matrix_{-1};
     int opacity_{-1};
@@ -200,15 +215,18 @@ const QSGGeometry::AttributeSet &shadowAttributes() {
 
 bool ShadowState::operator==(const ShadowState &o) const {
     return shape == o.shape && color == o.color && sigma == o.sigma && inset == o.inset &&
-           outline == o.outline && clipped == o.clipped && clip == o.clip;
+           outline == o.outline && clipped == o.clipped && clip == o.clip &&
+           blend == o.blend;
 }
 
 QSGMaterialType *WebOSShadowMaterial::type() const {
-    return &g_type;
+    // A type of its own for the blended variant, so its ESSL 3.10 program is compiled once
+    // and only the draws that asked to blend use it - see WebOSBlendMode.h.
+    return blendModeIsAdvanced(state_.blend) ? &g_blendedType : &g_type;
 }
 
 QSGMaterialShader *WebOSShadowMaterial::createShader() const {
-    return new Shader();
+    return new Shader(blendModeIsAdvanced(state_.blend));
 }
 
 int WebOSShadowMaterial::compare(const QSGMaterial *other) const {

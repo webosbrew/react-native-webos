@@ -28,6 +28,8 @@
 #include <QtQuick/QSGMaterialShader>
 #include <QtQuick/QSGTexture>
 
+#include "WebOSBlendMode.h"
+
 namespace facebook::react::webos {
 
 // Position, texture coordinate, and the position within the item. Three attributes rather
@@ -66,6 +68,11 @@ public:
     void setColorFilter(const ColorFilter &filter);
     const ColorFilter &colorFilter() const { return filter_; }
 
+    // mixBlendMode. On the material rather than passed per draw so that compare() keeps
+    // two modes out of one batch - see WebOSBlendMode.h.
+    void setBlendMode(BlendMode mode) { blend_ = mode; }
+    BlendMode blendMode() const { return blend_; }
+
     void setSelfMask(bool active, const RoundedRect &shape);
     void setClip(bool active, const RoundedRect &shape);
     bool hasSelfMask() const { return selfMaskActive_; }
@@ -82,6 +89,7 @@ private:
     RoundedRect selfMask_;
     bool clipActive_{false};
     RoundedRect clip_;
+    BlendMode blend_{BlendMode::Normal};
 };
 
 }  // namespace facebook::react::webos

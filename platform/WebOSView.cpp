@@ -354,6 +354,19 @@ void WebOSView::applyProps(const ViewProps &props) {
     // outside with, so a dialog that lets the remote wander behind it is simply broken.
     focusIsModal_ = props.accessibilityViewIsModal;
 
+    // mixBlendMode and isolation. Both are inherited down the subtree rather than applied
+    // only here, because CSS blends an element together with its descendants - see
+    // effectiveBlendMode() and WebOSBlendMode.h.
+    if (blendMode_ != props.mixBlendMode || isolates_ != (props.isolation == Isolation::Isolate)) {
+        blendMode_ = props.mixBlendMode;
+        isolates_ = props.isolation == Isolation::Isolate;
+        // Descendants resolved their mode from this one and cached it in a material, so
+        // they have to be asked again. Nothing else inherited down this tree needs it: a
+        // clip change comes with a geometry change, which already marks children dirty,
+        // and a mode can change on its own.
+        invalidateSubtreeBlend();
+    }
+
     // No accessibility bus to publish to: the television has a screen reader - the
     // audioGuidance system setting is on by default - but it reads the system UI and web
     // apps, and there is no AT-SPI and no Qt accessibility plugin on the set for a native
@@ -461,12 +474,19 @@ void WebOSView::setFocused(bool focused) {
 }
 
 bool WebOSView::needsDecorationMaterial() const {
+    // A blend mode is the third reason, alongside a radius and a border. The plain path is
+    // a QSGGeometryNode with Qt's own QSGFlatColorMaterial, and that material has no idea
+    // this port has a blend equation to set - so a square-cornered view with mixBlendMode
+    // would draw perfectly normally and look like the prop had been ignored. The first run
+    // of the blend example missed this only because every swatch in it had a corner radius.
     return anyBorderRadius(borderMetrics_.borderRadii) ||
-           anyBorderWidth(borderMetrics_.borderWidths);
+           anyBorderWidth(borderMetrics_.borderWidths) ||
+           effectiveBlendMode() != BlendMode::Normal;
 }
 
 DecorationState WebOSView::decorationState() const {
     DecorationState state;
+    state.blend = effectiveBlendMode();
     state.clipped = effectiveClip(state.clip);
     state.width = static_cast<float>(width());
     state.height = static_cast<float>(height());
@@ -803,6 +823,40 @@ void WebOSView::updateOutline(QSGNode *root) {
     outlineNode_->markDirty(QSGNode::DirtyGeometry);
 }
 
+void WebOSView::invalidateSubtreeBlend() {
+    for (QQuickItem *child : childItems()) {
+        if (auto *view = dynamic_cast<WebOSView *>(child)) {
+            // An isolating child ends the inheritance, so nothing below it changed.
+            if (view->blendMode_ == BlendMode::Normal && !view->isolates_) {
+                view->invalidateSubtreeBlend();
+            }
+            view->update();
+        }
+    }
+}
+
+BlendMode WebOSView::effectiveBlendMode() const {
+    if (blendMode_ != BlendMode::Normal) {
+        return blendMode_;
+    }
+    // Nothing of its own, so take the nearest ancestor's - unless something in between
+    // isolates, which is where an inherited mode stops.
+    for (QQuickItem *ancestor = parentItem(); ancestor != nullptr;
+         ancestor = ancestor->parentItem()) {
+        const auto *view = dynamic_cast<const WebOSView *>(ancestor);
+        if (view == nullptr) {
+            continue;
+        }
+        if (view->blendMode_ != BlendMode::Normal) {
+            return view->blendMode_;
+        }
+        if (view->isolates_) {
+            break;
+        }
+    }
+    return BlendMode::Normal;
+}
+
 bool WebOSView::effectiveClip(RoundedRect &out) const {
     for (QQuickItem *ancestor = parentItem(); ancestor != nullptr;
          ancestor = ancestor->parentItem()) {
@@ -982,6 +1036,7 @@ std::vector<ShadowState> WebOSView::shadowStates() const {
     const BorderRadii &radii = borderMetrics_.borderRadii;
     RoundedRect ancestor;
     const bool clipped = effectiveClip(ancestor);
+    const BlendMode blend = effectiveBlendMode();
 
     out.reserve(shadows_.size());
     for (const BoxShadow &shadow : shadows_) {
@@ -990,6 +1045,7 @@ std::vector<ShadowState> WebOSView::shadowStates() const {
             continue;
         }
         ShadowState state;
+        state.blend = blend;
         // CSS blurs over the radius, and a Gaussian standard deviation is half of it.
         state.sigma = static_cast<float>(shadow.blurRadius) * 0.5f;
         state.color = colour;
@@ -1155,6 +1211,7 @@ void WebOSView::updateGradients(QSGNode *root) {
 
     for (size_t i = 0; i < count; ++i) {
         GradientState state;
+        state.blend = effectiveBlendMode();
         state.shape = shape;
         state.clipped = clipped;
         state.clip = ancestor;
