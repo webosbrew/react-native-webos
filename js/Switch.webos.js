@@ -7,18 +7,28 @@
  * on this platform, and an app that renders one gets a hole where the control should be.
  *
  * Built from <Pressable> and <Animated.View> instead, which is not a compromise on a
- * television: a switch there is never dragged, only focused and pressed, and it has to show
- * a focus ring that neither platform control draws. The thumb animates on the native driver,
- * so toggling costs no JavaScript.
+ * television: a switch there is never dragged, only focused and pressed. The thumb animates
+ * on the native driver, so toggling costs no JavaScript.
+ *
+ * It draws no focus indicator of its own. It used to paint a white border when focused,
+ * from a time when the platform's ring was four straight rectangles and looked wrong on
+ * anything with a corner radius. The ring follows the radius now - see
+ * WebOSView::updateOutline - so a focused switch was getting two rings, one inside the
+ * other.
  */
 import * as React from 'react';
 import {Animated, Pressable, View} from 'react-native';
 
 import {colors} from './theme.webos';
 
-const TRACK_WIDTH = 84;
-const TRACK_HEIGHT = 44;
-const THUMB = 34;
+// Limestone's Switch is 120x60 with a 48 thumb, in its UHD pixels, so halved for the 1080p
+// this port renders at. Two independent checks that this is the right size rather than a
+// misread: Sandstone's is 2.375rem x 1.25rem, which at its 24px rem is 57x30, and React
+// Native's own switch is about 51x31 on both other platforms. The 84x44 this used to be was
+// nobody's number and about 45% oversized.
+const TRACK_WIDTH = 60;
+const TRACK_HEIGHT = 30;
+const THUMB = 24;
 const PADDING = (TRACK_HEIGHT - THUMB) / 2;
 
 export default function Switch({
@@ -31,7 +41,6 @@ export default function Switch({
     style,
     ...rest
 }) {
-    const [focused, setFocused] = React.useState(false);
     const position = React.useRef(new Animated.Value(value ? 1 : 0)).current;
 
     React.useEffect(() => {
@@ -50,8 +59,6 @@ export default function Switch({
             accessibilityRole="switch"
             accessibilityState={{checked: value, disabled}}
             disabled={disabled}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
             onPress={() => onValueChange && onValueChange(!value)}
             style={[
                 {
@@ -60,11 +67,6 @@ export default function Switch({
                     borderRadius: TRACK_HEIGHT / 2,
                     backgroundColor: value ? onTrack : offTrack,
                     opacity: disabled ? 0.4 : 1,
-                    // The focus ring is drawn as a border rather than an outline, because
-                    // there is no pointer here and focus is the only thing that says which
-                    // control a press will reach.
-                    borderWidth: 2,
-                    borderColor: focused ? colors.focusSurface : 'transparent',
                     justifyContent: 'center',
                 },
                 style,
@@ -80,10 +82,7 @@ export default function Switch({
                         {
                             translateX: position.interpolate({
                                 inputRange: [0, 1],
-                                outputRange: [
-                                    PADDING - 2,
-                                    TRACK_WIDTH - THUMB - PADDING - 2,
-                                ],
+                                outputRange: [PADDING, TRACK_WIDTH - THUMB - PADDING],
                             }),
                         },
                     ],
