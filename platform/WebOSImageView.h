@@ -29,6 +29,20 @@
 
 namespace facebook::react::webos {
 
+// The geometry node, with the blur pass hanging off it.
+//
+// Everything a node draws must outlive that node, which is the rule that moved the decoded
+// texture into the material. The blur pass cannot go there: its result WRAPS a GL texture
+// belonging to one of its own framebuffers, so a material owning the wrapper would still
+// leave it pointing at an FBO the item deletes. Owning the whole pass here puts all of it
+// on one clock - the scene graph deletes this node on the render thread with the context
+// current, which is exactly what QOpenGLFramebufferObject and QOpenGLShaderProgram need to
+// be destroyed against.
+class WebOSImageNode : public QSGGeometryNode {
+public:
+    WebOSBlurPass blur;
+};
+
 class WebOSImageView : public WebOSView {
 public:
     explicit WebOSImageView(QQuickItem *parent = nullptr);
@@ -63,11 +77,10 @@ private:
     // A geometry node rather than QSGSimpleTextureNode, because the effects live in the
     // material and a simple texture node owns its own.
     QSGOpacityNode *fadeNode_{nullptr};
-    QSGGeometryNode *imageNode_{nullptr};
+    WebOSImageNode *imageNode_{nullptr};
     WebOSImageMaterial *material_{nullptr};
     // Holds the framebuffers the blur renders through, and the blurred texture itself.
     // Idle - no allocation at all - until something asks for a radius.
-    WebOSBlurPass blur_;
     std::string uri_;
     ImageResizeMode resizeMode_{ImageResizeMode::Stretch};
 

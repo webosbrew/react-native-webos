@@ -272,7 +272,7 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
         // nothing to draw when it is not running.
         fadeNode_ = new QSGOpacityNode();
         insertContentNode(root, fadeNode_);
-        imageNode_ = new QSGGeometryNode();
+        imageNode_ = new WebOSImageNode();
         auto *geometry = new QSGGeometry(maskedAttributes(), 4);
         geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
         imageNode_->setGeometry(geometry);
@@ -298,7 +298,7 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
         // the item outlives nothing and can be freed while a batch is still queued to draw
         // it. See WebOSImageMaterial::setOwnedTexture.
         material_->setOwnedTexture(window()->createTextureFromImage(shown_));
-        blur_.invalidate();
+        imageNode_->blur.invalidate();
         imageDirty_ = false;
     }
 
@@ -307,13 +307,11 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
     // hands back a texture the material treats like any other.
     QSGTexture *drawn = material_->ownedTexture();
     if (blurRadius_ > 0) {
-        // Borrowed, not owned: the blur pass keeps and reuses its result. That makes the
-        // blurred case carry the same hazard this item just shed - the pass is a member of
-        // this item, so its result and the FBO behind it die with the item rather than
-        // with the node. Fixing it properly means the pass outliving the item, which is a
-        // larger change than this one; blurRadius is rare and it is recorded as its own
-        // piece of work.
-        if (QSGTexture *blurred = blur_.apply(window(), material_->ownedTexture(), blurRadius_)) {
+        // Borrowed, and safe to borrow: the pass hangs off the node (see WebOSImageNode),
+        // so its result and the framebuffer behind it live exactly as long as the node
+        // that draws them.
+        if (QSGTexture *blurred =
+                    imageNode_->blur.apply(window(), material_->ownedTexture(), blurRadius_)) {
             drawn = blurred;
         }
     }
