@@ -21,19 +21,18 @@
 # is whether that generation shipped it, which qt5/CMakeLists.txt reads off the dump and
 # publishes as <abi>_HAVE_VIDEO. Per ABI rather than global, because a compat build
 # carries a webOS 1 half that has no such library and a modern half that does.
-function(_rn_webos_video ABI OUT_HAVE OUT_SRCS)
-    if (RN_WEBOS_HOST AND NOT TARGET Qt5::Multimedia)
+function(_rn_webos_video ABI NO_VIDEO OUT_HAVE OUT_SRCS)
+    # The caller can refuse it outright, which the compat variant does. One executable has
+    # one DT_NEEDED list, and naming a library webOS 1 does not ship stops the binary
+    # loading there - which is the one thing that variant exists for. So <Video> is out of
+    # the compat variant on every set, not only the old one, and the JavaScript sees the
+    # same __webosCapabilities.video it sees on webOS 1. The standard variant keeps it.
+    if (NO_VIDEO)
         set(${OUT_HAVE} 0 PARENT_SCOPE)
         set(${OUT_SRCS} "" PARENT_SCOPE)
         return()
     endif ()
-    # In a compat build it is not enough for THIS abi's firmware to have QtMultimedia:
-    # one executable has one DT_NEEDED list, and naming a library webOS 1 does not ship
-    # stops the binary loading there - which is the one thing a compat build is for. So
-    # video is in only if every generation the binary targets has it, and today one of them
-    # does not. RN_WEBOS_COMPAT=OFF gets <Video> back for modern sets, and the JavaScript
-    # sees the same __webosCapabilities.video it sees on webOS 1 - see js/Video.webos.js.
-    if (RN_WEBOS_COMPAT AND NOT (qt5-abi-floor_HAVE_VIDEO AND qt5-abi-second_HAVE_VIDEO))
+    if (RN_WEBOS_HOST AND NOT TARGET Qt5::Multimedia)
         set(${OUT_HAVE} 0 PARENT_SCOPE)
         set(${OUT_SRCS} "" PARENT_SCOPE)
         return()
@@ -129,8 +128,8 @@ target_include_directories(react_renderer_textlayoutmanager PRIVATE
 # see the other's symbols - which is the only way two different sizeof(QRectF) coexist in
 # one binary. ABI is the interface target carrying QT_COORD_TYPE and the once-inline
 # workarounds for that generation; on the host it is just the desktop's Qt.
-function(rn_webos_add_qt_layer TARGET ABI)
-    _rn_webos_video("${ABI}" _have_video _video_srcs)
+function(rn_webos_add_qt_layer TARGET ABI NO_VIDEO)
+    _rn_webos_video("${ABI}" "${NO_VIDEO}" _have_video _video_srcs)
 
 add_library(${TARGET} OBJECT
         ${_video_srcs}
@@ -208,7 +207,7 @@ target_compile_reactnative_options(${TARGET} PRIVATE)
     # halves collide on every non-inline member they both define - WebOSView::updateOutline
     # and a thousand others - and, worse, quietly share the COMDAT copies of the inline
     # ones, where one half would be reading the other's field offsets.
-    if (RN_WEBOS_COMPAT)
+    if (NO_VIDEO)
         target_compile_options(${TARGET} PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden
                 # GCC gives a static local in an inline function or template STB_GNU_UNIQUE
                 # binding, which guarantees one instance process-wide - and which objcopy will
@@ -220,20 +219,22 @@ target_compile_reactnative_options(${TARGET} PRIVATE)
     endif ()
 endfunction()
 
-# The half this build always has. On the host that is the desktop's own Qt; on a television
-# it is whichever generation QT5_FLOOR_FIRMWARE names.
+# The standard variant: one Qt ABI, whichever QT5_FLOOR_FIRMWARE names, with <Video> if
+# that generation has QtMultimedia. On the host it is the desktop's own Qt.
 if (RN_WEBOS_HOST)
-    rn_webos_add_qt_layer(react_webos_qt qt5-tv)
+    rn_webos_add_qt_layer(react_webos_qt qt5-tv OFF)
 else ()
-    rn_webos_add_qt_layer(react_webos_qt qt5-abi-floor)
+    rn_webos_add_qt_layer(react_webos_qt qt5-abi-floor OFF)
 endif ()
 
-# And the other one, for webOS 1. Same sources, other ABI, sealed apart - see
-# app/CMakeLists.txt for the sealing and docs/PORTING.md for why it has to exist.
+# And the compat variant, which is two of them: the same sources compiled against each Qt
+# ABI, sealed apart, and linked into one binary that picks at startup. Both go without
+# <Video> - see _rn_webos_video above. cmake/seal.cmake does the sealing and
+# docs/PORTING.md has the whole story under "One binary for both ABIs".
 if (RN_WEBOS_COMPAT)
-    rn_webos_add_qt_layer(react_webos_qt_second qt5-abi-second)
+    rn_webos_add_qt_layer(react_webos_qt_compat qt5-abi-floor ON)
+    rn_webos_add_qt_layer(react_webos_qt_compat_old qt5-abi-second ON)
 endif ()
-
 
 # The whole of React Native's C++, as one list. ReactCommon is built as sixty-odd
 # libraries with no umbrella target of its own, and the closure is the same for anything

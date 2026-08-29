@@ -10,45 +10,14 @@
 
 include(seal)
 
-# What each executable here is built out of, which RN_WEBOS_COMPAT decides.
-#
-# Ordinarily: main.cpp, the Qt layer, and one ABI's stubs - what this port always was.
-#
-# With it: app/compat.cpp holds main() and picks, and the Qt layer plus main.cpp
-# arrive twice as pre-sealed object files with only their entry points visible. The stubs
-# are the union of both firmwares, so that setX(float) and setX(double) are both nameable
-# even though no television has both; the half that does not run never calls its own, and
-# lazy binding means the loader never asks. cmake/seal.cmake is the whole mechanism.
-if (RN_WEBOS_COMPAT)
-    rn_webos_seal_half(_half_floor rn-half-${qt5-abi-floor_QREAL} qt5-abi-floor
-            react_webos_qt rn_webos_main_${qt5-abi-floor_QREAL})
-    rn_webos_seal_half(_half_second rn-half-${qt5-abi-second_QREAL} qt5-abi-second
-            react_webos_qt_second rn_webos_main_${qt5-abi-second_QREAL})
-    rn_webos_check_sealed(rn-sealed-check "${_half_floor}" "${_half_second}")
-
-    set(RN_WEBOS_APP_SOURCES compat.cpp "${_half_floor}" "${_half_second}")
-    # Which half is for which releases, for the verification: see scripts/check-compat.py.
-    set(RN_WEBOS_HALVES "${qt5-abi-floor_RELEASES}" "${_half_floor}"
-                        "${qt5-abi-second_RELEASES}" "${_half_second}")
-    set(RN_WEBOS_APP_QT qt5-compat)
-    # helpers is webOS' own luna-service library. It reached the executable as a usage
-    # requirement of react_webos_qt; the halves are plain object files now, and an object
-    # file carries no link libraries, so it is named here instead.
-    set(RN_WEBOS_APP_LAYER helpers)
-else ()
-    set(RN_WEBOS_APP_SOURCES main.cpp)
-    set(RN_WEBOS_APP_QT qt5-tv)
-    set(RN_WEBOS_APP_LAYER react_webos_qt)
-endif ()
-
-add_executable(rn-example ${RN_WEBOS_APP_SOURCES})
+add_executable(rn-example main.cpp)
 
 target_link_libraries(rn-example PRIVATE
-        ${RN_WEBOS_APP_LAYER}
+        react_webos_qt
         react_webos_platform
         react_webos_qt_old_symbols
         ${RN_WEBOS_LIBS}
-        ${RN_WEBOS_APP_QT}
+        qt5-tv
         # dladdr, which turns a crash backtrace into module+offset that addr2line takes
         # directly. glibc keeps it in libdl until 2.34, and the television is on 2.12.
         ${CMAKE_DL_LIBS})
@@ -79,7 +48,6 @@ webos_add_ipk(
         TITLE "React Native"
         COLOR "#00d8ff"
         WEBOS_VERSIONS "${RN_WEBOS_RELEASES}"
-        COMPAT_HALVES ${RN_WEBOS_HALVES}
         ASSETS "${CMAKE_BINARY_DIR}/bundle/example/assets"
         BUNDLE_LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
@@ -128,14 +96,14 @@ webos_add_runtime(
 # init` generates. It is a test of the platform rather than a sample: if the screen React
 # Native ships renders and can be driven with a remote, the port is honest about what it
 # supports. Its assets are a directory tree, because <Image> resolves them by path.
-add_executable(rn-official ${RN_WEBOS_APP_SOURCES})
+add_executable(rn-official main.cpp)
 
 target_link_libraries(rn-official PRIVATE
-        ${RN_WEBOS_APP_LAYER}
+        react_webos_qt
         react_webos_platform
         react_webos_qt_old_symbols
         ${RN_WEBOS_LIBS}
-        ${RN_WEBOS_APP_QT}
+        qt5-tv
         ${CMAKE_DL_LIBS})
 
 set_target_properties(rn-official PROPERTIES
@@ -149,7 +117,6 @@ webos_add_ipk(
         TITLE "React Native (official screen)"
         COLOR "#087ea4"
         WEBOS_VERSIONS "${RN_WEBOS_RELEASES}"
-        COMPAT_HALVES ${RN_WEBOS_HALVES}
         # Deliberately the older lifecycle interface. Some apps must use version 1, and a
         # platform that only works under 2 would not know it - so one of the two apps here
         # runs under each, and the difference is exercised rather than assumed.
@@ -176,3 +143,80 @@ if (TARGET rn-official-bundle-hbc)
     add_dependencies(rn-official-bundle-hbc rn-official-bundle)
     add_dependencies(rn-official-ipk rn-official-bundle-hbc)
 endif()
+
+
+# --- the compat variant -------------------------------------------------------------
+#
+# The same application again, built to run on webOS 1 as well as everything since. Not a
+# replacement for the one above and not a default: it is a second product, staged beside
+# it, and an app chooses by which runtime directory it installs.
+#
+#   build/runtime/            webOS 2.2.3 and up, with <Video>
+#   build/runtime-compat/     webOS 1 and up, without <Video>
+#
+# What makes it one binary rather than two is that the Qt-facing layer is compiled twice -
+# once against webOS 1's qreal=float Qt, once against the qreal=double Qt of everything
+# since - and each copy sealed so the two cannot see each other's symbols. app/compat.cpp
+# holds main() and asks the installed libQt5Quick which it is. cmake/seal.cmake is the
+# mechanism and docs/PORTING.md is the reasoning.
+#
+# The cost is <Video>, and it is not a choice: one executable has one DT_NEEDED list, that
+# list is resolved before main(), and webOS 1 ships no libQt5Multimedia. Hence two products
+# rather than one - the trade is real, so it is made where someone can see it.
+if (RN_WEBOS_COMPAT)
+    rn_webos_seal_half(_half_modern rn-half-${qt5-abi-floor_QREAL} qt5-abi-floor
+            react_webos_qt_compat rn_webos_main_${qt5-abi-floor_QREAL})
+    rn_webos_seal_half(_half_old rn-half-${qt5-abi-second_QREAL} qt5-abi-second
+            react_webos_qt_compat_old rn_webos_main_${qt5-abi-second_QREAL})
+    rn_webos_check_sealed(rn-sealed-check "${_half_modern}" "${_half_old}")
+
+    add_executable(rn-example-compat compat.cpp "${_half_modern}" "${_half_old}")
+    target_link_libraries(rn-example-compat PRIVATE
+            # helpers is webOS' own luna-service library. It reached the executable as a
+            # usage requirement of the Qt layer; the halves are plain object files now, and
+            # an object file carries no link libraries, so it is named here instead.
+            helpers
+            react_webos_platform
+            react_webos_qt_old_symbols
+            ${RN_WEBOS_LIBS}
+            # Stubs unioned over both firmwares, so setX(float) and setX(double) are both
+            # nameable even though no television has both.
+            qt5-compat
+            ${CMAKE_DL_LIBS})
+    set_target_properties(rn-example-compat PROPERTIES
+            SKIP_BUILD_RPATH TRUE
+            BUILD_WITH_INSTALL_RPATH TRUE
+            INSTALL_RPATH "$ORIGIN/lib")
+
+    webos_add_ipk(
+            TARGET rn-example-compat
+            APPID org.webosbrew.rn.example.compat
+            TITLE "React Native (compat)"
+            COLOR "#00d8ff"
+            # Which half is for which releases, for the verification - a compat ipk cannot
+            # be held to "no findings", because the dormant half is reported missing on
+            # every set. See scripts/check-compat.py.
+            COMPAT_HALVES "${qt5-abi-floor_RELEASES}" "${_half_modern}"
+                          "${qt5-abi-second_RELEASES}" "${_half_old}"
+            ASSETS "${CMAKE_BINARY_DIR}/bundle/example/assets"
+            BUNDLE_LIBS
+            "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
+            "${CMAKE_BINARY_DIR}/shipped/libatomic.so.1"
+            "${RN_WEBOS_HERMES_VM}"
+            "$<TARGET_FILE:jsi>"
+            MEDIA "${CMAKE_BINARY_DIR}/bundle/example/bundle.webos.js"
+            "${CMAKE_BINARY_DIR}/bundle/example/bundle.webos.hbc")
+    add_dependencies(rn-example-compat-ipk rn-example-bundle)
+    if (TARGET rn-example-bundle-hbc)
+        add_dependencies(rn-example-compat-ipk rn-example-bundle-hbc)
+    endif ()
+
+    webos_add_runtime(
+            TARGET rn-example-compat
+            NAME rn-runtime-compat
+            OUT "${RN_WEBOS_RUNTIME_DIR}-compat"
+            LIBS
+            "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
+            "${RN_WEBOS_HERMES_VM}"
+            "$<TARGET_FILE:jsi>")
+endif ()

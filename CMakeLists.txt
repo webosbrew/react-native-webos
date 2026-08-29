@@ -44,33 +44,33 @@ if (NOT RN_WEBOS_HOST AND NOT CMAKE_C_COMPILER MATCHES "arm-webos-linux-gnueabi"
             "-DRN_WEBOS_HOST=ON.")
 endif ()
 
-# One binary for every television, rather than one per Qt ABI.
+# A second product, for the televisions the ordinary one cannot reach.
 #
 # webOS 1 runs a Qt built with qreal=float and everything since runs qreal=double, which
-# changes the size of QRectF, QPointF and QSizeF - a different ABI, not a missing API, so
-# no amount of runtime checking bridges it from inside one compilation. A compat build
+# changes the size of QRectF, QPointF and QSizeF - a different ABI, not a missing API, so no
+# amount of runtime checking bridges it from inside one compilation. The compat variant
 # compiles the Qt-facing layer TWICE, seals each copy so the two cannot see each other's
-# symbols, links both into one executable, and picks one at startup by asking the Qt that
-# is actually installed which it is. docs/PORTING.md has the whole story under "One binary
-# for both ABIs".
+# symbols, links both into one executable, and picks at startup by asking the Qt that is
+# actually installed which it is. docs/PORTING.md has the whole story under "One binary for
+# both ABIs".
 #
-# It rests on lazy binding: the half that does not run leaves its Qt calls unresolved, and
-# the loader only minds an undefined function when something calls it. That is the default
-# and the verify target checks it, but it is an assumption the two-executable alternative
-# does not make - which is why this is an option rather than the only way.
+# It is built ALONGSIDE the ordinary one rather than instead of it, because the two are not
+# the same product:
 #
-# OFF builds exactly what this port built before it existed: one ABI, chosen by
-# QT5_FLOOR_FIRMWARE, and no sealing pass anywhere near it.
-# Renamed from RN_WEBOS_UNIVERSAL. Refused rather than ignored, because an existing build
-# directory would otherwise keep the old variable, stop being read, and silently take this
-# option's default instead - which is the opposite of what someone who set it to OFF asked
-# for.
-if (DEFINED RN_WEBOS_UNIVERSAL)
-    message(FATAL_ERROR "RN_WEBOS_UNIVERSAL is now RN_WEBOS_COMPAT. Configure with "
-            "-URN_WEBOS_UNIVERSAL -DRN_WEBOS_COMPAT=${RN_WEBOS_UNIVERSAL}.")
-endif ()
-
-option(RN_WEBOS_COMPAT "One binary for both Qt ABIs, webOS 1 included" ON)
+#   build/runtime/          webOS 2.2.3 and up, with <Video>
+#   build/runtime-compat/   webOS 1 and up, without <Video>
+#
+# <Video> is the price and it is not negotiable within one binary: an executable has one
+# DT_NEEDED list, that list is resolved before main(), and webOS 1 ships no libQt5Multimedia.
+# So an app chooses by which runtime it installs, and neither choice is hidden in a default.
+#
+# The compat variant also rests on lazy binding - the half that does not run leaves its Qt
+# calls unresolved, and the loader only minds an undefined function when something calls it.
+# That is the default and the verify target checks it, but it is an assumption the ordinary
+# build does not make.
+#
+# OFF skips it, which is a faster build and nothing else.
+option(RN_WEBOS_COMPAT "Also build the compat runtime: one binary, both Qt ABIs, webOS 1 up" ON)
 
 # Not on the desktop. The host target links this machine's own Qt, so there is one ABI and
 # no firmware dump to read a second one out of - and the host build exists to iterate, not

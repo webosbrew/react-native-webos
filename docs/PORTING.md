@@ -2160,9 +2160,21 @@ source cost.
 ### One binary for both ABIs
 
 Two builds is an honest answer and a poor deliverable, so `RN_WEBOS_COMPAT` (default on)
-produces one executable that carries both and picks at startup. It is not a workaround for
-the qreal split - the split is still real, and everything above still holds. It is two
-copies of the Qt-facing layer in one file, kept from seeing each other.
+produces a **second product** alongside the ordinary one: an executable that carries both
+ABIs and picks at startup. It is not a workaround for the qreal split - the split is still
+real, and everything above still holds. It is two copies of the Qt-facing layer in one file,
+kept from seeing each other.
+
+Two products rather than one option choosing a winner, because they are genuinely different
+things and the difference cannot be hidden:
+
+| | runs on | `<Video>` | `rn-app` |
+|---|---|---|---|
+| `build/runtime/` | webOS 2.2.3 and up | yes | 4,269,140 |
+| `build/runtime-compat/` | webOS 1 and up | no | 5,012,748 |
+
+An app chooses by which runtime directory it installs from - `scripts/package-webos.js`
+takes either - so nothing about the trade is decided by a default someone did not read.
 
 **Lazy binding is what makes it possible, and it is not the hard part.** The half that does
 not run leaves its Qt calls unresolved, and the loader only minds an undefined function
@@ -2238,12 +2250,15 @@ first use - the process would not have started.
 **Libraries intersect where symbols union.** The compat stub set unions symbols across
 both firmwares, because a symbol only one set exports is fine. It cannot union libraries: a
 DT_NEEDED entry is resolved before any of our code runs, and a missing one is refused. webOS
-1 ships no libQt5Multimedia, so a compat binary must not name it - which means
-**`<Video>` is not available in a compat build at all**, on any set. The JavaScript sees
-the same `__webosCapabilities.video` it sees on webOS 1 and degrades the same way.
-`RN_WEBOS_COMPAT=OFF` gets it back for modern televisions. Getting both would mean the
-video view behind a dlopened plugin of its own; `platform/VideoComponent.cpp` is already
-Qt-free, so only `WebOSVideoView` would have to move.
+1 ships no libQt5Multimedia, so a compat binary must not name it - which means **`<Video>`
+is not available in the compat runtime at all**, on any set, and the JavaScript sees the
+same `__webosCapabilities.video` it sees on webOS 1 and degrades the same way. This is the
+whole reason there are two runtimes instead of one.
+
+Making the trade disappear would mean the video view behind a dlopened plugin of its own,
+carrying its own DT_NEEDED. The boundary is favourable: `platform/VideoComponent.cpp` - the
+props, shadow node and descriptor - is Qt-free, so `<Video>` would keep laying out and stay
+registered; only `WebOSVideoView` and its three QtMultimedia types would move.
 
 **Verification could not stay "no findings".** A compat ipk legitimately reports the
 dormant half's symbols on every set. `scripts/check-compat.py` makes the sharper claim
@@ -2261,8 +2276,8 @@ because only the Qt layer is duplicated and React Native, Hermes and the bundle 
 A second executable with an exec launcher would have been +4.2 MB.
 
 **What it assumes.** Lazy binding, which `LD_BIND_NOW` in the environment would take away.
-Nothing in the binary can defend against that, and it is the reason this is an option rather
-than the only way - two separate builds assume nothing.
+Nothing in the binary can defend against that, and it is a second reason the ordinary
+runtime is still built and still the one most apps want: it assumes nothing.
 
 **Multimedia is compiled out rather than dlopened.** webOS 1 ships no `libQt5Multimedia` at
 all, which `qt5/CMakeLists.txt` notices while generating the stubs and reports as
