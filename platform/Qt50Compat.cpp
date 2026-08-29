@@ -36,10 +36,13 @@ __attribute__((visibility("hidden"))) void *rnQt50MaterialShaderDtor(void *self)
 // The complete-object and base-object destructors. Nothing needs the deleting one: it is
 // reached through a vtable, and every vtable that has a slot for it belongs to one of this
 // port's own subclasses, which emit their own.
-void *_ZN17QSGMaterialShaderD1Ev(void *self)
-        __attribute__((alias("rnQt50MaterialShaderDtor"), visibility("hidden")));
-void *_ZN17QSGMaterialShaderD2Ev(void *self)
-        __attribute__((alias("rnQt50MaterialShaderDtor"), visibility("hidden")));
+// nothrow on both, because GCC infers it for the definition above and an alias that
+// promises less than what it points at is -Wmissing-attributes. A destructor that cannot
+// throw is also the truth: this one does nothing.
+void *_ZN17QSGMaterialShaderD1Ev(void *self) __attribute__((
+        alias("rnQt50MaterialShaderDtor"), visibility("hidden"), nothrow));
+void *_ZN17QSGMaterialShaderD2Ev(void *self) __attribute__((
+        alias("rnQt50MaterialShaderDtor"), visibility("hidden"), nothrow));
 }
 
 #endif  // RN_WEBOS_QT_NO_MATERIALSHADER_DTOR

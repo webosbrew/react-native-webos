@@ -54,7 +54,14 @@ add_compile_options(
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=class-memaccess>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=maybe-uninitialized>"
-        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=unknown-pragmas>"
+        # Off rather than merely not-an-error. `#pragma mark` is Xcode's code-folding
+        # marker; React Native uses it in about three thousand places across its headers,
+        # GCC does not implement it, and the result was 1661 of this build's 1853 warnings.
+        # Nothing here would ever write one, so the only thing the warning could report is
+        # somebody else's editor hint - while burying the hundred-odd warnings that are
+        # about this code. The other -Wno-error= lines below stay as they are: those
+        # warnings say something, they just must not stop the build.
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unknown-pragmas>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=pragmas>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=return-type>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=sign-compare>"
