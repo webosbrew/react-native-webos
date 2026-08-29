@@ -51,6 +51,7 @@ inline const QColor kForegroundSub = QColor(QStringLiteral("#b3b3b3"));   // on-
 inline const QColor kSurface = QColor(QStringLiteral("#5b5d66"));         // surface-default
 inline const QColor kSurfaceTrack = QColor(QStringLiteral("#696969"));    // surface-default-track
 inline const QColor kError = QColor(QStringLiteral("#ff6e42"));  // on-background-default-error
+inline const QColor kSpinnerSurface = QColor(QStringLiteral("#42444a"));  // surface-spinner
 
 // Focus is not an outline on either theme. The control INVERTS: its surface goes white and
 // its label goes near-black, with a drop shadow underneath it. Sandstone does the same with
@@ -64,10 +65,11 @@ inline const QColor kOnSurfaceFocused = QColor(QStringLiteral("#262626")); // on
 // Limestone: --semantic-radius-button is --primitive-radius-36, 36px at UHD.
 inline constexpr float kControlRadius = 18.0f;
 
-// Sandstone's InputField: 3.5rem tall, .625rem of padding either side. Limestone's inline
-// InputField does not state a height - it is composed from padding and line box - so the
-// measured one is used rather than an invented one.
-inline constexpr float kInputHeight = 84.0f;
+// Limestone's InputField, MEASURED rather than read: it states no height - the box comes
+// from its padding and line box - so it was captured on the set and came out at 68. The 84
+// here before was Sandstone's 3.5rem, which is the previous theme's answer to the same
+// question and 16 too tall.
+inline constexpr float kInputHeight = 68.0f;
 inline constexpr float kInputPaddingX = 15.0f;
 
 // Sandstone's InputField text is 1.25rem. Limestone's equivalent is --primitive-font-size-78,

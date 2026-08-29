@@ -12,7 +12,8 @@
  * See docs/PORTING.md on what a Limestone component actually costs to port.
  *
  * All values are Limestone's UHD pixels halved for the 1080p this port renders at:
- * height 132, min-width 300, h-padding --primitive-spacing-60, border-width 6, font-size 60.
+ * height 132, min-width-default 840, h-padding --primitive-spacing-60, border-width 6,
+ * font-size 60.
  */
 import * as React from 'react';
 import {Pressable, Text} from 'react-native';
@@ -20,12 +21,19 @@ import {Pressable, Text} from 'react-native';
 import {colors, radius} from './theme.webos';
 
 const HEIGHT = 66;
-const MIN_WIDTH = 150;
+// @lime-button-min-width-DEFAULT is 840 at UHD. @lime-button-min-width, 300, is a
+// floor for other cases and was the wrong one to read: a Limestone button with the
+// label "ok" still measures 420 on the set, so the default is what binds.
+const MIN_WIDTH = 420;
 const H_PADDING = 30;
 const BORDER = 3;
 const FONT_SIZE = 30;
 // @lime-component-spacing, --primitive-spacing-36.
 const SPACING = 18;
+// @lime-focusexpand-focus-transform. Limestone's Button defaults to focusEffect 'expand',
+// which scales the whole control rather than growing its box: measured on the set, a
+// focused button goes 420x68 -> 470x76, which is this scale and not a layout change.
+const FOCUS_SCALE = 1.1;
 
 export default function Button({
     title,
@@ -74,6 +82,9 @@ export default function Button({
                 justifyContent: 'center',
                 // @lime-disabled-opacity.
                 opacity: disabled ? 0.3 : 1,
+                // A transform, so it does not disturb the layout around it - which is what
+                // Limestone's scale() does too.
+                transform: [{scale: focused ? FOCUS_SCALE : 1}],
             }}
             {...rest}>
             <Text

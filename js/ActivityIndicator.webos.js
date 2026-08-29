@@ -18,7 +18,15 @@ import {Animated, Easing, View} from 'react-native';
 
 import {colors} from './theme.webos';
 
+// Limestone's Spinner is 'medium' by default, at @lime-spinner-size 96 - so 48 here, which
+// is React Native's 'large'. Its 'small' is 48 at UHD, so 24, which is React Native's
+// 'small'. The names differ; the two sizes are the same two sizes.
 const SIZES = {small: 24, large: 48};
+// The plate the arc sits on, which Limestone draws unless `transparent` is set - so it is
+// part of the control rather than an option. @lime-spinner-client-height, 132, halves to 66,
+// but a Limestone spinner MEASURES 72 on the set against a 48 arc, so the ratio is taken
+// from what renders rather than from the variable.
+const PLATE_SCALE = 72 / 48;
 // @lime-spinner-line-width, 6px at UHD.
 const LINE = 3;
 // @lime-spinner-time. A duration rather than a length, so it is not halved.
@@ -58,7 +66,8 @@ export default function ActivityIndicator({
     }, [animating, spin]);
 
     if (!animating && hidesWhenStopped) {
-        return <View style={[{width: diameter, height: diameter}, style]} {...rest} />;
+        const hidden = Math.round(diameter * PLATE_SCALE);
+        return <View style={[{width: hidden, height: hidden}, style]} {...rest} />;
     }
 
     const ring = {
@@ -69,8 +78,26 @@ export default function ActivityIndicator({
         borderWidth: line,
     };
 
+    const plate = Math.round(diameter * PLATE_SCALE);
+
     return (
-        <View style={[{width: diameter, height: diameter}, style]} {...rest}>
+        <View
+            style={[
+                {width: plate, height: plate, alignItems: 'center', justifyContent: 'center'},
+                style,
+            ]}
+            {...rest}>
+            {/* The plate. Sized from @lime-spinner-client-height rather than the ring, which
+                is why it is larger than the arc it holds. */}
+            <View
+                style={{
+                    position: 'absolute',
+                    width: plate,
+                    height: plate,
+                    borderRadius: plate / 2,
+                    backgroundColor: colors.spinnerSurface,
+                }}
+            />
             {/* The track: the full circle at 0.2, which is what stops the head reading as a
                 stray arc floating in the dark. */}
             <View style={[ring, {borderColor: color, opacity: TRACK_OPACITY}]} />

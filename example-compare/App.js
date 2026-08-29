@@ -28,12 +28,11 @@ export default function App() {
       <View style={row}>
         <Text style={label}>Switch</Text>
         <Switch value={on} onValueChange={setOn} />
-        <View style={{width: 24}} />
-        <Switch value={false} onValueChange={() => {}} />
       </View>
       <View style={row}>
         <Text style={label}>Spinner</Text>
-        <ActivityIndicator />
+        {/* Limestone's Spinner defaults to 'medium', which is this 'large'. */}
+        <ActivityIndicator size="large" />
       </View>
       <View style={row}>
         <Text style={label}>TextInput</Text>

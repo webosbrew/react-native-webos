@@ -49,6 +49,9 @@ export const colors = {
     popupSurface: '#8d909e',      // surface-popup-default
     onPopupSurface: '#262626',    // on-surface-popup-default
     scrim: '#000000',             // scrim-default
+    // A Limestone Spinner sits on a plate: its `transparent` prop defaults to false, so
+    // the disc is part of the control rather than an option.
+    spinnerSurface: '#42444a',    // surface-spinner
 };
 
 // Limestone's radius tokens, halved from UHD: button 36, container 60, popup 108.
