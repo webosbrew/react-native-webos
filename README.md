@@ -223,6 +223,32 @@ component, still needs this repository and the NDK - `react_codegen_rncore` is g
 from JavaScript specs and the component registry is a link-time closure, so a JavaScript-only
 app is free and anything else is a rebuild.
 
+### And two more: `--runtime compat`
+
+The other axis is which televisions, and it exists because of one library.
+
+| | standard | `compat` |
+|---|---|---|
+| runs on | webOS 2.2.3 and up | **webOS 1 and up** |
+| `<Video>` | yes | **no** |
+| runtime on disk | 10 MB (`lean` 8.3 MB) | 11 MB (`compat-lean` 9.0 MB) |
+
+webOS 1 runs a Qt built with `qreal=float` and everything since runs `qreal=double`, which
+changes the size of `QRectF`, `QPointF` and `QSizeF`. That is an ABI rather than an API, so
+one compilation cannot serve both: the compat runtime carries the Qt-facing layer twice,
+sealed so neither copy can see the other's symbols, and picks at startup by asking the
+installed libQt5Quick which it is. `docs/PORTING.md` has it under "One binary for both
+ABIs".
+
+`<Video>` is the price, and not a choice. An executable has one `DT_NEEDED` list, it is
+resolved before the program starts, and webOS 1 ships no `libQt5Multimedia` - so a binary
+that names it cannot start there at all. An app built on the compat runtime sees
+`__webosCapabilities.video === false`, and `<Video>` keeps its place in the layout and calls
+`onError` once rather than leaving a blank rectangle.
+
+Most apps want the standard runtime. Reach for `compat` when 2014-2015 sets matter more
+than video.
+
 ## Developing the renderer, without a television
 
 Most of what this project is - the views, text layout, focus, mounting, networking - is Qt
@@ -313,25 +339,72 @@ still open.
 
 ## Releasing
 
-The runtime cannot be built by CI - a hosted runner has neither the buildroot NDK nor a
-cross-built Hermes - so a release is made by whoever has them:
+A release is made by whoever has the NDK and a cross-built Hermes. CI can build both now -
+see below - but the runtime that ships is built here, so that what is published is what was
+tested rather than something a runner assembled from a different clang:
 
 ```sh
 cmake -B build -DRN_WEBOS_HERMES_LEAN=OFF
-cmake --build build --target rn-runtime      # build/runtime
+cmake --build build --target rn-runtime rn-runtime-compat
 cmake -B build -DRN_WEBOS_HERMES_LEAN=ON
-cmake --build build --target rn-runtime      # build/runtime-lean
-scripts/pack-runtime.sh                      # dist/runtime-<version>.tar.gz, ~7 MB
+cmake --build build --target rn-runtime rn-runtime-compat
+scripts/pack-runtime.sh                      # dist/runtime-<version>.tar.gz, ~16 MB
 gh release create v<version> dist/runtime-<version>.tar.gz
 ```
+
+Four runtimes: full and lean, each standard and compat. `pack-runtime.sh` refuses to pack
+unless all four are there and no two are the same binary - a lean configure that did not
+take used to be invisible until an app was 1.8 MB larger than it should be. It also
+assembles each one into an ipk the way a consumer would and verifies it against LG's
+firmware dumps, so a runtime that cannot start on the televisions it claims never leaves
+this machine.
 
 Switching that option changes only what the executable links, so the second build relinks
 rather than recompiling - a few seconds, not another full build.
 
 Publishing the release runs `.github/workflows/publish.yml`, which checks that the tag and
 package.json agree, bundles an example to prove the resolver still works, unpacks that
-runtime into the tarball, and publishes to GitHub Packages. A release without a runtime
-attached fails rather than publishing a package that cannot package anything.
+runtime into the tarball, verifies every runtime in it against the firmware dumps, and
+publishes to GitHub Packages. A release without a runtime attached fails rather than
+publishing a package that cannot package anything.
+
+## Continuous integration
+
+Three workflows, split by what they can answer and what it costs:
+
+| | when | what it proves |
+|---|---|---|
+| `ci.yml` | every push, ~2 min | the platform still resolves, every example still bundles, the release tooling still parses |
+| `build.yml` | every push | the native half cross-compiles, and both products can start on the televisions they claim |
+| `publish.yml` | a release | what is about to be published can start on them too |
+
+`build.yml` is the one that matters and the one that costs: it cross-compiles ReactCommon,
+Hermes and three copies of the Qt layer, then runs the same `-verify` targets this
+repository runs locally, against LG's firmware symbol dumps. A commit that reaches for a Qt
+symbol newer than the floor, or that breaks the sealing between the two ABI halves, fails on
+the commit that did it rather than at release. It ends by packaging what a *consumer*
+assembles and verifying that too - the runtime and this repository's own ipks are not the
+same file, and the difference is where a missing `libatomic.so.1` hid for as long as the
+runtime existed.
+
+Nothing expensive is rebuilt without reason: the NDK is cached on its release tag, Hermes on
+the script and patches that produce it, the C++ on ccache. Each is saved the moment it
+exists rather than at the end of the job, because a job that fails saves nothing - which
+cost two Hermes builds before it was noticed.
+
+`ci.yml` also carries a weekly job that verifies the *published* runtimes against today's
+dumps. It is the only check here that can go red without a change to this repository: LG
+ships a webOS release, the toolbox gains a dump for it, and a binary that was fine against
+every set that existed may need something the new one does not export.
+
+To run any of them locally instead of pushing:
+
+```sh
+gh extension install nektos/gh-act
+gh act -l                       # what would run
+gh act -n -j native             # dry run: wiring, not work
+gh act -j javascript            # actually run the fast one
+```
 
 ## License
 
