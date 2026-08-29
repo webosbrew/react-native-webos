@@ -4,12 +4,20 @@
 # hand from the Actions tab - nothing about merging to main should put a version on a
 # registry, because a version that exists cannot be taken back.
 #
-# The published package carries the prebuilt runtimes - full and lean - so an app needs
-# neither the NDK nor a compiler. They cannot be built here: a hosted runner has no
-# buildroot NDK and no cross-built Hermes. So they are built by hand with
+# The published package carries the prebuilt runtimes - full and lean, standard and compat -
+# so an app needs neither the NDK nor a compiler. They cannot be built here: a hosted runner
+# has no buildroot NDK and no cross-built Hermes. So they are built by hand with
 # scripts/pack-runtime.sh, attached to the release, and unpacked into the tarball below.
 # A release without them is a mistake worth failing on: the package would install and then
 # be unable to package anything.
+#
+# What CAN be done here is check them. A runtime is a binary that has to start on
+# televisions nobody in this workflow owns, and whether it will is decided by its dynamic
+# symbols and its DT_NEEDED - both readable from the file, both comparable against LG's own
+# firmware symbol dumps. So every runtime is assembled into an ipk the way a consumer would
+# and verified before anything is published. That is not a formality: the runtime shipped
+# without libatomic.so.1 for as long as it existed, and no set below webOS 5 could have
+# started it.
 name: Publish
 
 on:
@@ -77,14 +85,64 @@ jobs:
         run: |
           if ! gh release download "$GITHUB_REF_NAME" --pattern 'runtime-*.tar.gz' --dir /tmp; then
             echo "::error::no runtime-<version>.tar.gz on $GITHUB_REF_NAME. Build it with"
-            echo "::error::cmake --build build --target rn-runtime && scripts/pack-runtime.sh,"
-            echo "::error::then gh release upload $GITHUB_REF_NAME dist/runtime-*.tar.gz"
+            echo "::error::cmake --build build --target rn-runtime rn-runtime-compat,"
+            echo "::error::then scripts/pack-runtime.sh and"
+            echo "::error::gh release upload $GITHUB_REF_NAME dist/runtime-*.tar.gz"
             exit 1
           fi
           tar xzf /tmp/runtime-*.tar.gz -C .
-          test -x runtime/rn-app
-          test -x runtime-lean/rn-app
-          ls -l runtime/lib runtime-lean/lib
+          for variant in runtime runtime-lean runtime-compat runtime-lean-compat; do
+            test -x "$variant/rn-app" || {
+              echo "::error::the archive has no $variant/rn-app - see scripts/pack-runtime.sh"
+              exit 1
+            }
+            ls -l "$variant/lib"
+          done
+
+      # LG's firmware symbol dumps, and the tool that reads them. From the toolbox's own
+      # release rather than built here, because it is Rust and this is a Node workflow.
+      - name: Install the webOS firmware symbol dumps
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download --repo webosbrew/dev-toolbox-cli --dir /tmp/toolbox \
+            --pattern 'webosbrew-toolbox-ipk-verify_*_amd64.deb' \
+            --pattern 'webosbrew-toolbox-fw-symbols_*_amd64.deb'
+          sudo dpkg -i /tmp/toolbox/*.deb
+          ls /usr/share/webosbrew/compat-checker/data | head -3
+
+      # The gate. Each runtime is assembled into an ipk exactly as `react-native
+      # package-webos` would, then checked against every firmware in the range that runtime
+      # claims. A missing library or an eagerly bound symbol means a television refuses the
+      # process at load, before any of our code runs, so neither is survivable and neither
+      # is caught by anything else in this pipeline.
+      #
+      # The compat runtimes get scripts/check-compat.py instead of the verifier directly:
+      # they carry both Qt ABIs, so the dormant half IS reported missing on every set and
+      # that is correct. It cannot make its sharpest check here - which half needs what
+      # needs the sealed objects from the build tree, which a release does not carry - and
+      # it says so rather than quietly checking less.
+      - name: The runtimes can start on the televisions they claim
+        if: github.event_name == 'release'
+        run: |
+          set -e
+          for variant in runtime runtime-lean; do
+            echo "== $variant (webOS 2.2.3 and up)"
+            node -e "require('./scripts/package-webos.js').packageApp({
+                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+                runtime: '$PWD/$variant', out: '/tmp/ci-$variant'})" > /dev/null
+            webosbrew-ipk-verify -S -d -r '>=2' /tmp/ci-$variant/*.ipk | tee /tmp/out.txt
+            grep -q 'All OK' /tmp/out.txt
+          done
+          for variant in runtime-compat runtime-lean-compat; do
+            echo "== $variant (webOS 1 and up)"
+            node -e "require('./scripts/package-webos.js').packageApp({
+                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+                runtime: '$PWD/$variant', out: '/tmp/ci-$variant'})" > /dev/null
+            python3 scripts/check-compat.py --ipk /tmp/ci-$variant/*.ipk \
+              --releases '>=2' --releases '<2'
+          done
 
       - name: What would be published
         run: npm pack --dry-run

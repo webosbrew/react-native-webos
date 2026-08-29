@@ -1,0 +1,77 @@
+# What a hosted runner can check on every push.
+#
+# Not the native half. Building it needs the openlgtv buildroot NDK and a cross-built
+# Hermes, neither of which a hosted runner has and neither of which is worth downloading
+# per commit - so nothing here compiles C++, and the compatibility of a BINARY is checked
+# where a binary exists: in publish.yml, against the runtimes attached to a release, before
+# they reach a registry.
+#
+# What is here is the half that a change to this repository can break without anyone
+# noticing locally: whether the platform still resolves, and whether the tools that gate a
+# release still run.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  javascript:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+
+      # The out-of-tree platform is a Metro resolver, and a resolver breaks silently: the
+      # bundle either builds or names a module nobody expected. example-surface exercises
+      # the most of it, so it is the one that has to keep bundling.
+      - name: The platform still resolves
+        run: |
+          npx react-native bundle \
+            --platform webos \
+            --entry-file example-surface/index.js \
+            --dev false \
+            --bundle-output /tmp/check.webos.js
+          ls -l /tmp/check.webos.js
+
+      # Every example, not only the one above: each is a different corner of the platform's
+      # JavaScript, and one that stops bundling is a broken sample nobody runs until later.
+      #
+      # example-rntester is skipped, and not because it is broken: it bundles React Native's
+      # OWN test app out of a checkout of React Native beside this one (../rn-src), which is
+      # not part of this repository and is not on a runner. It fails with a message saying
+      # exactly that, which is the right behaviour for it and the wrong thing to gate on.
+      - name: Every example bundles
+        run: |
+          status=0
+          for entry in example*/index.js; do
+            case "$entry" in example-rntester/*) printf '  skip  %s (needs ../rn-src)\n' "$entry"; continue;; esac
+            if npx react-native bundle --platform webos --entry-file "$entry" \
+                --dev false --bundle-output /tmp/bundle.js > /tmp/bundle.log 2>&1; then
+              printf '  ok    %s\n' "$entry"
+            else
+              printf '  FAIL  %s\n' "$entry"
+              tail -20 /tmp/bundle.log
+              status=1
+            fi
+          done
+          exit $status
+
+      # The scripts that gate a release are themselves untested code. Parsing them is a
+      # low bar and it is the bar that would have caught a stray edit.
+      - name: The release tooling parses
+        run: |
+          node -e "require('./scripts/package-webos.js')"
+          node -e "require('./react-native.config.js')"
+          node -e "require('./metro-config.js')"
+          python3 -c "import ast,sys; ast.parse(open('scripts/check-compat.py').read())"
+          bash -n scripts/pack-runtime.sh

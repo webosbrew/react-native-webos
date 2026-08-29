@@ -8,6 +8,11 @@ qreal=double Qt of everything since, and on any given television one of those is
 unreachable code whose calls will never be made. Those symbols are reported, and they are
 fine.
 
+Two of the three checks below need nothing but the ipk, which is what lets them run in CI
+against a published runtime, where the build tree that produced it is long gone. The third
+needs the sealed halves and so runs where they exist. Passing --half is what turns it on;
+without it this says so rather than quietly checking less.
+
 What is NOT fine, and what this checks:
 
   * a missing LIBRARY - DT_NEEDED is resolved before any code runs, so the process would
@@ -55,26 +60,33 @@ def findings(verifier: str, ipk: str, releases: str):
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--verifier", default="webosbrew-ipk-verify")
-    p.add_argument("--nm", required=True)
+    # Only needed with --half: reading the sealed objects is the one thing that uses it.
+    p.add_argument("--nm", default="nm")
     p.add_argument("--ipk", required=True)
     # Each half: the releases it is FOR, and the sealed object whose undefined symbols say
     # what it needs. Two values rather than one joined by "=", because a release expression
     # is ">=2".
     p.add_argument("--half", action="append", nargs=2, metavar=("RELEASES", "OBJECT"),
-                   required=True)
+                   default=[])
+    # Which releases to look at when the halves are not available to name them.
+    p.add_argument("--releases", action="append", default=[],
+                   help="a release expression to check; repeatable. Implied by --half.")
     args = p.parse_args()
 
-    halves = {}
-    for releases, obj in args.half:
-        halves[releases] = undefined_symbols(args.nm, obj)
-    if len(halves) < 2:
-        print("check-compat: need at least two halves", file=sys.stderr)
+    halves = {releases: undefined_symbols(args.nm, obj) for releases, obj in args.half}
+    ranges = list(halves) or args.releases
+    if len(ranges) < 2:
+        print("check-compat: give two --half, or two --releases", file=sys.stderr)
         return 2
+    if not halves:
+        print("  (no --half given: checking for missing libraries and eager binding only,")
+        print("   not which half needs what - that needs the sealed objects)")
 
     problems = []
-    for releases, live in halves.items():
-        dormant = set().union(*(s for r, s in halves.items() if r != releases))
-        allowed = dormant - live
+    for releases in ranges:
+        live = halves.get(releases)
+        dormant = set().union(*(s for r, s in halves.items() if r != releases)) if halves else set()
+        allowed = (dormant - live) if live is not None else None
         for firmware, kind, detail, lazy in findings(args.verifier, args.ipk, releases):
             if kind == "library":
                 problems.append(f"{firmware}: library {detail} is missing - DT_NEEDED is "
@@ -82,7 +94,7 @@ def main() -> int:
             elif not lazy:
                 problems.append(f"{firmware}: {detail} is bound eagerly, so it is resolved "
                                 f"at load whether or not anything calls it")
-            elif detail not in allowed:
+            elif allowed is not None and detail not in allowed:
                 problems.append(f"{firmware}: {detail} is needed by the half that RUNS "
                                 f"there, not only by the dormant one")
 
@@ -92,7 +104,11 @@ def main() -> int:
             print(f"  {problem}")
         return 1
 
-    for releases, live in halves.items():
+    for releases in ranges:
+        live = halves.get(releases)
+        if live is None:
+            print(f"  {releases}: OK - nothing missing at load")
+            continue
         dormant = set().union(*(s for r, s in halves.items() if r != releases))
         print(f"  {releases}: OK - {len(dormant - live)} symbol(s) of the dormant half "
               f"unresolved and never called")

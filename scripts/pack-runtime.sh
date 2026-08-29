@@ -50,6 +50,45 @@ for a in "${variants[@]}"; do
     done
 done
 
+# Each one has to be able to start on the televisions it claims, and that is decided by its
+# DT_NEEDED and its dynamic symbols - both readable here, against LG's own firmware dumps.
+# Checked before packing rather than after publishing, because a release cannot be taken
+# back. publish.yml runs the same check again on what actually arrives; this one is so that
+# a bad runtime never leaves the machine that built it.
+#
+# The runtime is not an ipk, so it is assembled into one exactly as an app would be - which
+# also means this exercises scripts/package-webos.js, the path every consumer uses and the
+# one that shipped without libatomic.so.1 for as long as it existed.
+if ! command -v webosbrew-ipk-verify > /dev/null; then
+    echo "warning: no webosbrew-ipk-verify, packing unchecked." >&2
+    echo "         install webosbrew-toolbox-ipk-verify and webosbrew-toolbox-fw-symbols." >&2
+else
+    check="$(mktemp -d)"
+    trap 'rm -rf "$check"' EXIT
+    for variant in "${variants[@]}"; do
+        node -e "require('$here/scripts/package-webos.js').packageApp({
+            id: 'org.webosbrew.rn.packcheck', title: 'check', entry: '$here/example/index.js',
+            runtime: '$build/$variant', out: '$check/$variant'})" > /dev/null
+        case "$variant" in
+            *compat*)
+                # Both ABIs in one binary, so the dormant half is reported missing on every
+                # set and that is correct - see scripts/check-compat.py.
+                python3 "$here/scripts/check-compat.py" --ipk "$check/$variant"/*.ipk \
+                    --releases '>=2' --releases '<2' | sed "s/^/  $variant /"
+                ;;
+            *)
+                if ! webosbrew-ipk-verify -S -d -r '>=2' "$check/$variant"/*.ipk \
+                        | grep -q 'All OK'; then
+                    echo "$variant does not verify against webOS 2.2.3 and up:" >&2
+                    webosbrew-ipk-verify -S -d -r '>=2' "$check/$variant"/*.ipk >&2
+                    exit 1
+                fi
+                echo "  $variant  >=2: All OK"
+                ;;
+        esac
+    done
+fi
+
 mkdir -p "$out"
 archive="$out/runtime-$version.tar.gz"
 tar czf "$archive" -C "$build" "${variants[@]}"
