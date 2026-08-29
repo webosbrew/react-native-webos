@@ -13,10 +13,15 @@
 # touching platform/, are compile-and-link and nothing else.
 name: Build
 
+# paths-ignore rather than paths: the native build depends on more than platform/ - it
+# bundles example/index.js to check what a consumer assembles - so listing what matters
+# would be a list that quietly goes stale. Listing what cannot matter does not.
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', '**/*.md', 'assets/**']
   pull_request:
+    paths-ignore: ['docs/**', '**/*.md', 'assets/**']
   workflow_dispatch:
 
 # A second push while the first is still compiling should replace it, not queue behind it.
@@ -49,15 +54,21 @@ jobs:
       - run: npm ci
 
       - name: Tools
+        id: tools
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache clang
+          # Into the Hermes cache key below. Hermes is built with clang - the GCC build of
+          # the pinned version jumps to a garbage address during VM init on armv7 - so the
+          # compiler is an input to what comes out, and a runner image that bumps clang
+          # must not keep being served a cache the old one produced.
+          echo "clang=$(clang --version | head -1 | tr -cd 'A-Za-z0-9.')" >> "$GITHUB_OUTPUT"
 
       # 347 MB, so the tarball is cached rather than the 1.2 GB it becomes. Extracting is
       # seconds; downloading it on every run is not, and it never changes within a tag.
-      - name: Cache the NDK tarball
+      - name: Restore the NDK tarball
         id: ndk-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/ndk/${{ env.NDK_ASSET }}
           key: ndk-${{ env.NDK_TAG }}-${{ env.NDK_ASSET }}
@@ -68,6 +79,17 @@ jobs:
           mkdir -p ~/ndk
           curl -sSL -o ~/ndk/"$NDK_ASSET" \
             "https://github.com/openlgtv/buildroot-nc4/releases/download/$NDK_TAG/$NDK_ASSET"
+      # Saved here rather than by a post step, and that is the whole point of the split:
+      # actions/cache writes its cache when the JOB ends, and a job that fails skips it.
+      # The first run of this workflow failed at configure and threw away a Hermes build
+      # that had taken half an hour, then did it again on the next push. Banking each
+      # artefact the moment it exists costs nothing and cannot be lost to an unrelated
+      # failure later in the job.
+      - uses: actions/cache/save@v4
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/ndk/${{ env.NDK_ASSET }}
+          key: ${{ steps.ndk-cache.outputs.cache-primary-key }}
 
       # relocate-sdk.sh is not optional. A buildroot SDK hard-codes the prefix it was built
       # under into its wrappers, its sysroot paths and its CMake toolchain file; unpacked
@@ -80,30 +102,42 @@ jobs:
 
       # folly, glog, double-conversion, fmt, fast_float - fetched by tag, so the key is the
       # script that names the tags plus the lockfile it reads the versions out of.
-      - name: Cache third-party sources
+      - name: Restore third-party sources
         id: third-party-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: third-party
           key: third-party-${{ hashFiles('scripts/fetch-third-party.sh', 'package-lock.json') }}
       - name: Fetch third-party sources
         if: steps.third-party-cache.outputs.cache-hit != 'true'
         run: npm run third-party
+      - uses: actions/cache/save@v4
+        if: steps.third-party-cache.outputs.cache-hit != 'true'
+        with:
+          path: third-party
+          key: ${{ steps.third-party-cache.outputs.cache-primary-key }}
 
       # The long one. Two builds - host compilers, then the armv7 VM - and the key covers
       # everything that decides what comes out: the script, the patches applied to Hermes,
       # and the lockfile that pins which Hermes.
-      - name: Cache Hermes
+      - name: Restore Hermes
         id: hermes-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             hermes/build-webos
             hermes/build-host
-          key: hermes-${{ env.NDK_TAG }}-${{ hashFiles('scripts/build-hermes.sh', 'patches/hermes-*.patch', 'package-lock.json') }}
+          key: hermes-${{ env.NDK_TAG }}-${{ steps.tools.outputs.clang }}-${{ hashFiles('scripts/build-hermes.sh', 'patches/hermes-*.patch', 'package-lock.json') }}
       - name: Build Hermes for armv7
         if: steps.hermes-cache.outputs.cache-hit != 'true'
         run: npm run hermes
+      - uses: actions/cache/save@v4
+        if: steps.hermes-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            hermes/build-webos
+            hermes/build-host
+          key: ${{ steps.hermes-cache.outputs.cache-primary-key }}
 
       # The C++ React Native generates from its JavaScript specs. Not cached: it is a few
       # seconds of node, and its inputs are whatever react-native's version brought in, so
@@ -111,8 +145,9 @@ jobs:
       - name: Codegen
         run: npm run codegen
 
-      - name: Cache compiled objects
-        uses: actions/cache@v4
+      - name: Restore compiled objects
+        id: ccache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.ccache
           key: ccache-${{ env.NDK_TAG }}-${{ github.sha }}
@@ -134,6 +169,14 @@ jobs:
           ccache --zero-stats
           cmake --build build --target rn-example rn-official rn-example-compat rn-sealed-check
           ccache --show-stats | head -5
+
+      # if: always() - a failed verify still leaves objects worth keeping, and the next
+      # run should not recompile what this one already did.
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.ccache
+          key: ccache-${{ env.NDK_TAG }}-${{ github.sha }}
 
       - uses: ./.github/actions/webos-toolbox
         with:
