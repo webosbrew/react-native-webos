@@ -2764,10 +2764,29 @@ floors - `QFontMetricsF::horizontalAdvance` wants Qt 5.11, `QImage::sizeInBytes`
 Qt call without running this target unfiltered is how the list grew.
 
 Those debts have since been paid; see below. What has not changed is the distinction the
-paragraph above is really about: **webOS 6.4 is the only release this has actually been run
-on.** Everything from 2.2.3 up, and everything the webOS 1 build claims, is a claim about
-symbols - which is a real claim, it is what stops the app dying on a lazy bind - and is not
-the same as having seen it start.
+paragraph above is really about has finally moved. **webOS 6.5.2 was for a long time the
+only release this had been run on**, everything else being a claim about symbols rather
+than a sighting.
+
+On 2026-08-30 the same ipk was installed on a UH6100 running **webOS 3.4.0** - a 2016 set,
+five years older, and the release that was this port's floor for months. It renders: text,
+layout, the focus ring, `Animated` on both drivers, and the remote moving focus between
+`<Pressable>`s. The opacity interpolation composites to within a rounding step of the
+arithmetic, so alpha blending is right on a Qt from 2016 too:
+
+```
+#41cd52 at 0.35 over #0d1117  ->  predicted (31,83,44)   sampled (30,82,42)
+#58a6ff at 0.35 over #0d1117  ->  predicted (39,69,104)  sampled (38,68,104)
+```
+
+One visible difference, and it belongs to the television rather than to us: webOS 3 ships a
+condensed default font where webOS 6 has the normal one. Qt resolves whatever the set has,
+so the geometry tuned against Limestone's metrics will not land the same way on older
+firmware - worth knowing before anyone reads those defaults as exact.
+
+So 3.4.0 is a sighting now. 2.2.3, 1.4.0 and 1.2.0 remain claims about symbols - which is a
+real claim, it is what stops the app dying on a lazy bind, and is still not the same as
+having seen it start.
 
 **Qt has three blurs and none of them is reachable.** `qt_blurImage()` is exported by
 libQt5Widgets alone - zero symbols in Gui or Quick - and is private API besides;
