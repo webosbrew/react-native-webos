@@ -170,6 +170,18 @@ endfunction()
 
 enable_language(ASM)
 
+# Whether a firmware ships a library at all, which is not the same question as whether it
+# exports a symbol: webOS 1 has no libQt5Multimedia in its dump at all.
+function(_qt5_fw_has_soname FIRMWARE SONAME OUT_VAR)
+    _qt5_fw_file("${FIRMWARE}" "index.json" _index_file)
+    file(READ "${_index_file}" _index)
+    if (_index MATCHES "\"${SONAME}\"[ \t]*:")
+        set(${OUT_VAR} TRUE PARENT_SCOPE)
+    else ()
+        set(${OUT_VAR} FALSE PARENT_SCOPE)
+    endif ()
+endfunction()
+
 # One set of stubs per floor, the way media/smp/common is built once per ABI generation.
 # A sample picks its floor by which interface target it links, and gets a linker that
 # refuses everything newer.
@@ -190,8 +202,21 @@ function(_qt5_add_stub_set TARGET FIRMWARES)
             set(_output "Qt5${_module}")
             set(_soversion 5)
         endif ()
+        # The union of symbols, the INTERSECTION of libraries. A symbol only one firmware
+        # exports is fine - the half that calls it only runs there, and lazy binding means
+        # the loader never asks on the other. A LIBRARY only one firmware has is not: it
+        # lands in DT_NEEDED, and a missing DT_NEEDED entry is refused at load, before any
+        # code of ours runs at all. webOS 1 has no libQt5Multimedia, so a universal binary
+        # cannot name it and still start there.
+        set(_module_everywhere TRUE)
+        foreach (_firmware IN LISTS FIRMWARES)
+            _qt5_fw_has_soname("${_firmware}" "${_soname}" _here)
+            if (NOT _here)
+                set(_module_everywhere FALSE)
+            endif ()
+        endforeach ()
         _qt5_stub_source("${FIRMWARES}" "${_soname}" _source)
-        if (NOT _source)
+        if (NOT _source OR NOT _module_everywhere)
             message(STATUS "${FIRMWARES} has no ${_soname} - building without it")
             set(RN_WEBOS_QT_NO_${_module} 1 CACHE INTERNAL "" FORCE)
             continue()
@@ -377,18 +402,6 @@ function(_qt5_dump_has FIRMWARE LIBRARY SYMBOL OUT_VAR)
     endif ()
 endfunction()
 
-# Whether a firmware ships a library at all, which is not the same question as whether it
-# exports a symbol: webOS 1 has no libQt5Multimedia in its dump at all.
-function(_qt5_fw_has_soname FIRMWARE SONAME OUT_VAR)
-    _qt5_fw_file("${FIRMWARE}" "index.json" _index_file)
-    file(READ "${_index_file}" _index)
-    if (_index MATCHES "\"${SONAME}\"[ \t]*:")
-        set(${OUT_VAR} TRUE PARENT_SCOPE)
-    else ()
-        set(${OUT_VAR} FALSE PARENT_SCOPE)
-    endif ()
-endfunction()
-
 # --- one ABI ----------------------------------------------------------------------
 #
 # A firmware in, an INTERFACE target out carrying everything a COMPILER has to be told
@@ -423,15 +436,6 @@ function(_qt5_add_abi TARGET FIRMWARE)
         set(${TARGET}_RELEASES "<2" CACHE INTERNAL "" FORCE)
     else ()
         set(${TARGET}_RELEASES ">=2" CACHE INTERNAL "" FORCE)
-    endif ()
-
-    # QString::toUtf8 and friends were out-of-line members until Qt 5.4 turned them into
-    # inline wrappers around private static helpers. Compiling against 5.15 asks for the
-    # helpers; a set older than 5.4 exports only the members.
-    _qt5_dump_has("${FIRMWARE}" "libQt5Core.so.5" "_ZN7QString12toUtf8_helperERKS_" _has_helpers)
-    if (NOT _has_helpers)
-        message(STATUS "${FIRMWARE} has no QString conversion helpers - supplying them")
-        target_compile_definitions(${TARGET} INTERFACE RN_WEBOS_QT_NO_QSTRING_HELPERS)
     endif ()
 
     # ~QSGMaterialShader was inline while the class had no private data. Once it acquired

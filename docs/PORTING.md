@@ -2157,6 +2157,113 @@ would be reporting that a build is not something it never claimed to be. Nine `q
 literal mismatches had to be spelled `qreal(0)` to compile both ways; that is the entire
 source cost.
 
+### One binary for both ABIs
+
+Two builds is an honest answer and a poor deliverable, so `RN_WEBOS_UNIVERSAL` (default on)
+produces one executable that carries both and picks at startup. It is not a workaround for
+the qreal split - the split is still real, and everything above still holds. It is two
+copies of the Qt-facing layer in one file, kept from seeing each other.
+
+**Lazy binding is what makes it possible, and it is not the hard part.** The half that does
+not run leaves its Qt calls unresolved, and the loader only minds an undefined function
+when something calls it. The shipped binary relies on this already:
+
+```
+FLAGS_1  Flags: PIE                              <- no BIND_NOW
+R_ARM_JUMP_SLOT  _ZN10QQuickItem4setXEf          <- both present, both through the PLT
+R_ARM_JUMP_SLOT  _ZN10QQuickItem4setXEd
+```
+
+Note which symbols are *not* lazy, because it matters twice below: data is relocated at
+load, and so is any function whose address is taken - a signal connected by
+pointer-to-member is eager, which is why `webosbrew-ipk-verify` prints "(bound lazily)" on
+some findings and not others.
+
+**The hard part is the link, and visibility flags do not solve it.** Both halves define the
+same symbols. Strong definitions - `WebOSView::updateOutline` and every other non-inline
+member - are a plain multiple-definition error, which is at least loud. Weak COMDAT
+definitions are not an error at all: the linker keeps one body, discards the other, and the
+half whose body went missing then runs the other's field offsets against its own objects.
+Measured on this tree that is `~WebOSView`, `~WebOSTextView`, `~WebOSScrollView`,
+`~WebOSImageNode` and `WebOSScrollView::contentParent()` - 35 differing sections out of 1811
+the two halves share. A six-line test compiled both ways makes it visible:
+
+```
+naive     float  sizeof(QRectF)=16  r.isEmpty=1  probe.right=1     <- wrong, wrong
+sealed    float  sizeof(QRectF)=16  r.isEmpty=0  probe.right=5
+```
+
+Nothing warns. That is the failure this arrangement exists to prevent, and it is why the
+sealing is checked by a build target rather than trusted.
+
+**Sealing, in `cmake/seal.cmake`.** Two steps per half, and the first is not optional:
+
+- `ld -r --force-group-allocation` dissolves the COMDAT section groups. Without it the
+  linker still merges by group signature, decides one half's group is redundant, discards
+  it, and then fails on references into the section it just dropped. Visibility is not
+  consulted at that point, which is why `-fvisibility=hidden` alone does nothing here.
+- `objcopy --keep-global-symbol=<entry>` makes everything else local. Deliberately not
+  `--localize-hidden`, which sounds right and is not: it skips `STB_GNU_UNIQUE` bindings by
+  design - GCC's binding for a static local in a template, of which the halves have
+  hundreds - and it cannot touch anything declared with explicit default visibility, which
+  is every Qt class (`Q_CORE_EXPORT`) and every jsi template (`JSI_EXPORT`). Naming what
+  survives, rather than what does not, is the only form of this that cannot quietly miss
+  one. The halves export exactly one symbol each, and `rn-sealed-check` fails the build if
+  they ever share a second.
+
+The halves also compile with `-fvisibility=hidden -fvisibility-inlines-hidden` and
+`-fno-gnu-unique`. Those are not what seals them - `--keep-global-symbol` is - but they keep
+the emitted code honest about what was ever meant to be shared.
+
+**Two things had to move out of the halves.** Anything ABI-neutral that both halves need,
+or that the neutral side calls, cannot be duplicated:
+
+- `TextLayoutManager::measure` is called by `ParagraphShadowNode`, deep in cross-platform
+  React, and implemented here with `QTextLayout`. It is the one call that runs from the
+  neutral side INTO Qt, so it goes through a pointer the running half installs -
+  `platform/TextMeasure.h`. One indirect call per paragraph.
+- `~QRunnable` and the three `QString` conversion helpers are supplied once for the whole
+  binary in `platform/QtOldSymbols.cpp`, because `QRunnable` and `QString` contain no qreal
+  and one definition serves both. `~QSGMaterialShader` stays per-half in `Qt50Compat.cpp` -
+  not because its layout differs, but because it must exist for webOS 1 and must not for
+  anything newer, where it would leak the private object the constructor allocated.
+
+**A probe that asked the wrong question.** Those compat symbols were briefly put behind a
+check of whether the FLOOR firmware exports them. It does - webOS 6.4 has all of them - so
+they stopped being compiled, and `_ZTI9QRunnable` went missing on webOS 2.2.3 through 3.9.2,
+which are inside the range the binary claims. The floor is what the LINKER is held to; the
+claimed range reaches below it. And typeinfo is data, so that would not have been a crash on
+first use - the process would not have started.
+
+**Libraries intersect where symbols union.** The universal stub set unions symbols across
+both firmwares, because a symbol only one set exports is fine. It cannot union libraries: a
+DT_NEEDED entry is resolved before any of our code runs, and a missing one is refused. webOS
+1 ships no libQt5Multimedia, so a universal binary must not name it - which means
+**`<Video>` is not available in a universal build at all**, on any set. The JavaScript sees
+the same `__webosCapabilities.video` it sees on webOS 1 and degrades the same way.
+`RN_WEBOS_UNIVERSAL=OFF` gets it back for modern televisions. Getting both would mean the
+video view behind a dlopened plugin of its own; `platform/VideoComponent.cpp` is already
+Qt-free, so only `WebOSVideoView` would have to move.
+
+**Verification could not stay "no findings".** A universal ipk legitimately reports the
+dormant half's symbols on every set. `scripts/check-universal.py` makes the sharper claim
+instead: no missing library, nothing bound eagerly, and nothing missing that the half which
+actually RUNS there needs - where the allowance is computed from the sealed halves rather
+than written down by hand.
+
+```
+  >=2: OK - 14 symbol(s) of the dormant half unresolved and never called
+  <2:  OK - 17 symbol(s) of the dormant half unresolved and never called
+```
+
+**What it costs.** 5,184,494 bytes of ipk against 4,869,250 for a single ABI: **+315 KB**,
+because only the Qt layer is duplicated and React Native, Hermes and the bundle are shared.
+A second executable with an exec launcher would have been +4.2 MB.
+
+**What it assumes.** Lazy binding, which `LD_BIND_NOW` in the environment would take away.
+Nothing in the binary can defend against that, and it is the reason this is an option rather
+than the only way - two separate builds assume nothing.
+
 **Multimedia is compiled out rather than dlopened.** webOS 1 ships no `libQt5Multimedia` at
 all, which `qt5/CMakeLists.txt` notices while generating the stubs and reports as
 `RN_WEBOS_QT_NO_Multimedia`; `RN_WEBOS_HAVE_VIDEO` follows. A plugin that never loads is a

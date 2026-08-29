@@ -27,7 +27,7 @@ set(WEBOS_PACKAGE_MODULE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 function(webos_add_ipk)
     cmake_parse_arguments(IPK ""
             "TARGET;APPID;TITLE;VERSION;ICON;COLOR;WEBOS_VERSIONS;ASSETS;LIFECYCLE_VERSION"
-            "BUNDLE_LIBS;MEDIA" ${ARGN})
+            "BUNDLE_LIBS;MEDIA;UNIVERSAL_HALVES" ${ARGN})
 
     if (NOT IPK_TARGET OR NOT IPK_APPID OR NOT IPK_TITLE)
         message(FATAL_ERROR "webos_add_ipk: TARGET, APPID and TITLE are required")
@@ -147,6 +147,28 @@ function(webos_add_ipk)
     # WEBOS_VERSIONS scopes it to the releases the variant is *for*. Without it the check
     # also reports the generations this build deliberately does not target - which is
     # informative to read once, but is not a build failure.
+    # A universal binary cannot be held to "no findings": it carries both Qt ABIs, and on
+    # any given set one of them is unreachable code whose calls never happen, so its
+    # symbols are reported missing and that is correct. UNIVERSAL_HALVES names them -
+    # releases, sealed object, releases, sealed object - and the check becomes the sharper
+    # claim scripts/check-universal.py makes: no missing library, nothing bound eagerly,
+    # and nothing missing that the half which actually RUNS there needs.
+    if (IPK_UNIVERSAL_HALVES)
+        list(GET IPK_UNIVERSAL_HALVES 0 _first_releases)
+        list(GET IPK_UNIVERSAL_HALVES 1 _first_object)
+        list(GET IPK_UNIVERSAL_HALVES 2 _second_releases)
+        list(GET IPK_UNIVERSAL_HALVES 3 _second_object)
+        add_custom_target(${IPK_TARGET}-verify
+                COMMAND "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../scripts/check-universal.py"
+                        --nm "${CMAKE_NM}" --ipk "${_ipk}"
+                        --half "${_first_releases}" "${_first_object}"
+                        --half "${_second_releases}" "${_second_object}"
+                DEPENDS ${IPK_TARGET}-ipk "${_first_object}" "${_second_object}"
+                COMMENT "Verifying ${IPK_APPID}, both ABIs, against firmware symbol dumps"
+                VERBATIM)
+        return()
+    endif ()
+
     set(_verify_args -S -d)
     if (IPK_WEBOS_VERSIONS)
         list(APPEND _verify_args -r "${IPK_WEBOS_VERSIONS}")

@@ -17,22 +17,37 @@
 # Compiled out rather than dlopened for that case, because on a set with no such library
 # there is nothing for <Video> to degrade TO - the component cannot work at any price, and a
 # plugin that never loads is a more elaborate way of saying the same thing.
-if (RN_WEBOS_QT_NO_Multimedia)
-    set(RN_WEBOS_HAVE_VIDEO 0)
-    set(RN_WEBOS_VIDEO_SRCS_COMPONENT "")
-    set(RN_WEBOS_VIDEO_SRCS_VIEW "")
-elseif (TARGET Qt5::Multimedia OR NOT RN_WEBOS_HOST)
-    set(RN_WEBOS_HAVE_VIDEO 1)
-    set(RN_WEBOS_VIDEO_SRCS_COMPONENT
-            "${CMAKE_CURRENT_LIST_DIR}/../platform/VideoComponent.cpp")
-    set(RN_WEBOS_VIDEO_SRCS_VIEW
-            "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSVideoView.cpp")
-else ()
-    set(RN_WEBOS_HAVE_VIDEO 0)
-    set(RN_WEBOS_VIDEO_SRCS_COMPONENT "")
-    set(RN_WEBOS_VIDEO_SRCS_VIEW "")
-endif ()
-add_compile_definitions(RN_WEBOS_HAVE_VIDEO=${RN_WEBOS_HAVE_VIDEO})
+# On the host it is whether this desktop happens to have QtMultimedia; on a television it
+# is whether that generation shipped it, which qt5/CMakeLists.txt reads off the dump and
+# publishes as <abi>_HAVE_VIDEO. Per ABI rather than global, because a universal build
+# carries a webOS 1 half that has no such library and a modern half that does.
+function(_rn_webos_video ABI OUT_HAVE OUT_SRCS)
+    if (RN_WEBOS_HOST AND NOT TARGET Qt5::Multimedia)
+        set(${OUT_HAVE} 0 PARENT_SCOPE)
+        set(${OUT_SRCS} "" PARENT_SCOPE)
+        return()
+    endif ()
+    # In a universal build it is not enough for THIS abi's firmware to have QtMultimedia:
+    # one executable has one DT_NEEDED list, and naming a library webOS 1 does not ship
+    # stops the binary loading there - which is the one thing a universal build is for. So
+    # video is in only if every generation the binary targets has it, and today one of them
+    # does not. RN_WEBOS_UNIVERSAL=OFF gets <Video> back for modern sets, and the JavaScript
+    # sees the same __webosCapabilities.video it sees on webOS 1 - see js/Video.webos.js.
+    if (RN_WEBOS_UNIVERSAL AND NOT (qt5-abi-floor_HAVE_VIDEO AND qt5-abi-second_HAVE_VIDEO))
+        set(${OUT_HAVE} 0 PARENT_SCOPE)
+        set(${OUT_SRCS} "" PARENT_SCOPE)
+        return()
+    endif ()
+    if (NOT RN_WEBOS_HOST AND DEFINED ${ABI}_HAVE_VIDEO AND NOT ${ABI}_HAVE_VIDEO)
+        set(${OUT_HAVE} 0 PARENT_SCOPE)
+        set(${OUT_SRCS} "" PARENT_SCOPE)
+        return()
+    endif ()
+    set(${OUT_HAVE} 1 PARENT_SCOPE)
+    set(${OUT_SRCS}
+            "${CMAKE_CURRENT_LIST_DIR}/../platform/VideoComponent.cpp"
+            "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSVideoView.cpp" PARENT_SCOPE)
+endfunction()
 
 add_library(react_webos_platform OBJECT
         # bindHasComponentProvider - installs __nativeComponentRegistry__hasComponent, the
@@ -58,6 +73,22 @@ target_link_libraries(react_webos_platform
         glog)
 
 target_compile_reactnative_options(react_webos_platform PRIVATE)
+
+# Qt symbols older firmware never exported, compiled ONCE for the whole binary - not per
+# ABI half, because they are ABI-neutral and one definition serves both. Its own target
+# because react_webos_platform above is deliberately Qt-free, so that the headless probes
+# do not have to link Qt to run, and this needs Qt's headers.
+add_library(react_webos_qt_old_symbols OBJECT
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/QtOldSymbols.cpp")
+# Headers only, never the stubs. Both stub sets carry the same SONAMEs - a stub IS
+# libQt5Quick.so.5 as far as the linker is concerned - so dragging the floor's set onto an
+# executable that also links the union set puts two libQt5Quick.so.5 on the line, and the
+# first one wins. The floor's has no setX(float) in it, and the float half stops linking.
+if (RN_WEBOS_HOST)
+    target_link_libraries(react_webos_qt_old_symbols qt5-tv)
+else ()
+    target_link_libraries(react_webos_qt_old_symbols qt5-headers)
+endif ()
 
 
 # React Native's text measurement is per-platform, and the one non-Android, non-Apple
@@ -89,7 +120,20 @@ target_include_directories(react_renderer_textlayoutmanager PRIVATE
 # The Qt half of the platform: everything that mounts, draws or pumps an event loop. Kept
 # apart from react_webos_platform above so that the headless probes - which have no window
 # and no display - do not have to link Qt to run.
-add_library(react_webos_qt OBJECT
+# The Qt half of the platform: everything that mounts, draws or pumps an event loop. Kept
+# apart from react_webos_platform above so that the headless probes - which have no window
+# and no display - do not have to link Qt to run.
+#
+# A function, because a universal build needs two of it. Everything below is compiled once
+# per Qt ABI, against that ABI's headers, and the two results are sealed so neither can
+# see the other's symbols - which is the only way two different sizeof(QRectF) coexist in
+# one binary. ABI is the interface target carrying QT_COORD_TYPE and the once-inline
+# workarounds for that generation; on the host it is just the desktop's Qt.
+function(rn_webos_add_qt_layer TARGET ABI)
+    _rn_webos_video("${ABI}" _have_video _video_srcs)
+
+add_library(${TARGET} OBJECT
+        ${_video_srcs}
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSTextView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextSupport.cpp"
@@ -115,11 +159,9 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/Qt50Compat.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebSocketModule.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextInputComponent.cpp"
-        ${RN_WEBOS_VIDEO_SRCS_COMPONENT}
-        "$<IF:$<BOOL:${RN_WEBOS_HOST}>,${CMAKE_CURRENT_LIST_DIR}/../platform/LunaService.host.cpp,${CMAKE_CURRENT_LIST_DIR}/../platform/LunaService.cpp>"
+                "$<IF:$<BOOL:${RN_WEBOS_HOST}>,${CMAKE_CURRENT_LIST_DIR}/../platform/LunaService.host.cpp,${CMAKE_CURRENT_LIST_DIR}/../platform/LunaService.cpp>"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/DevServer.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSTextInputView.cpp"
-        ${RN_WEBOS_VIDEO_SRCS_VIEW}
         # BaseTextInputProps is the cross-platform half of React Native's text input, and
         # its own target compiles the Android half beside it - so this one source is taken
         # directly rather than by linking rrc_textinput.
@@ -127,18 +169,18 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/MountingManager.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ReactHost.cpp")
 
-target_include_directories(react_webos_qt PUBLIC
+target_include_directories(${TARGET} PUBLIC
         "${REACT_COMMON_DIR}/react/renderer/components/textinput"
         "${CMAKE_CURRENT_LIST_DIR}/../platform"
         "${CMAKE_CURRENT_LIST_DIR}/../qt5")
 
-target_link_libraries(react_webos_qt
+target_link_libraries(${TARGET}
         # webOS' own helper library, header and all, straight from the NDK - which is why
         # nothing here has to declare LSError's layout or run a GMainLoop. It is the
         # service bus, so the host build has no use for it and no copy of it: see
         # platform/LunaService.host.cpp, which is what replaces everything it provided.
         $<$<NOT:$<BOOL:${RN_WEBOS_HOST}>>:helpers>
-        qt5-tv
+        ${ABI}
         react_webos_platform
         react_codegen_rncore
         react_renderer_scheduler
@@ -158,7 +200,39 @@ target_link_libraries(react_webos_qt
         folly_runtime
         glog)
 
-target_compile_reactnative_options(react_webos_qt PRIVATE)
+target_compile_reactnative_options(${TARGET} PRIVATE)
+    target_compile_definitions(${TARGET} PRIVATE RN_WEBOS_HAVE_VIDEO=${_have_video})
+
+    # Hidden by default, so that the sealing pass in app/CMakeLists.txt can localise every
+    # symbol this half defines and leave only its entry point global. Without it the two
+    # halves collide on every non-inline member they both define - WebOSView::updateOutline
+    # and a thousand others - and, worse, quietly share the COMDAT copies of the inline
+    # ones, where one half would be reading the other's field offsets.
+    if (RN_WEBOS_UNIVERSAL)
+        target_compile_options(${TARGET} PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden
+                # GCC gives a static local in an inline function or template STB_GNU_UNIQUE
+                # binding, which guarantees one instance process-wide - and which objcopy will
+                # not localise, because localising it is precisely what the binding forbids.
+                # The guarantee is the wrong one here: each half needs its own. Without this
+                # the sealing pass silently leaves a few hundred symbols global and the link
+                # fails on every one of them.
+                -fno-gnu-unique)
+    endif ()
+endfunction()
+
+# The half this build always has. On the host that is the desktop's own Qt; on a television
+# it is whichever generation QT5_FLOOR_FIRMWARE names.
+if (RN_WEBOS_HOST)
+    rn_webos_add_qt_layer(react_webos_qt qt5-tv)
+else ()
+    rn_webos_add_qt_layer(react_webos_qt qt5-abi-floor)
+endif ()
+
+# And the other one, for webOS 1. Same sources, other ABI, sealed apart - see
+# app/CMakeLists.txt for the sealing and docs/PORTING.md for why it has to exist.
+if (RN_WEBOS_UNIVERSAL)
+    rn_webos_add_qt_layer(react_webos_qt_second qt5-abi-second)
+endif ()
 
 
 # The whole of React Native's C++, as one list. ReactCommon is built as sixty-odd

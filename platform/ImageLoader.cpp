@@ -14,23 +14,9 @@
 
 #include <cstdio>
 
-// QRunnable's destructor, and with it QRunnable's vtable and typeinfo, defined here on
-// purpose.
-//
-// Before Qt 5.6 this destructor was inline in qrunnable.h, so every user of QRunnable
-// emitted the vtable and typeinfo into its own object file and libQt5Core exported neither.
-// 5.6 moved it out of line. This port compiles against 5.15 headers, so it IMPORTS two
-// symbols - _ZN9QRunnableD2Ev and _ZTI9QRunnable - that no firmware before Qt 5.6 has,
-// which is webOS 3.9.2 and below.
-//
-// Defining it puts them back in the binary, which is exactly what a build against those
-// sets' own headers produced. Empty because Qt's is empty. The destructor is the key
-// function, which is why defining this one thing is enough to emit the typeinfo too.
-//
-// Safe where the firmware does export them: an executable's own definition satisfies its
-// own references, both are empty, QThreadPool still deletes an auto-delete runnable through
-// the subclass vtable, and nothing dynamic_casts a QRunnable across a library boundary.
-QRunnable::~QRunnable() = default;
+// QRunnable's destructor, and with it QRunnable's vtable and typeinfo, used to be defined
+// here. They are in platform/QtOldSymbols.cpp now, compiled once for the whole binary
+// rather than once per ABI half - that file says why.
 
 namespace facebook::react::webos {
 

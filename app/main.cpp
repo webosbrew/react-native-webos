@@ -79,7 +79,22 @@ namespace {
 
 }  // namespace
 
-int main(int argc, char *argv[]) {
+// The entry point's name belongs to the build, not to this file.
+//
+// An ordinary build compiles this once and it is main(). A universal build compiles it
+// twice, once per Qt ABI, and each copy answers to a name of its own - everything from
+// QGuiApplication down is ABI-specific, so main() is inside the seam rather than above
+// it. app/universal.cpp is what then holds main() and chooses. The explicit visibility is
+// because the halves compile with -fvisibility=hidden and this is the one symbol that
+// must survive the sealing pass; see cmake/seal.cmake.
+#if defined(RN_WEBOS_ENTRY)
+#define RN_WEBOS_MAIN \
+    extern "C" __attribute__((visibility("default"))) int RN_WEBOS_ENTRY(int argc, char *argv[])
+#else
+#define RN_WEBOS_MAIN int main(int argc, char *argv[])
+#endif
+
+RN_WEBOS_MAIN {
     // First statement: the clock everything below is reported against.
     facebook::react::webos::processStart();
 

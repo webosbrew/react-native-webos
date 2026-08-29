@@ -63,6 +63,13 @@ endif ()
 # QT5_FLOOR_FIRMWARE, and no sealing pass anywhere near it.
 option(RN_WEBOS_UNIVERSAL "One binary for both Qt ABIs, webOS 1 included" ON)
 
+# Not on the desktop. The host target links this machine's own Qt, so there is one ABI and
+# no firmware dump to read a second one out of - and the host build exists to iterate, not
+# to be shipped anywhere.
+if (RN_WEBOS_HOST AND RN_WEBOS_UNIVERSAL)
+    set(RN_WEBOS_UNIVERSAL OFF CACHE BOOL "" FORCE)
+endif ()
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 set(WEBOS_SDK "/opt/arm-webos-linux-gnueabi_sdk-buildroot" CACHE PATH
