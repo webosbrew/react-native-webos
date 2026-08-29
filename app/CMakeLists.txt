@@ -89,6 +89,12 @@ webos_add_runtime(
         OUT "${RN_WEBOS_RUNTIME_DIR}"
         LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
+        # libatomic, which webOS 4.10.0 and earlier do not ship. It is 14 KB and it is not
+        # optional: it is in DT_NEEDED, so its absence is refused at load rather than on
+        # first use. The ipk targets above have always listed it; the runtime did not, so
+        # an app packaged the npm way - which is the way an app is meant to be packaged -
+        # got a binary that could not start on any set below webOS 5.
+        "${CMAKE_BINARY_DIR}/shipped/libatomic.so.1"
         "${RN_WEBOS_HERMES_VM}"
         "$<TARGET_FILE:jsi>")
 
@@ -217,6 +223,7 @@ if (RN_WEBOS_COMPAT)
             OUT "${RN_WEBOS_RUNTIME_DIR}-compat"
             LIBS
             "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
+            "${CMAKE_BINARY_DIR}/shipped/libatomic.so.1"
             "${RN_WEBOS_HERMES_VM}"
             "$<TARGET_FILE:jsi>")
 endif ()

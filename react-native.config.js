@@ -38,7 +38,7 @@ module.exports = {
                     description: "webOS native lifecycle interface version [2]",
                 },
                 {
-                    name: '--runtime <full|lean|dir>',
+                    name: '--runtime <full|lean|compat|compat-lean|dir>',
                     description:
                         'full [default] runs a dev-server bundle and eval; lean is ' +
                         'bytecode-only and 1.8 MB smaller',

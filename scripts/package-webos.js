@@ -35,17 +35,32 @@ function run(command, args, options = {}) {
     }
 }
 
-// Two runtimes are shipped, and they differ in one library.
+// The runtimes are shipped prebuilt, and they differ along two axes.
 //
+// Which Hermes:
 //   full   libhermesvm.so      can compile JavaScript: the dev server works, so does eval
 //   lean   libhermesvmlean.so  bytecode only, and 1.8 MB smaller for it
 //
-// Which one an app gets is decided here rather than at run time, because the two VMs have
-// different SONAMEs and the binary's DT_NEEDED is written when it is linked. Full is the
-// default: it is the one you can still point at Metro.
+// Which televisions:
+//   (none)   webOS 2.2.3 and up, with <Video>
+//   compat   webOS 1 and up, without <Video> - one binary carrying both Qt ABIs
+//
+// Both are decided here rather than at run time, and for the same kind of reason: the two
+// VMs have different SONAMEs and the two television variants have different DT_NEEDED
+// lists, and DT_NEEDED is written when the binary is linked. `full` is the default -
+// it is the one you can still point at Metro, on the televisions almost everyone has.
+//
+// <Video> is why `compat` is a separate binary rather than a flag. An executable has one
+// DT_NEEDED list, it is resolved before the program starts, and webOS 1 ships no
+// libQt5Multimedia - so reaching webOS 1 costs <Video> on every set. An app that needs
+// video wants `full`; an app that must run on 2014 hardware wants `compat` and gets
+// __webosCapabilities.video === false, which js/Video.webos.js turns into an onError
+// rather than a blank screen.
 const RUNTIME_ALIASES = {
     full: ['runtime', path.join('build', 'runtime')],
     lean: ['runtime-lean', path.join('build', 'runtime-lean')],
+    compat: ['runtime-compat', path.join('build', 'runtime-compat')],
+    'compat-lean': ['runtime-lean-compat', path.join('build', 'runtime-lean-compat')],
 };
 
 // A checkout of this repository has these under build/, because they were just built
@@ -65,6 +80,13 @@ function findRuntime(choice = 'full') {
         fail(
             `no lean runtime found (looked in ${candidates.join(', ')}).\n` +
                 '  In a checkout: cmake --build build --target rn-runtime-lean',
+        );
+    }
+    if (choice.startsWith('compat')) {
+        fail(
+            `no compat runtime found (looked in ${candidates.join(', ')}).\n` +
+                '  In a checkout: cmake --build build --target rn-runtime-compat\n' +
+                '  It needs -DRN_WEBOS_COMPAT=ON, which is the default.',
         );
     }
     fail(
@@ -134,7 +156,10 @@ function packageApp(argv) {
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'webos-ipk-'));
 
     try {
-        console.log(`runtime  ${runtimeDir}${runtime === 'lean' ? '  (bytecode only)' : ''}`);
+        const notes = [];
+        if (runtime.includes('lean')) notes.push('bytecode only');
+        if (runtime.startsWith('compat')) notes.push('webOS 1 and up, no <Video>');
+        console.log(`runtime  ${runtimeDir}${notes.length ? `  (${notes.join(', ')})` : ''}`);
         copyTree(runtimeDir, stage);
 
         // Metro writes the assets tree relative to --assets-dest, and <Image> resolves by
@@ -161,7 +186,7 @@ function packageApp(argv) {
             // compiled from would be shipped and never read.
             fs.rmSync(sourceBundle);
             console.log(`bytecode ${(fs.statSync(bytecode).size / 1024).toFixed(0)} KB`);
-        } else if (runtime === 'lean') {
+        } else if (runtime.includes('lean')) {
             // The full runtime falls back to reading the .js; this one cannot compile
             // anything, so a source bundle would install and then fail to start.
             fail(
