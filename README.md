@@ -7,7 +7,8 @@ with no Android underneath.
 **Status: React Native's own new-app screen runs.** JSX, bundled by Metro, running through
 Hermes and React 19, mounted as QQuickItems on a 65UP7560 (webOS 6.5.2), with text measured
 and drawn by Qt, and arrow keys moving focus between `<Pressable>`s that fire `onPress` -
-none of which the app's JSX knows is happening on a television. The test of that is not a sample written to
+none of which the app's JSX knows is happening on a television. The same binary also runs
+on a 2016 UH6100 on webOS 3.4.0, which is what the compatibility work below is for. The test of that is not a sample written to
 flatter it but `@react-native/new-app-screen` - what `react-native init` generates -
 rendering unmodified, images and scrolling included, navigable by remote. What exists is
 `<View>`, `<Text>`, `<Image>`, `<ScrollView>`, focus and press. What does not: images, scrolling, real focus handling,
@@ -42,6 +43,7 @@ honest ledger of which is which.
 | Measured, not assumed | 228 ms to first frame, 60 fps, 34 MB |
 | `<Video>` | decoded onto the hardware plane, positioned by layout |
 | React Native's own C++ tests | 146 of them, run on the TV - see docs/PORTING.md |
+| **A second television** | webOS 3.4.0, five years older: renders, animates, takes the remote |
 
 ```jsx
 <View style={{flex: 1, backgroundColor: '#101418'}}>
