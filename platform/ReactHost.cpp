@@ -15,6 +15,7 @@
 #include "Networking.h"
 #include "WebSocketModule.h"
 #include "MountingManager.h"
+#include "TextMeasure.h"
 #include "QtEventLoop.h"
 #include "Startup.h"
 
@@ -144,6 +145,13 @@ private:
 ReactHost::ReactHost(QQuickItem *rootItem)
     : messageQueueThread_(std::make_shared<QtMessageQueueThread>()),
       mountingManager_(std::make_unique<MountingManager>(rootItem)) {
+    // Text measurement, which React reaches through a pointer rather than by linking - the
+    // one call that runs from the neutral side into Qt, and so the one thing a universal
+    // build's two halves cannot share. Installed here rather than in main() because it has
+    // to be true for every entry point there is: the app, the desktop host, and the tests.
+    // platform/TextMeasure.h has the reasoning.
+    installQtTextMeasurement();
+
     // Before anything reads a flag: the values are cached on first use, and overriding
     // after that is refused.
     static bool flagsSet = false;

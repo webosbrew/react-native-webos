@@ -44,6 +44,25 @@ if (NOT RN_WEBOS_HOST AND NOT CMAKE_C_COMPILER MATCHES "arm-webos-linux-gnueabi"
             "-DRN_WEBOS_HOST=ON.")
 endif ()
 
+# One binary for every television, rather than one per Qt ABI.
+#
+# webOS 1 runs a Qt built with qreal=float and everything since runs qreal=double, which
+# changes the size of QRectF, QPointF and QSizeF - a different ABI, not a missing API, so
+# no amount of runtime checking bridges it from inside one compilation. A universal build
+# compiles the Qt-facing layer TWICE, seals each copy so the two cannot see each other's
+# symbols, links both into one executable, and picks one at startup by asking the Qt that
+# is actually installed which it is. docs/PORTING.md has the whole story under "One binary
+# for both ABIs".
+#
+# It rests on lazy binding: the half that does not run leaves its Qt calls unresolved, and
+# the loader only minds an undefined function when something calls it. That is the default
+# and the verify target checks it, but it is an assumption the two-executable alternative
+# does not make - which is why this is an option rather than the only way.
+#
+# OFF builds exactly what this port built before it existed: one ABI, chosen by
+# QT5_FLOOR_FIRMWARE, and no sealing pass anywhere near it.
+option(RN_WEBOS_UNIVERSAL "One binary for both Qt ABIs, webOS 1 included" ON)
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 set(WEBOS_SDK "/opt/arm-webos-linux-gnueabi_sdk-buildroot" CACHE PATH

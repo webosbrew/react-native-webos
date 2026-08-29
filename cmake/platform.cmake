@@ -81,7 +81,10 @@ list(APPEND _textlayout_srcs "${CMAKE_CURRENT_LIST_DIR}/../platform/TextLayoutMa
 set_target_properties(react_renderer_textlayoutmanager PROPERTIES SOURCES "${_textlayout_srcs}")
 target_include_directories(react_renderer_textlayoutmanager PRIVATE
         "${CMAKE_CURRENT_LIST_DIR}/../platform")
-target_link_libraries(react_renderer_textlayoutmanager qt5-tv)
+# Deliberately NOT linked against Qt any more. The measuring moved to
+# platform/TextMeasure.cpp, which lives in the Qt layer, so this target is now ordinary
+# cross-platform C++ that reaches Qt through a pointer - which is what lets one copy of it
+# serve both halves of a universal build. See platform/TextMeasure.h.
 
 # The Qt half of the platform: everything that mounts, draws or pumps an event loop. Kept
 # apart from react_webos_platform above so that the headless probes - which have no window
@@ -90,6 +93,7 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSTextView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextSupport.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/TextMeasure.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/KeyInput.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/FocusManager.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/CoreModules.cpp"

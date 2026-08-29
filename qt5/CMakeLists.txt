@@ -58,6 +58,10 @@ endif ()
 
 set(QT5_FLOOR_FIRMWARE "03.40.82.01-HE_DTV_W21P_AFADATAA" CACHE STRING
         "Firmware dump the Qt stubs are generated from - webOS 6.4, Qt 5.12.3")
+# The other side of the qreal split, for RN_WEBOS_UNIVERSAL. webOS 1.2.0: Qt 5.0.0, the
+# only generation whose qreal is float, and the oldest dump the toolbox carries.
+set(QT5_SECOND_FIRMWARE "03.23.06.01-HE_DTV_WT1M_AFAAABAA" CACHE STRING
+        "The second ABI a universal build carries - webOS 1, Qt 5.0.0, qreal=float")
 set(WEBOS_FW_DATA_DIR "/usr/share/webosbrew/compat-checker/data" CACHE PATH
         "Firmware symbol dumps, as installed by the webosbrew toolbox")
 set(WEBOS_FW_DATA_URL
@@ -99,22 +103,36 @@ endfunction()
 # index.json maps SONAME -> dump file, which is what keeps the Qt version out of this
 # file: libQt5Core.so.5 is libQt5Core.so.5.0.0.json on webOS 1 and .5.12.12.json on
 # webOS 11, and only the dump knows which.
-function(_qt5_stub_source FIRMWARE SONAME OUT_VAR)
-    _qt5_fw_file("${FIRMWARE}" "index.json" _index_file)
-    file(READ "${_index_file}" _index)
-    string(REGEX MATCH "\"${SONAME}\"[ \t]*:[ \t]*\"([^\"]+)\"" _matched "${_index}")
-    if (NOT _matched)
-        # Not an error: a release may genuinely lack a whole module. webOS 1 has no
-        # libQt5Multimedia at all, and the answer there is to build without <Video>
-        # rather than to refuse to build. The caller decides.
+#
+# FIRMWARES is a list, and the symbols are UNIONED across it. One firmware is the ordinary
+# case; two is a universal build, where the binary carries a code path for each ABI and
+# every symbol either path could call has to be nameable at link time. Only one of the two
+# resolves on any given television, which is what lazy binding is for - see
+# RN_WEBOS_UNIVERSAL.
+function(_qt5_stub_source FIRMWARES SONAME OUT_VAR)
+    set(_symbols "")
+    set(_found FALSE)
+    foreach (_firmware IN LISTS FIRMWARES)
+        _qt5_fw_file("${_firmware}" "index.json" _index_file)
+        file(READ "${_index_file}" _index)
+        string(REGEX MATCH "\"${SONAME}\"[ \t]*:[ \t]*\"([^\"]+)\"" _matched "${_index}")
+        if (NOT _matched)
+            # Not an error: a release may genuinely lack a whole module. webOS 1 has no
+            # libQt5Multimedia at all, and the answer there is to build without <Video>
+            # rather than to refuse to build. The caller decides.
+            continue()
+        endif ()
+        set(_found TRUE)
+        _qt5_fw_file("${_firmware}" "${CMAKE_MATCH_1}" _dump_file)
+        file(READ "${_dump_file}" _dump)
+        string(REGEX MATCH "\"symbols\"[ \t]*:[ \t]*\\[([^]]*)\\]" _ignored "${_dump}")
+        string(REGEX MATCHALL "\"[^\"]+\"" _this_dump "${CMAKE_MATCH_1}")
+        list(APPEND _symbols ${_this_dump})
+    endforeach ()
+    if (NOT _found)
         set(${OUT_VAR} "" PARENT_SCOPE)
         return()
     endif ()
-    _qt5_fw_file("${FIRMWARE}" "${CMAKE_MATCH_1}" _dump_file)
-
-    file(READ "${_dump_file}" _dump)
-    string(REGEX MATCH "\"symbols\"[ \t]*:[ \t]*\\[([^]]*)\\]" _ignored "${_dump}")
-    string(REGEX MATCHALL "\"[^\"]+\"" _symbols "${CMAKE_MATCH_1}")
 
     # Assembly rather than the aliasing linker script webos-userland uses for its C
     # stubs, because a C++ library exports data as well as functions and the two cannot
@@ -124,18 +142,28 @@ function(_qt5_stub_source FIRMWARE SONAME OUT_VAR)
     # QMetaObject and the app dies in QMetaObjectPrivate::signalOffset. Typing every
     # symbol %object is the safe direction: calls still route through the PLT via their
     # own relocations, and addresses come out as addresses.
-    set(_lines ".data\ndummy_data:\n.space 4\n")
+    # Stripped and de-duplicated before emission: two firmwares export most of the same
+    # symbols, and `.globl` twice for one name is an assembler error rather than a merge.
+    set(_stripped "")
     foreach (_symbol IN LISTS _symbols)
-        # Dumps of webOS 4 and newer carry glibc-style version tags (Qt_5); older ones
-        # do not. Strip them: an unversioned reference binds to the default version on
-        # the sets that have one, which is the only form that works on both.
         string(REGEX REPLACE "@.*$" "" _symbol "${_symbol}")
         string(REGEX REPLACE "\"" "" _symbol "${_symbol}")
+        list(APPEND _stripped "${_symbol}")
+    endforeach ()
+    list(REMOVE_DUPLICATES _stripped)
+    set(_symbols ${_stripped})
+
+    set(_lines ".data\ndummy_data:\n.space 4\n")
+    foreach (_symbol IN LISTS _symbols)
+        # Version tags were stripped above: dumps of webOS 4 and newer carry glibc-style
+        # ones (Qt_5) and older ones do not, and an unversioned reference binds to the
+        # default version on the sets that have one - the only form that works on both.
         string(APPEND _lines ".globl ${_symbol}\n.set ${_symbol}, dummy_data\n"
                 ".type ${_symbol}, %object\n")
     endforeach ()
 
-    set(_source "${CMAKE_CURRENT_BINARY_DIR}/${FIRMWARE}-${SONAME}.S")
+    string(REPLACE ";" "+" _tag "${FIRMWARES}")
+    set(_source "${CMAKE_CURRENT_BINARY_DIR}/${_tag}-${SONAME}.S")
     file(WRITE "${_source}" "${_lines}")
     set(${OUT_VAR} "${_source}" PARENT_SCOPE)
 endfunction()
@@ -151,7 +179,7 @@ enable_language(ASM)
 # webos_shell.h calls three of its functions. Linking it is what puts it in DT_NEEDED,
 # which in turn is what lets a weak reference like setKeyMask resolve at startup rather
 # than staying null.
-function(_qt5_add_stub_set TARGET FIRMWARE)
+function(_qt5_add_stub_set TARGET FIRMWARES)
     foreach (_module IN ITEMS Core Gui Network Qml Quick Multimedia webos-platform-interface)
         if (_module STREQUAL "webos-platform-interface")
             set(_soname "libwebos-platform-interface.so.1")
@@ -162,9 +190,9 @@ function(_qt5_add_stub_set TARGET FIRMWARE)
             set(_output "Qt5${_module}")
             set(_soversion 5)
         endif ()
-        _qt5_stub_source("${FIRMWARE}" "${_soname}" _source)
+        _qt5_stub_source("${FIRMWARES}" "${_soname}" _source)
         if (NOT _source)
-            message(STATUS "${FIRMWARE} has no ${_soname} - building without it")
+            message(STATUS "${FIRMWARES} has no ${_soname} - building without it")
             set(RN_WEBOS_QT_NO_${_module} 1 CACHE INTERNAL "" FORCE)
             continue()
         endif ()
@@ -349,44 +377,111 @@ function(_qt5_dump_has FIRMWARE LIBRARY SYMBOL OUT_VAR)
     endif ()
 endfunction()
 
-_qt5_detect_qreal("${QT5_FLOOR_FIRMWARE}" _qt5_qreal)
-if (_qt5_qreal STREQUAL "float")
-    message(STATUS "${QT5_FLOOR_FIRMWARE} has qreal=float - compiling with QT_COORD_TYPE=float")
-    target_compile_definitions(qt5-headers INTERFACE QT_COORD_TYPE=float)
-endif ()
+# Whether a firmware ships a library at all, which is not the same question as whether it
+# exports a symbol: webOS 1 has no libQt5Multimedia in its dump at all.
+function(_qt5_fw_has_soname FIRMWARE SONAME OUT_VAR)
+    _qt5_fw_file("${FIRMWARE}" "index.json" _index_file)
+    file(READ "${_index_file}" _index)
+    if (_index MATCHES "\"${SONAME}\"[ \t]*:")
+        set(${OUT_VAR} TRUE PARENT_SCOPE)
+    else ()
+        set(${OUT_VAR} FALSE PARENT_SCOPE)
+    endif ()
+endfunction()
 
-# Which releases the resulting binary is FOR, which the ipk verification is then scoped to.
+# --- one ABI ----------------------------------------------------------------------
 #
-# qreal splits the whole line in two and nothing bridges it: a float build's setX(float) is
-# absent from every set from webOS 2 up, and a double build's setX(double) is absent from
-# webOS 1. So the answer is not a floor with a fuzzy edge, it is which side of 5.2 the
-# build was compiled for - and reporting the other side as a failure would be reporting
-# that a build is not something it never claimed to be.
-if (_qt5_qreal STREQUAL "float")
-    set(RN_WEBOS_RELEASES "<2" CACHE INTERNAL "webOS releases this build targets")
-else ()
-    set(RN_WEBOS_RELEASES ">=2" CACHE INTERNAL "webOS releases this build targets")
-endif ()
+# A firmware in, an INTERFACE target out carrying everything a COMPILER has to be told
+# about that set's Qt: which qreal it was built with, which once-inline symbols it never
+# exported, and whether it has QtMultimedia. Stubs are deliberately not part of it - those
+# are a link-time question, and in a universal build the link sees both ABIs at once while
+# each half is compiled against exactly one.
+#
+# It also publishes, as cache variables named after the target:
+#   <target>_QREAL       float or double
+#   <target>_RELEASES    the webOS releases a binary of this ABI is for
+#   <target>_HAVE_VIDEO  1 or 0
+function(_qt5_add_abi TARGET FIRMWARE)
+    add_library(${TARGET} INTERFACE)
+    target_link_libraries(${TARGET} INTERFACE qt5-headers)
 
-# QString::toUtf8 and friends were out-of-line members until Qt 5.4 turned them into
-# inline wrappers around private static helpers. Compiling against 5.15 asks for the
-# helpers; a set older than 5.4 exports only the members.
-_qt5_dump_has("${QT5_FLOOR_FIRMWARE}" "libQt5Core.so.5" "_ZN7QString12toUtf8_helperERKS_"
-        _qt5_has_qstring_helpers)
-if (NOT _qt5_has_qstring_helpers)
-    message(STATUS "${QT5_FLOOR_FIRMWARE} has no QString conversion helpers - supplying them")
-    target_compile_definitions(qt5-headers INTERFACE RN_WEBOS_QT_NO_QSTRING_HELPERS)
-endif ()
+    _qt5_detect_qreal("${FIRMWARE}" _qreal)
+    if (_qreal STREQUAL "float")
+        message(STATUS "${FIRMWARE} has qreal=float - ${TARGET} compiles with QT_COORD_TYPE=float")
+        target_compile_definitions(${TARGET} INTERFACE QT_COORD_TYPE=float)
+    endif ()
+    set(${TARGET}_QREAL "${_qreal}" CACHE INTERNAL "" FORCE)
 
-# ~QSGMaterialShader was inline while the class had no private data. Once it acquired one
-# the destructor moved out of line to delete it - and a set from before that has neither.
-_qt5_dump_has("${QT5_FLOOR_FIRMWARE}" "libQt5Quick.so.5" "_ZN17QSGMaterialShaderD2Ev"
-        _qt5_has_material_shader_dtor)
-if (NOT _qt5_has_material_shader_dtor)
-    message(STATUS "${QT5_FLOOR_FIRMWARE} has no ~QSGMaterialShader - supplying it")
-    target_compile_definitions(qt5-headers INTERFACE RN_WEBOS_QT_NO_MATERIALSHADER_DTOR)
-endif ()
+    # Which releases a binary of this ABI is FOR, which the ipk verification is scoped to.
+    #
+    # qreal splits the whole line in two and nothing bridges it: a float build's
+    # setX(float) is absent from every set from webOS 2 up, and a double build's
+    # setX(double) is absent from webOS 1. So the answer is not a floor with a fuzzy edge,
+    # it is which side of Qt 5.2 the code was compiled for - and reporting the other side
+    # as a failure would be reporting that a build is not something it never claimed to be.
+    if (_qreal STREQUAL "float")
+        set(${TARGET}_RELEASES "<2" CACHE INTERNAL "" FORCE)
+    else ()
+        set(${TARGET}_RELEASES ">=2" CACHE INTERNAL "" FORCE)
+    endif ()
+
+    # QString::toUtf8 and friends were out-of-line members until Qt 5.4 turned them into
+    # inline wrappers around private static helpers. Compiling against 5.15 asks for the
+    # helpers; a set older than 5.4 exports only the members.
+    _qt5_dump_has("${FIRMWARE}" "libQt5Core.so.5" "_ZN7QString12toUtf8_helperERKS_" _has_helpers)
+    if (NOT _has_helpers)
+        message(STATUS "${FIRMWARE} has no QString conversion helpers - supplying them")
+        target_compile_definitions(${TARGET} INTERFACE RN_WEBOS_QT_NO_QSTRING_HELPERS)
+    endif ()
+
+    # ~QSGMaterialShader was inline while the class had no private data. Once it acquired
+    # one the destructor moved out of line to delete it - and a set from before that has
+    # neither.
+    _qt5_dump_has("${FIRMWARE}" "libQt5Quick.so.5" "_ZN17QSGMaterialShaderD2Ev" _has_dtor)
+    if (NOT _has_dtor)
+        message(STATUS "${FIRMWARE} has no ~QSGMaterialShader - supplying it")
+        target_compile_definitions(${TARGET} INTERFACE RN_WEBOS_QT_NO_MATERIALSHADER_DTOR)
+    endif ()
+
+    _qt5_fw_has_soname("${FIRMWARE}" "libQt5Multimedia.so.5" _has_multimedia)
+    if (_has_multimedia)
+        set(${TARGET}_HAVE_VIDEO 1 CACHE INTERNAL "" FORCE)
+    else ()
+        message(STATUS "${FIRMWARE} has no libQt5Multimedia - ${TARGET} builds without <Video>")
+        set(${TARGET}_HAVE_VIDEO 0 CACHE INTERNAL "" FORCE)
+    endif ()
+endfunction()
+
+_qt5_add_abi(qt5-abi-floor "${QT5_FLOOR_FIRMWARE}")
+set(RN_WEBOS_RELEASES "${qt5-abi-floor_RELEASES}" CACHE INTERNAL "webOS releases this build targets" FORCE)
 
 add_library(qt5-tv INTERFACE)
-target_link_libraries(qt5-tv INTERFACE qt5-headers)
+target_link_libraries(qt5-tv INTERFACE qt5-abi-floor)
 _qt5_add_stub_set(qt5-tv "${QT5_FLOOR_FIRMWARE}")
+
+# --- both ABIs at once ------------------------------------------------------------
+#
+# The universal build compiles the Qt-facing layer twice and links both halves into one
+# executable. This target is what the FINAL LINK uses: stubs unioned over both firmwares,
+# so that setX(float) and setX(double) are both nameable even though no television has
+# both. Each half is still compiled against exactly one ABI - qt5-abi-floor or
+# qt5-abi-second - because a translation unit has one sizeof(QRectF) and that is the whole
+# reason the halves have to be separate objects in the first place.
+if (RN_WEBOS_UNIVERSAL)
+    _qt5_add_abi(qt5-abi-second "${QT5_SECOND_FIRMWARE}")
+    if (qt5-abi-floor_QREAL STREQUAL qt5-abi-second_QREAL)
+        message(FATAL_ERROR
+                "RN_WEBOS_UNIVERSAL wants two ABIs, but ${QT5_FLOOR_FIRMWARE} and "
+                "${QT5_SECOND_FIRMWARE} are both qreal=${qt5-abi-floor_QREAL}. "
+                "One of them should be a webOS 1 dump.")
+    endif ()
+
+    add_library(qt5-universal INTERFACE)
+    target_link_libraries(qt5-universal INTERFACE qt5-headers)
+    _qt5_add_stub_set(qt5-universal "${QT5_FLOOR_FIRMWARE};${QT5_SECOND_FIRMWARE}")
+
+    # A universal binary is for every release either half is for, and the verification is
+    # run once per half's own range rather than once over the union - each range is a
+    # different claim about a different half, and running them together would hide which.
+    set(RN_WEBOS_RELEASES_SECOND "${qt5-abi-second_RELEASES}" CACHE INTERNAL "" FORCE)
+endif ()
