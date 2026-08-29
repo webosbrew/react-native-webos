@@ -31,3 +31,9 @@ HANDOVER.md
 
 # Release artifacts from scripts/pack-runtime.sh.
 /dist/
+
+# Editor and IDE state. Someone else's window layout, not this project's.
+.idea/
+.vscode/
+*.swp
+.DS_Store
