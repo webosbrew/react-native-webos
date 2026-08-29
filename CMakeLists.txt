@@ -61,6 +61,15 @@ endif ()
 #
 # OFF builds exactly what this port built before it existed: one ABI, chosen by
 # QT5_FLOOR_FIRMWARE, and no sealing pass anywhere near it.
+# Renamed from RN_WEBOS_UNIVERSAL. Refused rather than ignored, because an existing build
+# directory would otherwise keep the old variable, stop being read, and silently take this
+# option's default instead - which is the opposite of what someone who set it to OFF asked
+# for.
+if (DEFINED RN_WEBOS_UNIVERSAL)
+    message(FATAL_ERROR "RN_WEBOS_UNIVERSAL is now RN_WEBOS_COMPAT. Configure with "
+            "-URN_WEBOS_UNIVERSAL -DRN_WEBOS_COMPAT=${RN_WEBOS_UNIVERSAL}.")
+endif ()
+
 option(RN_WEBOS_COMPAT "One binary for both Qt ABIs, webOS 1 included" ON)
 
 # Not on the desktop. The host target links this machine's own Qt, so there is one ABI and
