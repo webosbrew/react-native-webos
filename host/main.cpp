@@ -231,6 +231,16 @@ int main(int argc, char *argv[]) {
                     {QStringLiteral("enter"), Qt::Key_Return},
                     {QStringLiteral("back"), Qt::Key_Backspace},
                     {QStringLiteral("tab"), Qt::Key_Tab},
+                    // The media keys, which the focus manager never consumes and which
+                    // therefore reach JavaScript as `webosKey` - the only keys that can
+                    // exercise useTVEventHandler from here. A television remote has colour
+                    // buttons too, but those are LG vendor codes rather than Qt ones and
+                    // are not reachable through QKeySequence.
+                    {QStringLiteral("play"), Qt::Key_MediaPlay},
+                    {QStringLiteral("pause"), Qt::Key_MediaPause},
+                    {QStringLiteral("stop"), Qt::Key_MediaStop},
+                    {QStringLiteral("next"), Qt::Key_MediaNext},
+                    {QStringLiteral("previous"), Qt::Key_MediaPrevious},
             };
             auto send = [&window](int key, const QString &payload) {
                 QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, payload);

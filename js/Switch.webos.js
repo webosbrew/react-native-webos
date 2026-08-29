@@ -38,7 +38,10 @@ const BOUNCE = 3;
 const BOUNCE_MS = 300;
 const SLIDE_MS = 200;
 
-export default function Switch({
+// forwardRef, because a ref on a switch has to reach something real: React Native's own
+// Switch forwards, and on this platform a ref is also how an app moves focus to a control -
+// see js/TVFocus.webos.js, which needs findNodeHandle to resolve to the pressable.
+const Switch = React.forwardRef(function Switch({
     value = false,
     onValueChange,
     disabled = false,
@@ -47,7 +50,7 @@ export default function Switch({
     ios_backgroundColor,
     style,
     ...rest
-}) {
+}, ref) {
     const position = React.useRef(new Animated.Value(value ? 1 : 0)).current;
     const bounce = React.useRef(new Animated.Value(0)).current;
 
@@ -79,6 +82,7 @@ export default function Switch({
 
     return (
         <Pressable
+            ref={ref}
             accessibilityRole="switch"
             accessibilityState={{checked: value, disabled}}
             disabled={disabled}
@@ -145,4 +149,6 @@ export default function Switch({
             </Animated.View>
         </Pressable>
     );
-}
+});
+
+export default Switch;

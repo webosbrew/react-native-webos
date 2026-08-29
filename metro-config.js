@@ -46,6 +46,20 @@ const PLATFORM_MODULES = {
     // React Native's Button renders as bare blue text on anything that is not Android -
     // iOS's look, inherited rather than chosen, and close to invisible on a television.
     'Libraries/Components/Button': path.join(__dirname, 'js', 'Button.webos.js'),
+    // react-native-tvos keeps the remote's API at these two paths. Stock React Native has
+    // neither, so an app ported from a TV fork resolves nothing and gets undefined; this
+    // answers for both. The named export from 'react-native' itself is NOT provided - that
+    // would mean intercepting React Native's whole entry point - so such an app has one
+    // import to change, from 'react-native' to the deep path below.
+    // React Native ships legacySendAccessibilityEvent only for Android and iOS, and its
+    // generic version throws - so AccessibilityInfo.setAccessibilityFocus, which is how an
+    // app moves the highlight here, would fail with "undefined is not a function".
+    'Libraries/Components/AccessibilityInfo/legacySendAccessibilityEvent': path.join(
+        __dirname, 'js', 'legacySendAccessibilityEvent.webos.js'),
+    'Libraries/Components/AppleTV/TVEventHandler': path.join(
+        __dirname, 'js', 'TVEventHandler.webos.js'),
+    'Libraries/Components/TV/TVEventHandler': path.join(
+        __dirname, 'js', 'TVEventHandler.webos.js'),
     'Libraries/Components/ActivityIndicator/ActivityIndicator': path.join(
         __dirname, 'js', 'ActivityIndicator.webos.js'),
     // Back, which on a television is not an optional convenience: react-navigation calls

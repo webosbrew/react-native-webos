@@ -98,6 +98,44 @@ public:
     static bool isActive();
 };
 
+// Moving focus from JavaScript.
+//
+// A television has no pointer, so "focus" here is not a screen-reader concept sitting
+// alongside a cursor - it IS the cursor, and FocusManager owns it. React Native already has
+// a name for "put focus on this view", AccessibilityInfo.setAccessibilityFocus(reactTag),
+// and on this platform that is exactly the right meaning rather than a near one.
+//
+// Implemented through React Native's own spec rather than a module of this port's
+// invention, which is what keeps it callable from an unmodified app: an app asks for focus
+// the same way it would on any platform, and hasTVPreferredFocus can be built on top in
+// JavaScript instead of needing a prop that ReactCommon's ViewProps has no field for.
+//
+// The rest of the spec answers honestly for a television: there is no screen reader to
+// announce to and no touch exploration, so those report false rather than pretending.
+class AccessibilityInfoModule : public NativeAccessibilityInfoCxxSpec<AccessibilityInfoModule> {
+public:
+    using FocusRequest = std::function<void(int)>;
+
+    AccessibilityInfoModule(std::shared_ptr<CallInvoker> jsInvoker, FocusRequest requestFocus);
+
+    // The whole spec has to be answered even where a television has no such setting, and
+    // false is the honest answer rather than a stub: an app that dims its animations for
+    // reduce-motion would be dimming them for a preference nobody can express here.
+    void isReduceMotionEnabled(jsi::Runtime &runtime, jsi::Function success);
+    void isTouchExplorationEnabled(jsi::Runtime &runtime, jsi::Function success);
+    void isInvertColorsEnabled(jsi::Runtime &runtime, jsi::Function success);
+    void isHighTextContrastEnabled(jsi::Runtime &runtime, jsi::Function success);
+    void isAccessibilityServiceEnabled(jsi::Runtime &runtime, jsi::Function success);
+    void isGrayscaleEnabled(jsi::Runtime &runtime, jsi::Function success);
+    void getRecommendedTimeoutMillis(jsi::Runtime &runtime, double original,
+                                     jsi::Function success);
+    void setAccessibilityFocus(jsi::Runtime &runtime, double reactTag);
+    void announceForAccessibility(jsi::Runtime &runtime, const std::string &announcement);
+
+private:
+    FocusRequest requestFocus_;
+};
+
 // Opening a URL. webOS has no `xdg-open`: a television opens things by asking the
 // application manager to launch an app with parameters, which for a web address means the
 // browser. Reached through the luna module rather than duplicating its plumbing.

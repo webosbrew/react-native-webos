@@ -97,6 +97,71 @@ jsi::Object SourceCode::getConstants(jsi::Runtime &runtime) {
     return constants;
 }
 
+AccessibilityInfoModule::AccessibilityInfoModule(std::shared_ptr<CallInvoker> jsInvoker,
+                                                 FocusRequest requestFocus)
+    : NativeAccessibilityInfoCxxSpec<AccessibilityInfoModule>(std::move(jsInvoker)),
+      requestFocus_(std::move(requestFocus)) {}
+
+void AccessibilityInfoModule::isReduceMotionEnabled(jsi::Runtime &runtime,
+                                                    jsi::Function success) {
+    // No such system setting on a television, and answering false is honest: an app that
+    // trims its animations for it would be trimming them for nothing.
+    success.call(runtime, false);
+}
+
+void AccessibilityInfoModule::isTouchExplorationEnabled(jsi::Runtime &runtime,
+                                                        jsi::Function success) {
+    // There is no touchscreen to explore.
+    success.call(runtime, false);
+}
+
+void AccessibilityInfoModule::isInvertColorsEnabled(jsi::Runtime &runtime,
+                                                    jsi::Function success) {
+    success.call(runtime, false);
+}
+
+void AccessibilityInfoModule::isHighTextContrastEnabled(jsi::Runtime &runtime,
+                                                        jsi::Function success) {
+    success.call(runtime, false);
+}
+
+void AccessibilityInfoModule::isAccessibilityServiceEnabled(jsi::Runtime &runtime,
+                                                            jsi::Function success) {
+    success.call(runtime, false);
+}
+
+void AccessibilityInfoModule::isGrayscaleEnabled(jsi::Runtime &runtime,
+                                                 jsi::Function success) {
+    success.call(runtime, false);
+}
+
+void AccessibilityInfoModule::getRecommendedTimeoutMillis(jsi::Runtime &runtime,
+                                                          double original,
+                                                          jsi::Function success) {
+    // No accessibility timeout preference to extend by, so the app's own figure stands.
+    success.call(runtime, original);
+}
+
+void AccessibilityInfoModule::setAccessibilityFocus(jsi::Runtime & /*runtime*/,
+                                                    double reactTag) {
+    // Called on the JavaScript thread; the focus manager and the item tree are the main
+    // thread's. The callback marshals.
+    if (requestFocus_) {
+        requestFocus_(static_cast<int>(reactTag));
+    }
+}
+
+void AccessibilityInfoModule::announceForAccessibility(jsi::Runtime & /*runtime*/,
+                                                       const std::string &announcement) {
+    // Nothing to announce to. The television has a screen reader, but it reads the system
+    // UI and web apps through a bus this native app has no plugin for - the same reason
+    // accessibilityLabel is a debugging aid here rather than speech. Printed under the
+    // focus log so it is at least visible to whoever is looking.
+    if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
+        fprintf(stderr, "[a11y] announce: %s\n", announcement.c_str());
+    }
+}
+
 StatusBarManager::StatusBarManager(std::shared_ptr<CallInvoker> jsInvoker)
     : NativeStatusBarManagerAndroidCxxSpec<StatusBarManager>(std::move(jsInvoker)) {}
 

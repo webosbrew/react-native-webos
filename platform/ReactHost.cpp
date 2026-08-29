@@ -412,6 +412,19 @@ void ReactHost::installBindings() {
                             if (name == AppState::kModuleName) {
                                 return std::make_shared<AppState>(callInvoker);
                             }
+                            // setAccessibilityFocus is how an app moves the highlight from
+                            // JavaScript. Posted to the main thread rather than called
+                            // here: this runs on the JavaScript thread, and the focus
+                            // manager reads the item tree.
+                            if (name == AccessibilityInfoModule::kModuleName) {
+                                return std::make_shared<AccessibilityInfoModule>(
+                                        callInvoker, [this](int tag) {
+                                            messageQueueThread_->runOnQueue([this, tag]() {
+                                                mountingManager_->focusManager().requestFocus(
+                                                        static_cast<Tag>(tag));
+                                            });
+                                        });
+                            }
                             // Enforced modules an app reaches by importing rather
                             // than by using: getEnforcing throws where one is absent, and
                             // destructuring the react-native package evaluates every

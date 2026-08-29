@@ -9,6 +9,7 @@
 import React from 'react';
 import {ActivityIndicator, Button, Switch, Text, TextInput, View} from 'react-native';
 
+
 const row = {flexDirection: 'row', alignItems: 'center', height: 120, paddingLeft: 60};
 const label = {width: 360, color: '#b3b3b3', fontSize: 30};
 
