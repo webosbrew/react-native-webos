@@ -55,6 +55,13 @@ export default function Button({
     const fill = focused ? colors.focusSurface : color ?? colors.surface;
     const label = focused ? colors.onFocusSurface : colors.onSurface;
 
+    // hasTVPreferredFocus is passed on below, but NOTHING HONOURS IT YET. It is
+    // react-native-tvos's way of saying "focus this on mount": React Native declares it in
+    // its TypeScript ViewProps and Android's view config carries it, but ReactCommon's
+    // ViewProps has no such field, so it never reaches C++ here. The machinery to grant it
+    // exists - MountingManager::grantAutoFocus already does exactly this for
+    // <TextInput autoFocus> - and what is missing is a way for the prop to cross. Kept so
+    // an app written for a TV fork is not rejected, not because it does anything.
     return (
         <Pressable
             accessible
