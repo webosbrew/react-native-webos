@@ -3037,3 +3037,81 @@ from firmware symbol dumps, so the linker refuses anything newer than the floor.
 platforms as entries in a `platforms` map, with `projectConfig`/`dependencyConfig` coming
 from a CLI platform package - neither is implemented here yet, so Metro resolution works
 and the CLI's build/run commands do not.
+
+# Open decisions
+
+Things that are deliberately unfinished, each waiting on a judgement rather than on work.
+Written down because the reasoning is easy to lose and every one of them has a defensible
+answer either way. Where there is a recommendation it says so; where there is not, the
+trade is stated instead.
+
+## Defaults and look
+
+**`<Text>` still defaults to black.** That is React Native's default, chosen for a phone on
+a white background, and it is invisible on the dark background a television app will almost
+certainly paint. Limestone's answer is `#ffffff`. What makes this a decision rather than a
+fix: changing it repaints every ported app that never set a colour, and there is no platform
+background to argue from - `app/main.cpp` clears the window to TRANSPARENT so a video plane
+can show through, so unstyled text is not sitting on a dark theme, it is sitting on a hole.
+The "the platform is dark, so text should be light" argument is simply false here.
+*Leaning: leave it, and say why in this document rather than changing it.*
+
+**An unstyled `TextInput` is 306 wide where Limestone's is 600.** Ours is content-driven with
+a floor of ten characters of its own font; Limestone's is fixed. A 600px minimum would fight
+every flex layout an app writes, and React Native inputs take their width from the layout
+around them. *Leaning: keep ours.*
+
+**The Alert's message font size is 24 and unverified.** Limestone's resolves through a LESS
+`#guide` indirection that was not chased. The number looks right on screen; it is simply not
+known to be theirs.
+
+**`Sandstone_Icons.ttf` is on the set**, in a 1.2 MB fonts directory beside Miso and
+MuseoSans. If an `Icon` component is ever wanted, the glyphs exist - but shipping a font off
+a television is a licensing question, not a technical one.
+
+## Television APIs
+
+Measured against react-native-tvos. Everything below is present in that fork and absent
+here; the rest of its list either exists already or is Siri-remote and tvOS only.
+
+**`TVFocusGuideView`** - `trapFocusUp/Down/Left/Right`, `autoFocus`, `destinations`,
+`onFocusEnter`/`onFocusLeave`. The modal case is already implemented, in
+`accessibilityViewIsModal`; this is the general form of the same idea.
+
+**`nextFocusUp/Down/Left/Right`.** `FocusManager` rejects these as the PRIMARY mechanism and
+is right to - an explicit graph puts the burden on every app and gets a reordering list
+wrong. As an OVERRIDE for the cases where geometry guesses badly they are cheap, and apps
+expect them to exist. *Leaning: add as an override, keep spatial navigation as the default.*
+
+**ScrollView `scrollAnimationEnabled` / `scrollAnimationDuration` / `scrollAnimationEasing`.**
+The animation already exists in `settleTarget`/`animateTo`; this is only exposing the knobs.
+
+**`RefreshControl`** is the one React Native core component with nothing behind it. Pull-to-
+refresh needs a drag and a remote has none, so it is arguably not applicable - but "arguably"
+is doing work in that sentence, and a stub that reports honestly may be better than a
+component that silently falls through to a plain view.
+
+**`useTVEventHandler` is importable only from its deep path.** The named export from
+`'react-native'` would mean intercepting React Native's whole entry point in `metro-config.js`,
+which is a much larger interception than the per-module shims this port uses. An app ported
+from a TV fork therefore has one import line to change. *Leaning: leave it; the shim is
+already a smaller surface than the alternative.*
+
+## Rendering
+
+**Compositing a layer texture with this port's own material** would make three approximations
+exact: group blending where a subtree overlaps itself, `filter` reaching descendants, and text
+inside a blended subtree. It was attempted and reverted - a layer texture drawn from any node
+that is not Qt's own effect source renders wrong, for a reason not established, and the
+details are above under mixBlendMode. *Settled as not worth it; revisit only if the
+approximation actually bites an app.*
+
+## Compatibility
+
+**webOS 2.2.3 and below** want six more symbols - `QSurfaceFormat::defaultFormat`, three
+`QString` helpers, `QSGSimpleTextureNode::setOwnsTexture`, `QTimer::singleShotImpl`. The
+floor is 3.4.0. Whether 2013-2015 sets are worth reaching is a product question.
+
+**The `ares-cli-rs` on this machine is four unmerged commits ahead of main**, and no release
+carries even the merged install-reporting fix. Anyone else's machine still reports a
+successful install as a failure. Nothing to do here except know it.
