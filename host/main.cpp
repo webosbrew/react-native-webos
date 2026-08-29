@@ -56,10 +56,12 @@ int main(int argc, char *argv[]) {
     const QCommandLineOption entryOption(
             {"e", "entry"}, "Entry to ask the dev server for.", "module",
             QStringLiteral("index"));
-    // A television is 1920x1080 and this window is not, so the size is a flag: layout
-    // depends on it, and a renderer bug that only shows at one size is worth reaching.
+    // 1920x1080, because that is what a television is and everything this port draws is
+    // sized for it: the defaults read out of Enact are that panel's pixels, and a window
+    // that is not it makes every comparison a conversion. Still a flag, because a renderer
+    // bug that only shows at another size is worth being able to reach.
     const QCommandLineOption sizeOption({"S", "size"}, "Window size, WxH.", "size",
-                                        QStringLiteral("1280x720"));
+                                        QStringLiteral("1920x1080"));
     parser.addOption(bundleOption);
     parser.addOption(serverOption);
     parser.addOption(entryOption);
@@ -105,8 +107,8 @@ int main(int argc, char *argv[]) {
     parser.process(app);
 
     const QStringList wh = parser.value(sizeOption).split(QLatin1Char('x'));
-    const int width = wh.value(0).toInt() > 0 ? wh.value(0).toInt() : 1280;
-    const int height = wh.value(1).toInt() > 0 ? wh.value(1).toInt() : 720;
+    const int width = wh.value(0).toInt() > 0 ? wh.value(0).toInt() : 1920;
+    const int height = wh.value(1).toInt() > 0 ? wh.value(1).toInt() : 1080;
 
     QQuickWindow window;
     window.setTitle(QStringLiteral("react-native-webos (host)"));
