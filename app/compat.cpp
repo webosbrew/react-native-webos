@@ -14,7 +14,7 @@
  * Why this works at all: the half that does not run leaves its Qt calls unresolved, and
  * lazy binding means the loader only minds an undefined function when something calls it.
  * That is the default - the verify target checks the binary has no DT_BIND_NOW - but it is
- * an assumption, and LD_BIND_NOW in the environment would break it. RN_WEBOS_UNIVERSAL=OFF
+ * an assumption, and LD_BIND_NOW in the environment would break it. RN_WEBOS_COMPAT=OFF
  * builds one half and one ABI for anyone who cannot accept that.
  */
 #include <dlfcn.h>
@@ -40,7 +40,7 @@ bool qtIsDouble() {
         // No Qt Quick at all is not a question this program can answer, and guessing wrong
         // means an unresolved symbol at the first paint rather than here. Take the modern
         // half, which is every television made since 2015, and say so.
-        fprintf(stderr, "[universal] no libQt5Quick.so.5 (%s) - assuming qreal=double\n",
+        fprintf(stderr, "[compat] no libQt5Quick.so.5 (%s) - assuming qreal=double\n",
                 dlerror());
         return true;
     }
@@ -56,7 +56,7 @@ int main(int argc, char *argv[]) {
     // when the real Qt is loaded through the executable's own DT_NEEDED.
     const bool isDouble = qtIsDouble();
     if (getenv("RN_WEBOS_ABI") != nullptr) {
-        fprintf(stderr, "[universal] qreal=%s\n", isDouble ? "double" : "float");
+        fprintf(stderr, "[compat] qreal=%s\n", isDouble ? "double" : "float");
     }
     return isDouble ? rn_webos_main_double(argc, argv) : rn_webos_main_float(argc, argv);
 }

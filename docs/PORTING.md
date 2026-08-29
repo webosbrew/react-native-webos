@@ -2159,7 +2159,7 @@ source cost.
 
 ### One binary for both ABIs
 
-Two builds is an honest answer and a poor deliverable, so `RN_WEBOS_UNIVERSAL` (default on)
+Two builds is an honest answer and a poor deliverable, so `RN_WEBOS_COMPAT` (default on)
 produces one executable that carries both and picks at startup. It is not a workaround for
 the qreal split - the split is still real, and everything above still holds. It is two
 copies of the Qt-facing layer in one file, kept from seeing each other.
@@ -2235,18 +2235,18 @@ which are inside the range the binary claims. The floor is what the LINKER is he
 claimed range reaches below it. And typeinfo is data, so that would not have been a crash on
 first use - the process would not have started.
 
-**Libraries intersect where symbols union.** The universal stub set unions symbols across
+**Libraries intersect where symbols union.** The compat stub set unions symbols across
 both firmwares, because a symbol only one set exports is fine. It cannot union libraries: a
 DT_NEEDED entry is resolved before any of our code runs, and a missing one is refused. webOS
-1 ships no libQt5Multimedia, so a universal binary must not name it - which means
-**`<Video>` is not available in a universal build at all**, on any set. The JavaScript sees
+1 ships no libQt5Multimedia, so a compat binary must not name it - which means
+**`<Video>` is not available in a compat build at all**, on any set. The JavaScript sees
 the same `__webosCapabilities.video` it sees on webOS 1 and degrades the same way.
-`RN_WEBOS_UNIVERSAL=OFF` gets it back for modern televisions. Getting both would mean the
+`RN_WEBOS_COMPAT=OFF` gets it back for modern televisions. Getting both would mean the
 video view behind a dlopened plugin of its own; `platform/VideoComponent.cpp` is already
 Qt-free, so only `WebOSVideoView` would have to move.
 
-**Verification could not stay "no findings".** A universal ipk legitimately reports the
-dormant half's symbols on every set. `scripts/check-universal.py` makes the sharper claim
+**Verification could not stay "no findings".** A compat ipk legitimately reports the
+dormant half's symbols on every set. `scripts/check-compat.py` makes the sharper claim
 instead: no missing library, nothing bound eagerly, and nothing missing that the half which
 actually RUNS there needs - where the allowance is computed from the sealed halves rather
 than written down by hand.

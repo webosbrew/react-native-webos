@@ -9,7 +9,7 @@
  * file in for it.
  *
  * What this file no longer contains is the measuring. That is in platform/TextMeasure.cpp,
- * on the far side of a function pointer, because a universal build has two Qt halves and
+ * on the far side of a function pointer, because a compat build has two Qt halves and
  * this class belongs to neither - it is React's, called from ParagraphShadowNode, and it
  * has to reach whichever half is running. TextMeasure.h says why at length.
  */

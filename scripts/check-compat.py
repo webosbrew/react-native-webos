@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Verify a universal ipk: one binary, two Qt ABIs, one of them dormant on any given set.
+"""Verify a compat ipk: one binary, two Qt ABIs, one of them dormant on any given set.
 
 webosbrew-ipk-verify reports, per firmware, every symbol the package needs that the set
-does not export. For an ordinary build the answer has to be "none". A universal binary
+does not export. For an ordinary build the answer has to be "none". A compat binary
 cannot say that: it carries a code path for webOS 1's qreal=float Qt and one for the
 qreal=double Qt of everything since, and on any given television one of those is
 unreachable code whose calls will never be made. Those symbols are reported, and they are
@@ -68,7 +68,7 @@ def main() -> int:
     for releases, obj in args.half:
         halves[releases] = undefined_symbols(args.nm, obj)
     if len(halves) < 2:
-        print("check-universal: need at least two halves", file=sys.stderr)
+        print("check-compat: need at least two halves", file=sys.stderr)
         return 2
 
     problems = []
@@ -87,7 +87,7 @@ def main() -> int:
                                 f"there, not only by the dormant one")
 
     if problems:
-        print("Universal ipk verification failed:")
+        print("Compat ipk verification failed:")
         for problem in sorted(set(problems)):
             print(f"  {problem}")
         return 1

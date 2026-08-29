@@ -1,7 +1,7 @@
 /*
  * Measuring text with Qt, for whichever ABI half is running.
  *
- * The body here was TextLayoutManager::measure until a universal build needed two of it -
+ * The body here was TextLayoutManager::measure until a compat build needed two of it -
  * see platform/TextMeasure.h for why the call arrives through a pointer. Measuring and
  * painting must agree exactly, so both still go through TextSupport, which is compiled
  * into this half alongside it.

@@ -1,6 +1,6 @@
-# Sealing one ABI half of a universal binary.
+# Sealing one ABI half of a compat binary.
 #
-# A universal build compiles the Qt-facing layer twice, against two Qt ABIs that disagree
+# A compat build compiles the Qt-facing layer twice, against two Qt ABIs that disagree
 # about the size of QRectF. Both copies then have to live in one executable, and by default
 # they cannot: they define the same symbols. Two kinds, and both are fatal in a different
 # way.

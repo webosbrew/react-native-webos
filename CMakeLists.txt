@@ -48,7 +48,7 @@ endif ()
 #
 # webOS 1 runs a Qt built with qreal=float and everything since runs qreal=double, which
 # changes the size of QRectF, QPointF and QSizeF - a different ABI, not a missing API, so
-# no amount of runtime checking bridges it from inside one compilation. A universal build
+# no amount of runtime checking bridges it from inside one compilation. A compat build
 # compiles the Qt-facing layer TWICE, seals each copy so the two cannot see each other's
 # symbols, links both into one executable, and picks one at startup by asking the Qt that
 # is actually installed which it is. docs/PORTING.md has the whole story under "One binary
@@ -61,13 +61,13 @@ endif ()
 #
 # OFF builds exactly what this port built before it existed: one ABI, chosen by
 # QT5_FLOOR_FIRMWARE, and no sealing pass anywhere near it.
-option(RN_WEBOS_UNIVERSAL "One binary for both Qt ABIs, webOS 1 included" ON)
+option(RN_WEBOS_COMPAT "One binary for both Qt ABIs, webOS 1 included" ON)
 
 # Not on the desktop. The host target links this machine's own Qt, so there is one ABI and
 # no firmware dump to read a second one out of - and the host build exists to iterate, not
 # to be shipped anywhere.
-if (RN_WEBOS_HOST AND RN_WEBOS_UNIVERSAL)
-    set(RN_WEBOS_UNIVERSAL OFF CACHE BOOL "" FORCE)
+if (RN_WEBOS_HOST AND RN_WEBOS_COMPAT)
+    set(RN_WEBOS_COMPAT OFF CACHE BOOL "" FORCE)
 endif ()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")

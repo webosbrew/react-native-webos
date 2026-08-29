@@ -10,27 +10,27 @@
 
 include(seal)
 
-# What each executable here is built out of, which RN_WEBOS_UNIVERSAL decides.
+# What each executable here is built out of, which RN_WEBOS_COMPAT decides.
 #
 # Ordinarily: main.cpp, the Qt layer, and one ABI's stubs - what this port always was.
 #
-# Universally: app/universal.cpp holds main() and picks, and the Qt layer plus main.cpp
+# With it: app/compat.cpp holds main() and picks, and the Qt layer plus main.cpp
 # arrive twice as pre-sealed object files with only their entry points visible. The stubs
 # are the union of both firmwares, so that setX(float) and setX(double) are both nameable
 # even though no television has both; the half that does not run never calls its own, and
 # lazy binding means the loader never asks. cmake/seal.cmake is the whole mechanism.
-if (RN_WEBOS_UNIVERSAL)
+if (RN_WEBOS_COMPAT)
     rn_webos_seal_half(_half_floor rn-half-${qt5-abi-floor_QREAL} qt5-abi-floor
             react_webos_qt rn_webos_main_${qt5-abi-floor_QREAL})
     rn_webos_seal_half(_half_second rn-half-${qt5-abi-second_QREAL} qt5-abi-second
             react_webos_qt_second rn_webos_main_${qt5-abi-second_QREAL})
     rn_webos_check_sealed(rn-sealed-check "${_half_floor}" "${_half_second}")
 
-    set(RN_WEBOS_APP_SOURCES universal.cpp "${_half_floor}" "${_half_second}")
-    # Which half is for which releases, for the verification: see scripts/check-universal.py.
+    set(RN_WEBOS_APP_SOURCES compat.cpp "${_half_floor}" "${_half_second}")
+    # Which half is for which releases, for the verification: see scripts/check-compat.py.
     set(RN_WEBOS_HALVES "${qt5-abi-floor_RELEASES}" "${_half_floor}"
                         "${qt5-abi-second_RELEASES}" "${_half_second}")
-    set(RN_WEBOS_APP_QT qt5-universal)
+    set(RN_WEBOS_APP_QT qt5-compat)
     # helpers is webOS' own luna-service library. It reached the executable as a usage
     # requirement of react_webos_qt; the halves are plain object files now, and an object
     # file carries no link libraries, so it is named here instead.
@@ -79,7 +79,7 @@ webos_add_ipk(
         TITLE "React Native"
         COLOR "#00d8ff"
         WEBOS_VERSIONS "${RN_WEBOS_RELEASES}"
-        UNIVERSAL_HALVES ${RN_WEBOS_HALVES}
+        COMPAT_HALVES ${RN_WEBOS_HALVES}
         ASSETS "${CMAKE_BINARY_DIR}/bundle/example/assets"
         BUNDLE_LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
@@ -149,7 +149,7 @@ webos_add_ipk(
         TITLE "React Native (official screen)"
         COLOR "#087ea4"
         WEBOS_VERSIONS "${RN_WEBOS_RELEASES}"
-        UNIVERSAL_HALVES ${RN_WEBOS_HALVES}
+        COMPAT_HALVES ${RN_WEBOS_HALVES}
         # Deliberately the older lifecycle interface. Some apps must use version 1, and a
         # platform that only works under 2 would not know it - so one of the two apps here
         # runs under each, and the difference is exercised rather than assumed.

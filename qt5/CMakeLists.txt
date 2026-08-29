@@ -58,10 +58,10 @@ endif ()
 
 set(QT5_FLOOR_FIRMWARE "03.40.82.01-HE_DTV_W21P_AFADATAA" CACHE STRING
         "Firmware dump the Qt stubs are generated from - webOS 6.4, Qt 5.12.3")
-# The other side of the qreal split, for RN_WEBOS_UNIVERSAL. webOS 1.2.0: Qt 5.0.0, the
+# The other side of the qreal split, for RN_WEBOS_COMPAT. webOS 1.2.0: Qt 5.0.0, the
 # only generation whose qreal is float, and the oldest dump the toolbox carries.
 set(QT5_SECOND_FIRMWARE "03.23.06.01-HE_DTV_WT1M_AFAAABAA" CACHE STRING
-        "The second ABI a universal build carries - webOS 1, Qt 5.0.0, qreal=float")
+        "The second ABI a compat build carries - webOS 1, Qt 5.0.0, qreal=float")
 set(WEBOS_FW_DATA_DIR "/usr/share/webosbrew/compat-checker/data" CACHE PATH
         "Firmware symbol dumps, as installed by the webosbrew toolbox")
 set(WEBOS_FW_DATA_URL
@@ -105,10 +105,10 @@ endfunction()
 # webOS 11, and only the dump knows which.
 #
 # FIRMWARES is a list, and the symbols are UNIONED across it. One firmware is the ordinary
-# case; two is a universal build, where the binary carries a code path for each ABI and
+# case; two is a compat build, where the binary carries a code path for each ABI and
 # every symbol either path could call has to be nameable at link time. Only one of the two
 # resolves on any given television, which is what lazy binding is for - see
-# RN_WEBOS_UNIVERSAL.
+# RN_WEBOS_COMPAT.
 function(_qt5_stub_source FIRMWARES SONAME OUT_VAR)
     set(_symbols "")
     set(_found FALSE)
@@ -206,7 +206,7 @@ function(_qt5_add_stub_set TARGET FIRMWARES)
         # exports is fine - the half that calls it only runs there, and lazy binding means
         # the loader never asks on the other. A LIBRARY only one firmware has is not: it
         # lands in DT_NEEDED, and a missing DT_NEEDED entry is refused at load, before any
-        # code of ours runs at all. webOS 1 has no libQt5Multimedia, so a universal binary
+        # code of ours runs at all. webOS 1 has no libQt5Multimedia, so a compat binary
         # cannot name it and still start there.
         set(_module_everywhere TRUE)
         foreach (_firmware IN LISTS FIRMWARES)
@@ -407,7 +407,7 @@ endfunction()
 # A firmware in, an INTERFACE target out carrying everything a COMPILER has to be told
 # about that set's Qt: which qreal it was built with, which once-inline symbols it never
 # exported, and whether it has QtMultimedia. Stubs are deliberately not part of it - those
-# are a link-time question, and in a universal build the link sees both ABIs at once while
+# are a link-time question, and in a compat build the link sees both ABIs at once while
 # each half is compiled against exactly one.
 #
 # It also publishes, as cache variables named after the target:
@@ -465,26 +465,26 @@ _qt5_add_stub_set(qt5-tv "${QT5_FLOOR_FIRMWARE}")
 
 # --- both ABIs at once ------------------------------------------------------------
 #
-# The universal build compiles the Qt-facing layer twice and links both halves into one
+# The compat build compiles the Qt-facing layer twice and links both halves into one
 # executable. This target is what the FINAL LINK uses: stubs unioned over both firmwares,
 # so that setX(float) and setX(double) are both nameable even though no television has
 # both. Each half is still compiled against exactly one ABI - qt5-abi-floor or
 # qt5-abi-second - because a translation unit has one sizeof(QRectF) and that is the whole
 # reason the halves have to be separate objects in the first place.
-if (RN_WEBOS_UNIVERSAL)
+if (RN_WEBOS_COMPAT)
     _qt5_add_abi(qt5-abi-second "${QT5_SECOND_FIRMWARE}")
     if (qt5-abi-floor_QREAL STREQUAL qt5-abi-second_QREAL)
         message(FATAL_ERROR
-                "RN_WEBOS_UNIVERSAL wants two ABIs, but ${QT5_FLOOR_FIRMWARE} and "
+                "RN_WEBOS_COMPAT wants two ABIs, but ${QT5_FLOOR_FIRMWARE} and "
                 "${QT5_SECOND_FIRMWARE} are both qreal=${qt5-abi-floor_QREAL}. "
                 "One of them should be a webOS 1 dump.")
     endif ()
 
-    add_library(qt5-universal INTERFACE)
-    target_link_libraries(qt5-universal INTERFACE qt5-headers)
-    _qt5_add_stub_set(qt5-universal "${QT5_FLOOR_FIRMWARE};${QT5_SECOND_FIRMWARE}")
+    add_library(qt5-compat INTERFACE)
+    target_link_libraries(qt5-compat INTERFACE qt5-headers)
+    _qt5_add_stub_set(qt5-compat "${QT5_FLOOR_FIRMWARE};${QT5_SECOND_FIRMWARE}")
 
-    # A universal binary is for every release either half is for, and the verification is
+    # A compat binary is for every release either half is for, and the verification is
     # run once per half's own range rather than once over the union - each range is a
     # different claim about a different half, and running them together would hide which.
     set(RN_WEBOS_RELEASES_SECOND "${qt5-abi-second_RELEASES}" CACHE INTERNAL "" FORCE)

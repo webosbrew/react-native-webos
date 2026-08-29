@@ -19,7 +19,7 @@
 # plugin that never loads is a more elaborate way of saying the same thing.
 # On the host it is whether this desktop happens to have QtMultimedia; on a television it
 # is whether that generation shipped it, which qt5/CMakeLists.txt reads off the dump and
-# publishes as <abi>_HAVE_VIDEO. Per ABI rather than global, because a universal build
+# publishes as <abi>_HAVE_VIDEO. Per ABI rather than global, because a compat build
 # carries a webOS 1 half that has no such library and a modern half that does.
 function(_rn_webos_video ABI OUT_HAVE OUT_SRCS)
     if (RN_WEBOS_HOST AND NOT TARGET Qt5::Multimedia)
@@ -27,13 +27,13 @@ function(_rn_webos_video ABI OUT_HAVE OUT_SRCS)
         set(${OUT_SRCS} "" PARENT_SCOPE)
         return()
     endif ()
-    # In a universal build it is not enough for THIS abi's firmware to have QtMultimedia:
+    # In a compat build it is not enough for THIS abi's firmware to have QtMultimedia:
     # one executable has one DT_NEEDED list, and naming a library webOS 1 does not ship
-    # stops the binary loading there - which is the one thing a universal build is for. So
+    # stops the binary loading there - which is the one thing a compat build is for. So
     # video is in only if every generation the binary targets has it, and today one of them
-    # does not. RN_WEBOS_UNIVERSAL=OFF gets <Video> back for modern sets, and the JavaScript
+    # does not. RN_WEBOS_COMPAT=OFF gets <Video> back for modern sets, and the JavaScript
     # sees the same __webosCapabilities.video it sees on webOS 1 - see js/Video.webos.js.
-    if (RN_WEBOS_UNIVERSAL AND NOT (qt5-abi-floor_HAVE_VIDEO AND qt5-abi-second_HAVE_VIDEO))
+    if (RN_WEBOS_COMPAT AND NOT (qt5-abi-floor_HAVE_VIDEO AND qt5-abi-second_HAVE_VIDEO))
         set(${OUT_HAVE} 0 PARENT_SCOPE)
         set(${OUT_SRCS} "" PARENT_SCOPE)
         return()
@@ -115,7 +115,7 @@ target_include_directories(react_renderer_textlayoutmanager PRIVATE
 # Deliberately NOT linked against Qt any more. The measuring moved to
 # platform/TextMeasure.cpp, which lives in the Qt layer, so this target is now ordinary
 # cross-platform C++ that reaches Qt through a pointer - which is what lets one copy of it
-# serve both halves of a universal build. See platform/TextMeasure.h.
+# serve both halves of a compat build. See platform/TextMeasure.h.
 
 # The Qt half of the platform: everything that mounts, draws or pumps an event loop. Kept
 # apart from react_webos_platform above so that the headless probes - which have no window
@@ -124,7 +124,7 @@ target_include_directories(react_renderer_textlayoutmanager PRIVATE
 # apart from react_webos_platform above so that the headless probes - which have no window
 # and no display - do not have to link Qt to run.
 #
-# A function, because a universal build needs two of it. Everything below is compiled once
+# A function, because a compat build needs two of it. Everything below is compiled once
 # per Qt ABI, against that ABI's headers, and the two results are sealed so neither can
 # see the other's symbols - which is the only way two different sizeof(QRectF) coexist in
 # one binary. ABI is the interface target carrying QT_COORD_TYPE and the once-inline
@@ -208,7 +208,7 @@ target_compile_reactnative_options(${TARGET} PRIVATE)
     # halves collide on every non-inline member they both define - WebOSView::updateOutline
     # and a thousand others - and, worse, quietly share the COMDAT copies of the inline
     # ones, where one half would be reading the other's field offsets.
-    if (RN_WEBOS_UNIVERSAL)
+    if (RN_WEBOS_COMPAT)
         target_compile_options(${TARGET} PRIVATE -fvisibility=hidden -fvisibility-inlines-hidden
                 # GCC gives a static local in an inline function or template STB_GNU_UNIQUE
                 # binding, which guarantees one instance process-wide - and which objcopy will
@@ -230,7 +230,7 @@ endif ()
 
 # And the other one, for webOS 1. Same sources, other ABI, sealed apart - see
 # app/CMakeLists.txt for the sealing and docs/PORTING.md for why it has to exist.
-if (RN_WEBOS_UNIVERSAL)
+if (RN_WEBOS_COMPAT)
     rn_webos_add_qt_layer(react_webos_qt_second qt5-abi-second)
 endif ()
 

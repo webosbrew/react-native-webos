@@ -81,10 +81,10 @@ namespace {
 
 // The entry point's name belongs to the build, not to this file.
 //
-// An ordinary build compiles this once and it is main(). A universal build compiles it
+// An ordinary build compiles this once and it is main(). A compat build compiles it
 // twice, once per Qt ABI, and each copy answers to a name of its own - everything from
 // QGuiApplication down is ABI-specific, so main() is inside the seam rather than above
-// it. app/universal.cpp is what then holds main() and chooses. The explicit visibility is
+// it. app/compat.cpp is what then holds main() and chooses. The explicit visibility is
 // because the halves compile with -fvisibility=hidden and this is the one symbol that
 // must survive the sealing pass; see cmake/seal.cmake.
 #if defined(RN_WEBOS_ENTRY)

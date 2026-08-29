@@ -14,7 +14,7 @@
  * that matters, and answering it lost `_ZTI9QRunnable` on exactly those sets - where it is
  * a data relocation, resolved at load, so the app would not have started at all.
  *
- * Being here rather than in the Qt layer is the other half of it. A universal build
+ * Being here rather than in the Qt layer is the other half of it. A compat build
  * compiles that layer twice and seals the halves apart, so anything defined there exists
  * twice; these are ABI-neutral - QRunnable and QString contain no qreal, so their layout
  * and their code are the same whichever way the build was compiled - and one definition
