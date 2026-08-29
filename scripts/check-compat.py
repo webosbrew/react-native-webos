@@ -27,9 +27,14 @@ down: it is computed from the sealed halves themselves - what the dormant half r
 and the live half does not.
 """
 import argparse
+import os
 import re
 import subprocess
 import sys
+
+
+class CheckError(Exception):
+    """Something stopped the check from happening, as opposed to the check failing."""
 
 
 def undefined_symbols(nm: str, obj: str) -> set:
@@ -39,14 +44,30 @@ def undefined_symbols(nm: str, obj: str) -> set:
 
 
 def findings(verifier: str, ipk: str, releases: str):
-    """(firmware, kind, detail, lazy) for everything the verifier reports."""
-    out = subprocess.run([verifier, "-S", "-d", "-r", releases, ipk],
-                         capture_output=True, text=True).stdout
-    firmware = "?"
-    for line in out.splitlines():
+    """(firmware, kind, detail, lazy) for everything the verifier reports.
+
+    Raises rather than returning nothing if the verifier did not actually look. A checker
+    that reports success because it could not run is worse than no checker, and this one
+    did exactly that once: the ipk path had not been expanded by the shell, the verifier
+    said "Failed to open *.ipk", nothing matched the patterns below, and the answer came
+    back OK.
+    """
+    if not os.path.isfile(ipk):
+        raise CheckError(f"no such ipk: {ipk}")
+    done = subprocess.run([verifier, "-S", "-d", "-r", releases, ipk],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        raise CheckError(
+            f"{verifier} exited {done.returncode} on {ipk}:\n"
+            + (done.stderr or done.stdout).strip())
+
+    firmware = None
+    seen_any_firmware = False
+    for line in done.stdout.splitlines():
         heading = re.match(r"#+ On Firmware (\S+),\s*(\S+)", line)
         if heading:
             firmware = f"{heading.group(1)} ({heading.group(2).rstrip(',')})"
+            seen_any_firmware = True
             continue
         symbol = re.match(r"\* Symbol (\S+) is undefined(?: \(bound (lazily)\))?", line)
         if symbol:
@@ -55,6 +76,14 @@ def findings(verifier: str, ipk: str, releases: str):
         library = re.match(r"\* Library (\S+) is missing", line)
         if library:
             yield firmware, "library", library.group(1), False
+
+    # "All OK" is the verifier saying it looked and found nothing; no headings AND no
+    # "All OK" means it did not look at all - an empty release range, or output this no
+    # longer understands.
+    if not seen_any_firmware and "All OK" not in done.stdout:
+        raise CheckError(
+            f"{verifier} reported nothing for releases {releases!r} - no firmware was "
+            f"checked. Its output was:\n" + done.stdout.strip())
 
 
 def main() -> int:
@@ -116,4 +145,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except CheckError as error:
+        print(f"check-compat: {error}", file=sys.stderr)
+        sys.exit(2)

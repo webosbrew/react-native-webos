@@ -26,6 +26,8 @@ HANDOVER.md
 # the npm tarball at release time. Build output, not source - it is 10 MB of binaries.
 /runtime/
 /runtime-lean/
+/runtime-compat/
+/runtime-lean-compat/
 
 # Release artifacts from scripts/pack-runtime.sh.
 /dist/

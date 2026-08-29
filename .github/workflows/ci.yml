@@ -16,6 +16,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # For the compatibility job below, which asks a question whose answer changes without
+  # anyone committing anything.
+  schedule:
+    - cron: '17 4 * * 1'
+
 
 permissions:
   contents: read
@@ -75,3 +80,74 @@ jobs:
           node -e "require('./metro-config.js')"
           python3 -c "import ast,sys; ast.parse(open('scripts/check-compat.py').read())"
           bash -n scripts/pack-runtime.sh
+
+  # Whether what is already published still runs on the televisions that exist.
+  #
+  # Nothing here can build a binary, and on a pull request there is none to check - the
+  # native half needs the buildroot NDK and a cross-built Hermes. But the published runtime
+  # is a fixed artefact whose compatibility is NOT fixed: LG ships a webOS release, the
+  # toolbox gains a dump for it, and a binary that was fine against every set that existed
+  # may need something the new one does not export. Nobody would find that out until an
+  # owner of a new television did.
+  #
+  # So this runs weekly rather than per commit, against the latest release, with the dumps
+  # as they are today. It is the only check here that can go red without a change to this
+  # repository, which is exactly why it is worth having.
+  compatibility:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+
+      - uses: ./.github/actions/webos-toolbox
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Nothing published yet is a fact, not a failure. Said out loud so that a green run
+      # is never mistaken for a check that happened.
+      - name: The latest release's runtimes
+        id: fetch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty')"
+          if [ -z "$tag" ]; then
+            echo "::notice::no release yet - nothing published to check"
+            echo "found=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! gh release download "$tag" --pattern 'runtime-*.tar.gz' --dir "$RUNNER_TEMP"; then
+            echo "::warning::$tag has no runtime archive attached"
+            echo "found=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tar xzf "$RUNNER_TEMP"/runtime-*.tar.gz -C .
+          echo "found=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: They still start on every television that exists
+        if: steps.fetch.outputs.found != ''
+        run: |
+          set -e
+          for variant in runtime runtime-lean; do
+            [ -x "$variant/rn-app" ] || continue
+            echo "== $variant (webOS 2.2.3 and up)"
+            node -e "require('./scripts/package-webos.js').packageApp({
+                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+                runtime: '$PWD/$variant', out: '$RUNNER_TEMP/ci-$variant'})" > /dev/null
+            webosbrew-ipk-verify -S -d -r '>=2' "$RUNNER_TEMP/ci-$variant"/*.ipk | tee /tmp/out.txt
+            grep -q 'All OK' /tmp/out.txt
+          done
+          for variant in runtime-compat runtime-lean-compat; do
+            [ -x "$variant/rn-app" ] || continue
+            echo "== $variant (webOS 1 and up)"
+            node -e "require('./scripts/package-webos.js').packageApp({
+                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+                runtime: '$PWD/$variant', out: '$RUNNER_TEMP/ci-$variant'})" > /dev/null
+            python3 scripts/check-compat.py --ipk "$RUNNER_TEMP/ci-$variant"/*.ipk \
+              --releases '>=2' --releases '<2'
+          done

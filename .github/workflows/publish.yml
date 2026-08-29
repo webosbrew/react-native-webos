@@ -99,18 +99,11 @@ jobs:
             ls -l "$variant/lib"
           done
 
-      # LG's firmware symbol dumps, and the tool that reads them. From the toolbox's own
-      # release rather than built here, because it is Rust and this is a Node workflow.
       - name: Install the webOS firmware symbol dumps
         if: github.event_name == 'release'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release download --repo webosbrew/dev-toolbox-cli --dir /tmp/toolbox \
-            --pattern 'webosbrew-toolbox-ipk-verify_*_amd64.deb' \
-            --pattern 'webosbrew-toolbox-fw-symbols_*_amd64.deb'
-          sudo dpkg -i /tmp/toolbox/*.deb
-          ls /usr/share/webosbrew/compat-checker/data | head -3
+        uses: ./.github/actions/webos-toolbox
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       # The gate. Each runtime is assembled into an ipk exactly as `react-native
       # package-webos` would, then checked against every firmware in the range that runtime
