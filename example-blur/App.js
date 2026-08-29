@@ -43,12 +43,23 @@ export default function App() {
     tiles.push(<Tile key={`${i}-${(tick + i) % 4}`} radius={2 + ((tick + i) % 12)} />);
   }
 
+  // A fixed ladder, which the churning row above cannot be: its radii depend on the tick,
+  // so two machines photographed a moment apart show different pictures and comparing them
+  // measures nothing. That mistake cost an afternoon - a 5x brightness difference that was
+  // two different ticks rather than two different renderers. radius 0 is the unblurred
+  // control, and the rest is what a blur should do to a peak: spread it, and lower it.
+  const ladder = [0, 2, 4, 6, 8, 10, 12, 14].map(r => <Tile key={`r${r}`} radius={r} />);
+
   return (
     <View style={{flex: 1, backgroundColor: '#111', padding: 12}}>
       <Text style={{color: '#8b949e', fontSize: 15, marginBottom: 8}}>
         blurred tiles, churned every 150ms — tick {tick}
       </Text>
       <View style={{flexDirection: 'row', flexWrap: 'wrap'}}>{tiles}</View>
+      <Text style={{color: '#8b949e', fontSize: 15, marginTop: 16, marginBottom: 8}}>
+        fixed ladder — radius 0, 2, 4, 6, 8, 10, 12, 14. This row is the one to photograph.
+      </Text>
+      <View style={{flexDirection: 'row', flexWrap: 'wrap'}}>{ladder}</View>
     </View>
   );
 }
