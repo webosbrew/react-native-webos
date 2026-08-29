@@ -2,7 +2,7 @@
 
 #include <QtCore/QtGlobal>
 #include <QtGui/QOpenGLContext>
-#include <QtGui/QOpenGLFunctions>
+#include "WebOSGL.h"
 
 #include <dlfcn.h>
 #include <signal.h>
@@ -137,9 +137,13 @@ void reportOpenGLCapabilities() {
         fprintf(stderr, "[gl] no current context\n");
         return;
     }
-    QOpenGLFunctions *gl = context->functions();
+    const gl::Functions *gl = gl::functions();
+    if (gl == nullptr) {
+        fprintf(stderr, "[gl] no GL entry points\n");
+        return;
+    }
     auto str = [gl](GLenum name) {
-        const auto *value = reinterpret_cast<const char *>(gl->glGetString(name));
+        const auto *value = reinterpret_cast<const char *>(gl->GetString(name));
         return value != nullptr ? value : "?";
     };
     fprintf(stderr, "[gl] vendor   %s\n", str(GL_VENDOR));
@@ -149,7 +153,7 @@ void reportOpenGLCapabilities() {
 
     auto limit = [gl](GLenum name, const char *label) {
         GLint value = 0;
-        gl->glGetIntegerv(name, &value);
+        gl->GetIntegerv(name, &value);
         fprintf(stderr, "[gl] %-28s %d\n", label, value);
     };
     limit(GL_MAX_FRAGMENT_UNIFORM_VECTORS, "max fragment uniform vectors");

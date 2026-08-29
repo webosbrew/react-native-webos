@@ -1,7 +1,7 @@
 #include "WebOSBlurPass.h"
 
 #include <QtGui/QOpenGLContext>
-#include <QtGui/QOpenGLFunctions>
+#include "WebOSGL.h"
 #include <QtQuick/QQuickWindow>
 
 #include <algorithm>
@@ -107,12 +107,15 @@ void main() {
 )";
 
 void setLinearClamp(GLuint texture) {
-    QOpenGLFunctions *gl = QOpenGLContext::currentContext()->functions();
-    gl->glBindTexture(GL_TEXTURE_2D, texture);
-    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    const gl::Functions *gl = gl::functions();
+    if (gl == nullptr) {
+        return;
+    }
+    gl->BindTexture(GL_TEXTURE_2D, texture);
+    gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
 }  // namespace
@@ -219,18 +222,21 @@ QSGTexture *WebOSBlurPass::apply(QQuickWindow *window, QSGTexture *source, qreal
         return nullptr;
     }
 
-    QOpenGLFunctions *gl = QOpenGLContext::currentContext()->functions();
+    const gl::Functions *gl = gl::functions();
+    if (gl == nullptr) {
+        return nullptr;
+    }
     GLint previousFbo = 0;
-    gl->glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFbo);
+    gl->GetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFbo);
 
     // Everything about the GL state here is set explicitly and restored below, because
     // this runs in the middle of the scene graph's own use of the same context.
-    GLboolean wasBlend = gl->glIsEnabled(GL_BLEND);
-    GLboolean wasDepth = gl->glIsEnabled(GL_DEPTH_TEST);
-    GLboolean wasScissor = gl->glIsEnabled(GL_SCISSOR_TEST);
-    gl->glDisable(GL_BLEND);
-    gl->glDisable(GL_DEPTH_TEST);
-    gl->glDisable(GL_SCISSOR_TEST);
+    GLboolean wasBlend = gl->IsEnabled(GL_BLEND);
+    GLboolean wasDepth = gl->IsEnabled(GL_DEPTH_TEST);
+    GLboolean wasScissor = gl->IsEnabled(GL_SCISSOR_TEST);
+    gl->Disable(GL_BLEND);
+    gl->Disable(GL_DEPTH_TEST);
+    gl->Disable(GL_SCISSOR_TEST);
 
     static const GLfloat quad[] = {-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
 
@@ -238,7 +244,7 @@ QSGTexture *WebOSBlurPass::apply(QQuickWindow *window, QSGTexture *source, qreal
     program_->setUniformValue(uTexture_, 0);
     program_->enableAttributeArray(0);
     program_->setAttributeArray(0, quad, 2);
-    gl->glActiveTexture(GL_TEXTURE0);
+    gl->ActiveTexture(GL_TEXTURE0);
 
     const Kernel kernel = gaussianKernel(sigma);
     const Kernel copy = gaussianKernel(0.0f);
@@ -249,13 +255,13 @@ QSGTexture *WebOSBlurPass::apply(QQuickWindow *window, QSGTexture *source, qreal
     auto draw = [&](QOpenGLFramebufferObject *target, const Kernel &k, const QVector2D &step,
                     const QVector4D &rect) {
         target->bind();
-        gl->glViewport(0, 0, target->width(), target->height());
+        gl->Viewport(0, 0, target->width(), target->height());
         program_->setUniformValue(uStep_, step);
         program_->setUniformValue(uSrcRect_, rect);
         program_->setUniformValue(uTaps_, k.taps);
         program_->setUniformValueArray(uOffsets_, k.offsets, kMaxTaps, 1);
         program_->setUniformValueArray(uWeights_, k.weights, kMaxTaps, 1);
-        gl->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        gl->DrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         target->release();
     };
 
@@ -268,25 +274,25 @@ QSGTexture *WebOSBlurPass::apply(QQuickWindow *window, QSGTexture *source, qreal
     const float texelX = 1.0f / static_cast<float>(targetSize.width());
     const float texelY = 1.0f / static_cast<float>(targetSize.height());
 
-    gl->glBindTexture(GL_TEXTURE_2D, ping_->texture());
+    gl->BindTexture(GL_TEXTURE_2D, ping_->texture());
     draw(pong_.get(), kernel, QVector2D(texelX, 0.0f), whole);
 
-    gl->glBindTexture(GL_TEXTURE_2D, pong_->texture());
+    gl->BindTexture(GL_TEXTURE_2D, pong_->texture());
     draw(ping_.get(), kernel, QVector2D(0.0f, texelY), whole);
 
     program_->disableAttributeArray(0);
     program_->release();
 
     if (wasBlend) {
-        gl->glEnable(GL_BLEND);
+        gl->Enable(GL_BLEND);
     }
     if (wasDepth) {
-        gl->glEnable(GL_DEPTH_TEST);
+        gl->Enable(GL_DEPTH_TEST);
     }
     if (wasScissor) {
-        gl->glEnable(GL_SCISSOR_TEST);
+        gl->Enable(GL_SCISSOR_TEST);
     }
-    gl->glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFbo));
+    gl->BindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFbo));
 
     // Not TextureOwnsGLTexture: the framebuffer object owns it, and outlives this.
     result_.reset(window->createTextureFromId(ping_->texture(), ping_->size(),

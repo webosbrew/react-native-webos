@@ -4,7 +4,7 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QString>
 #include <QtGui/QOpenGLContext>
-#include <QtGui/QOpenGLFunctions>
+#include "WebOSGL.h"
 
 namespace facebook::react::webos {
 
@@ -99,15 +99,18 @@ void applyBlendMode(BlendMode mode) {
     if (context == nullptr) {
         return;
     }
-    QOpenGLFunctions *gl = context->functions();
+    const gl::Functions *gl = gl::functions();
+    if (gl == nullptr) {
+        return;
+    }
     if (mode == BlendMode::PlusLighter) {
         // Source plus destination, clamped. Both are premultiplied already, so the source
         // needs no alpha factor of its own.
-        gl->glBlendFunc(kOne, kOne);
+        gl->BlendFunc(kOne, kOne);
     } else {
         // An advanced equation ignores glBlendFunc entirely - the equation is the whole
         // formula - so the func Qt set for the pass can stay where it is.
-        gl->glBlendEquation(equationFor(mode));
+        gl->BlendEquation(equationFor(mode));
     }
     applied = true;
 }
@@ -121,12 +124,15 @@ void resetBlendMode() {
     if (context == nullptr) {
         return;
     }
-    QOpenGLFunctions *gl = context->functions();
+    const gl::Functions *gl = gl::functions();
+    if (gl == nullptr) {
+        return;
+    }
     // Back to what Qt's batch renderer set at the top of the pass. Both are put back
     // whichever one was changed: which mode was applied is not worth remembering, and
     // setting a value that is already current costs nothing the driver notices.
-    gl->glBlendEquation(kFuncAdd);
-    gl->glBlendFunc(kOne, kOneMinusSrcAlpha);
+    gl->BlendEquation(kFuncAdd);
+    gl->BlendFunc(kOne, kOneMinusSrcAlpha);
 }
 
 bool blendModeIsAdvanced(BlendMode mode) {

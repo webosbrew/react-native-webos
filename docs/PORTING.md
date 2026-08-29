@@ -2157,6 +2157,53 @@ would be reporting that a build is not something it never claimed to be. Nine `q
 literal mismatches had to be spelled `qreal(0)` to compile both ways; that is the entire
 source cost.
 
+### The same disease, in different clothes: QOpenGLFunctions
+
+qreal is not the only structure whose layout this port takes from headers newer than the
+library that filled it. `QOpenGLFunctions` is another, and it went unnoticed for far longer
+because nothing can see it: every symbol involved resolves, so `rn-example-verify` reports
+`All OK`, and the ordinary example renders perfectly. It was found by putting the thing on
+a 2016 television.
+
+On webOS 3.4.0 (Qt 5.4.1), `example-blend` and `example-blur` mount and then die at first
+paint:
+
+```
+[startup] first mount at 346 ms, 104 views
+signal 11 at (nil)
+  pc = 0x0
+```
+
+`pc = 0x0` is a jump through a null pointer, and the link register named the callers:
+`applyBlendMode` and `setLinearClamp`. Both do `context->functions()` and then call a CORE
+GL ES 2 function - `glBlendEquation`, `glBindTexture`, `glTexParameteri`. No driver can be
+missing those, so the fault was never the destination. It was the route.
+
+`QOpenGLFunctions`' methods are inline wrappers, compiled out of the 5.15 headers into this
+binary, that read function pointers from a structure the television's Qt allocated and
+filled. When the two Qts disagree about that structure, the wrapper reads a slot nobody
+wrote. It is exactly the qreal problem: **a layout is not an API, and the binary
+compatibility promise runs the other way.**
+
+The first guess was wrong and worth recording, because it was so plausible: that the
+`KHR_blend_equation_advanced` fallback had failed on an old GPU. It had not.
+`applyBlendMode` returns early unless the extension is present, and the `PlusLighter` path
+crashes too - and once the real fault was fixed, **all seventeen blend modes render on that
+2016 PowerVR**, advanced equations included.
+
+`platform/WebOSGL.h` is the answer: the thirteen GL entry points this port calls outside a
+`QSGMaterialShader`, resolved once through `dlsym(RTLD_DEFAULT, ...)`. That finds whatever
+GL the loader already has open - libGLESv2 on a television, libGL on a desktop - which is
+the same library Qt is calling, and asks nothing of Qt's headers beyond the types.
+Deliberately not `QOpenGLContext::getProcAddress`, which is `eglGetProcAddress` underneath
+and is only obliged by the EGL specification to answer for extensions.
+
+**What this says about the verification.** The targets prove every symbol resolves, and
+every symbol here did. They cannot see an inline function reading a structure laid out by
+an older library. `>=2` is a sound claim about what a linker can measure, and that is not
+the same as "runs" - which is why one afternoon on a five-year-old set was worth more than
+another pass over the dumps.
+
 ### One binary for both ABIs
 
 Two builds is an honest answer and a poor deliverable, so `RN_WEBOS_COMPAT` (default on)

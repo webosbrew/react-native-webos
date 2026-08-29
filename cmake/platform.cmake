@@ -144,6 +144,7 @@ add_library(${TARGET} OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSScrollView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSModalView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSBlurPass.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSGL.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSDecorationMaterial.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSRoundedRect.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSBlendMode.cpp"
