@@ -105,6 +105,12 @@ jobs:
         if: steps.hermes-cache.outputs.cache-hit != 'true'
         run: npm run hermes
 
+      # The C++ React Native generates from its JavaScript specs. Not cached: it is a few
+      # seconds of node, and its inputs are whatever react-native's version brought in, so
+      # a stale one would be worse than a rebuilt one.
+      - name: Codegen
+        run: npm run codegen
+
       - name: Cache compiled objects
         uses: actions/cache@v4
         with:

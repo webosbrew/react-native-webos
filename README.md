@@ -92,6 +92,7 @@ Needs the [openlgtv buildroot NDK](https://github.com/openlgtv/buildroot-nc4) at
 ```sh
 npm install            # React Native itself, and React
 npm run third-party    # folly, glog, double-conversion, fmt, fast_float
+npm run codegen        # the C++ React Native generates from its JavaScript specs
 npm run hermes         # host compilers, then the armv7 VM (~10 minutes)
 
 cmake -B build -G Ninja \
