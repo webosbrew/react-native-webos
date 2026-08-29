@@ -1,36 +1,49 @@
-# LG's firmware symbol dumps, and the tool that reads them.
+# The webOS command-line tools a build and its checks need: LG's firmware symbol dumps,
+# the verifier that reads them, and ares-package, which is what actually writes an ipk.
 #
-# Prebuilt debs from the toolbox's own release rather than cargo: it is a Rust project and
-# these are Node workflows, and a compile per run would cost minutes to arrive at the same
-# binary. Two packages - the verifier is 1.2 MB, the dumps it reads are 25 MB.
+# Prebuilt debs from each project's own release rather than cargo: they are Rust projects
+# and these are Node workflows, and a compile per run would cost minutes to arrive at the
+# same binary. Three packages, about 27 MB, nearly all of it the dumps.
 #
-# apt-get rather than dpkg -i, because the verifier depends on libc6 and liblzma5 as well
-# as on the dumps package beside it; dpkg would install them and leave the dependencies
-# unconfigured, which fails later and further from the cause.
+# release-downloader and `apt-get install ./*.deb` is how mariotaku/moonlight-tv fetches
+# the same two projects for the same purpose, so this follows it rather than inventing a
+# second way. apt-get and not dpkg -i: these depend on libc6 and liblzma5 as well as on
+# each other, and dpkg would install them and leave the dependencies unconfigured, which
+# fails later and further from the cause.
 #
-# Deliberately unpinned. The dumps are the point of this, a new one appears whenever LG
-# ships a webOS release, and a pinned version would quietly stop asking about new
-# televisions - which is the opposite of what a compatibility check is for.
+# Deliberately unpinned - `latest: true`. The dumps are the point of this, a new one
+# appears whenever LG ships a webOS release, and a pinned version would quietly stop asking
+# about new televisions, which is the opposite of what a compatibility check is for.
 name: webOS toolbox
-description: Install the webOS firmware symbol dumps and webosbrew-ipk-verify
-
-inputs:
-  token:
-    description: A token that can read public releases
-    required: true
+description: Install ares-package, the firmware symbol dumps, and webosbrew-ipk-verify
 
 runs:
   using: composite
   steps:
-    - shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.token }}
+    # ares-package writes the ipk, and both the CMake packaging targets and
+    # scripts/package-webos.js shell out to it by name. From ares-cli-rs rather than the
+    # Node ares-cli: same command, a deb instead of a global npm install.
+    - name: Download ares-package
+      uses: robinraju/release-downloader@v1.9
+      with:
+        repository: webosbrew/ares-cli-rs
+        latest: true
+        fileName: ares-package_*_amd64.deb
+        out-file-path: webos-toolbox
+
+    # Two packages: the verifier, and the firmware symbol dumps it reads.
+    - name: Download the webOS toolbox
+      uses: robinraju/release-downloader@v1.9
+      with:
+        repository: webosbrew/dev-toolbox-cli
+        latest: true
+        fileName: webosbrew-toolbox-*_amd64.deb
+        out-file-path: webos-toolbox
+
+    - name: Install them
+      shell: bash
       run: |
-        set -e
-        dir="$RUNNER_TEMP/webos-toolbox"
-        gh release download --repo webosbrew/dev-toolbox-cli --dir "$dir" \
-          --pattern 'webosbrew-toolbox-ipk-verify_*_amd64.deb' \
-          --pattern 'webosbrew-toolbox-fw-symbols_*_amd64.deb'
-        sudo apt-get install -y "$dir"/*.deb
+        sudo apt-get -yq update
+        sudo apt-get install -y ./webos-toolbox/*.deb
+        command -v ares-package webosbrew-ipk-verify
         echo "dumps: $(ls /usr/share/webosbrew/compat-checker/data | wc -l) firmwares"
-        ls /usr/share/webosbrew/compat-checker/data

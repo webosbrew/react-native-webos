@@ -179,8 +179,6 @@ jobs:
           key: ccache-${{ env.NDK_TAG }}-${{ github.sha }}
 
       - uses: ./.github/actions/webos-toolbox
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
 
       # The point of the whole job. Every symbol each binary needs, against LG's dumps for
       # every firmware in the range that binary claims. The compat one gets its sharpest

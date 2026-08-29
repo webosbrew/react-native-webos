@@ -99,32 +99,32 @@ jobs:
       - run: npm ci
 
       - uses: ./.github/actions/webos-toolbox
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
 
-      # Nothing published yet is a fact, not a failure. Said out loud so that a green run
-      # is never mistaken for a check that happened.
+      # Nothing published yet is a fact, not a failure - continue-on-error, and then a
+      # step that looks rather than a step that assumed. Same downloader as the toolbox
+      # above, so this job needs no `gh` and runs under act like the rest.
       - name: The latest release's runtimes
         id: fetch
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        continue-on-error: true
+        uses: robinraju/release-downloader@v1.9
+        with:
+          latest: true
+          fileName: runtime-*.tar.gz
+          out-file-path: released
+
+      - name: Unpack them, if there were any
+        id: unpack
         run: |
-          tag="$(gh release list --limit 1 --json tagName --jq '.[0].tagName // empty')"
-          if [ -z "$tag" ]; then
-            echo "::notice::no release yet - nothing published to check"
+          if ! ls released/runtime-*.tar.gz > /dev/null 2>&1; then
+            echo "::notice::no published runtime to check - nothing released yet"
             echo "found=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if ! gh release download "$tag" --pattern 'runtime-*.tar.gz' --dir "$RUNNER_TEMP"; then
-            echo "::warning::$tag has no runtime archive attached"
-            echo "found=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          tar xzf "$RUNNER_TEMP"/runtime-*.tar.gz -C .
-          echo "found=$tag" >> "$GITHUB_OUTPUT"
+          tar xzf released/runtime-*.tar.gz -C .
+          echo "found=yes" >> "$GITHUB_OUTPUT"
 
       - name: They still start on every television that exists
-        if: steps.fetch.outputs.found != ''
+        if: steps.unpack.outputs.found != ''
         run: |
           set -e
           for variant in runtime runtime-lean; do
