@@ -1,0 +1,165 @@
+# Cross-build the native half, and check it can start on the televisions it claims.
+#
+# This is the check the other two workflows cannot make. ci.yml runs on every push but
+# compiles nothing; publish.yml checks real binaries but only when a release happens, which
+# is far too late to learn that a change to platform/ costs a webOS generation. Compiling
+# here closes that gap: a commit that reaches for a Qt 5.11 symbol, or that breaks the
+# sealing that keeps the two ABI halves apart, fails on the commit that did it.
+#
+# It is not fast. The first run builds Hermes for armv7 from source, and nothing about that
+# is quick on a hosted runner. Everything expensive is cached on a key that changes only
+# when the thing itself does - the NDK on its release tag, Hermes on the script and patches
+# that produce it, the C++ on ccache - so the runs that matter, the ones on a normal commit
+# touching platform/, are compile-and-link and nothing else.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A second push while the first is still compiling should replace it, not queue behind it.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Pinned rather than "latest": the compiler decides the ABI of everything below, and a
+  # toolchain that changes underneath a green build is a change nobody made. Bump it
+  # deliberately, and read the diff in the verify output when you do.
+  NDK_TAG: webos-a38c582
+  NDK_ASSET: arm-webos-linux-gnueabi_sdk-buildroot-x86_64.tar.gz
+  WEBOS_SDK: /opt/arm-webos-linux-gnueabi_sdk-buildroot
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache clang
+
+      # 347 MB, so the tarball is cached rather than the 1.2 GB it becomes. Extracting is
+      # seconds; downloading it on every run is not, and it never changes within a tag.
+      - name: Cache the NDK tarball
+        id: ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/ndk/${{ env.NDK_ASSET }}
+          key: ndk-${{ env.NDK_TAG }}-${{ env.NDK_ASSET }}
+
+      - name: Fetch the NDK
+        if: steps.ndk-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/ndk
+          curl -sSL -o ~/ndk/"$NDK_ASSET" \
+            "https://github.com/openlgtv/buildroot-nc4/releases/download/$NDK_TAG/$NDK_ASSET"
+
+      # relocate-sdk.sh is not optional. A buildroot SDK hard-codes the prefix it was built
+      # under into its wrappers, its sysroot paths and its CMake toolchain file; unpacked
+      # anywhere else it fails with paths that do not exist on this machine.
+      - name: Install the NDK
+        run: |
+          sudo tar xzf ~/ndk/"$NDK_ASSET" -C /opt
+          sudo "$WEBOS_SDK/relocate-sdk.sh"
+          "$WEBOS_SDK"/bin/arm-webos-linux-gnueabi-g++ --version | head -1
+
+      # folly, glog, double-conversion, fmt, fast_float - fetched by tag, so the key is the
+      # script that names the tags plus the lockfile it reads the versions out of.
+      - name: Cache third-party sources
+        id: third-party-cache
+        uses: actions/cache@v4
+        with:
+          path: third-party
+          key: third-party-${{ hashFiles('scripts/fetch-third-party.sh', 'package-lock.json') }}
+      - name: Fetch third-party sources
+        if: steps.third-party-cache.outputs.cache-hit != 'true'
+        run: npm run third-party
+
+      # The long one. Two builds - host compilers, then the armv7 VM - and the key covers
+      # everything that decides what comes out: the script, the patches applied to Hermes,
+      # and the lockfile that pins which Hermes.
+      - name: Cache Hermes
+        id: hermes-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            hermes/build-webos
+            hermes/build-host
+          key: hermes-${{ env.NDK_TAG }}-${{ hashFiles('scripts/build-hermes.sh', 'patches/hermes-*.patch', 'package-lock.json') }}
+      - name: Build Hermes for armv7
+        if: steps.hermes-cache.outputs.cache-hit != 'true'
+        run: npm run hermes
+
+      - name: Cache compiled objects
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ env.NDK_TAG }}-${{ github.sha }}
+          restore-keys: ccache-${{ env.NDK_TAG }}-
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$WEBOS_SDK/share/buildroot/toolchainfile.cmake" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      # Both products: the ordinary one and the compat one, which is the Qt layer compiled
+      # a second and third time. rn-sealed-check is what refuses a compat binary whose two
+      # halves can see each other's symbols - see cmake/seal.cmake.
+      - name: Build
+        run: |
+          ccache --zero-stats
+          cmake --build build --target rn-example rn-official rn-example-compat rn-sealed-check
+          ccache --show-stats | head -5
+
+      - uses: ./.github/actions/webos-toolbox
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The point of the whole job. Every symbol each binary needs, against LG's dumps for
+      # every firmware in the range that binary claims. The compat one gets its sharpest
+      # check here and nowhere else: the sealed objects exist in this build tree, so
+      # check-compat.py can say which half needs what rather than only what is missing.
+      - name: Verify against the firmware symbol dumps
+        run: |
+          cmake --build build --target rn-example-verify
+          cmake --build build --target rn-official-verify
+          cmake --build build --target rn-example-compat-verify
+
+      # What a consumer assembles, rather than what this repository builds for itself. They
+      # are not the same file, and the difference is where libatomic.so.1 went missing for
+      # as long as the runtime existed.
+      - name: The runtime a consumer would install
+        run: |
+          cmake --build build --target rn-runtime rn-runtime-compat
+          node -e "require('./scripts/package-webos.js').packageApp({
+              id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+              runtime: '$PWD/build/runtime', out: '$RUNNER_TEMP/pkg'})" > /dev/null
+          webosbrew-ipk-verify -S -d -r '>=2' "$RUNNER_TEMP/pkg"/*.ipk | tee /tmp/out.txt
+          grep -q 'All OK' /tmp/out.txt
+          node -e "require('./scripts/package-webos.js').packageApp({
+              id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+              runtime: '$PWD/build/runtime-compat', out: '$RUNNER_TEMP/pkg-compat'})" > /dev/null
+          # --releases rather than --half: the sharp check, which half needs what, was
+          # already made by rn-example-compat-verify above on the ipk CMake builds, and it
+          # gets the sealed objects from the build tree by name so that nothing here has
+          # to hardcode filenames that come from each firmware's qreal.
+          python3 scripts/check-compat.py --ipk "$RUNNER_TEMP/pkg-compat"/*.ipk \
+            --releases '>=2' --releases '<2'

@@ -1,14 +1,8 @@
 # What a hosted runner can check on every push.
 #
-# Not the native half. Building it needs the openlgtv buildroot NDK and a cross-built
-# Hermes, neither of which a hosted runner has and neither of which is worth downloading
-# per commit - so nothing here compiles C++, and the compatibility of a BINARY is checked
-# where a binary exists: in publish.yml, against the runtimes attached to a release, before
-# they reach a registry.
-#
-# What is here is the half that a change to this repository can break without anyone
-# noticing locally: whether the platform still resolves, and whether the tools that gate a
-# release still run.
+# Not the native half - build.yml cross-compiles that and checks the binaries it produces.
+# This is the JavaScript side and the tooling around it, which is fast enough to answer on
+# every push while the compile takes its time in parallel.
 name: CI
 
 on:
