@@ -71,6 +71,9 @@ private:
     // fadeDuration, in milliseconds. The image fades in when it arrives rather than
     // appearing at once, which is what stops a list of posters flickering as it scrolls.
     int fadeDuration_{0};
+    // True only while ImageLoader::load is on the stack, so the callback can tell a
+    // synchronous cache hit from a delivery that had to wait. See WebOSImageView.cpp.
+    bool deliveredFromCache_{false};
     qreal fadeOpacity_{1};
     QVariantAnimation fadeIn_;
     // See WebOSView::focusRing_ for why child nodes are held rather than looked up.

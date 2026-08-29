@@ -60,12 +60,17 @@ void WebOSImageView::applyImageProps(const ImageProps &props) {
     // The first source that names anything. React Native sends several when an app gives
     // it a set to choose from by size; without a network fetch there is nothing to choose
     // on, so the first is as good as the algorithm.
-    // fadeDuration is implemented and does not currently arrive: React Native declares it
-    // only in the ANDROID branch of ImageViewNativeComponent's view config, and this
-    // platform takes the iOS branch. The code is kept because the fade is right for a
-    // television - a wall of posters popping in is worse than one that settles - and
-    // because making it live is a view-config change rather than a renderer one. Same
-    // story for overlayColor and loadingIndicatorSrc.
+    // fadeDuration arrives whether or not JavaScript sends it: ImageProps.h defaults it to
+    // 300, so this fade has been running on every image since it was written. The comment
+    // that used to sit here said the opposite - that the prop never arrives because React
+    // Native declares it only in the ANDROID branch of ImageViewNativeComponent's view
+    // config and this platform takes the iOS branch. That much is true, and it is why an
+    // app could not turn the fade OFF; it never stopped the default turning it on.
+    //
+    // An app still cannot set it - that needs this platform to override
+    // ImageViewNativeComponent's view config, which is a separate change. What it can rely
+    // on is that an image already in the cache does not fade at all; see below. Same story
+    // for overlayColor and loadingIndicatorSrc, which really are inert.
     fadeDuration_ = static_cast<int>(props.fadeDuration);
 
     // defaultSource is what shows while the real one loads; loadingIndicatorSource is the
@@ -121,6 +126,13 @@ void WebOSImageView::beginLoad(const QString &uri, bool isDefault) {
     // unmounted the moment its row scrolls away, which is often before its artwork has
     // finished decoding.
     const std::string wanted = uri.toStdString();
+    // Set for the duration of the call: ImageLoader delivers a cache hit synchronously, on
+    // purpose, so a callback that runs before load() returns is one whose pixels were
+    // already in hand. Those must not fade. The fade exists to cover the wait for a decode
+    // or a network round trip, and covering a wait that did not happen is what made a
+    // recycled row of images shimmer - every remount restarting a 300ms fade from zero,
+    // while the tiles were replaced every 150ms and so never finished one.
+    deliveredFromCache_ = true;
     ImageLoader::instance().load(uri, this, [this, wanted, isDefault](const QImage &image) {
         if (isDefault) {
             // A placeholder that arrives after the real image is not worth showing.
@@ -149,7 +161,7 @@ void WebOSImageView::beginLoad(const QString &uri, bool isDefault) {
         }
         image_ = image;
         imageDirty_ = true;
-        if (fadeDuration_ > 0) {
+        if (fadeDuration_ > 0 && !deliveredFromCache_) {
             fadeOpacity_ = 0;
             fadeIn_.stop();
             fadeIn_.setStartValue(0.0);
@@ -169,6 +181,7 @@ void WebOSImageView::beginLoad(const QString &uri, bool isDefault) {
             events->onLoadEnd();
         }
     });
+    deliveredFromCache_ = false;
 }
 
 void WebOSImageView::computeGeometry(QRectF &target, QRectF &source) const {
