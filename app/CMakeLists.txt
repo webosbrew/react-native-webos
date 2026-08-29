@@ -44,6 +44,7 @@ webos_add_ipk(
         APPID org.webosbrew.rn.example
         TITLE "React Native"
         COLOR "#00d8ff"
+        WEBOS_VERSIONS "${RN_WEBOS_RELEASES}"
         ASSETS "${CMAKE_BINARY_DIR}/bundle/example/assets"
         BUNDLE_LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
@@ -111,6 +112,7 @@ webos_add_ipk(
         APPID org.webosbrew.rn.official
         TITLE "React Native (official screen)"
         COLOR "#087ea4"
+        WEBOS_VERSIONS "${RN_WEBOS_RELEASES}"
         # Deliberately the older lifecycle interface. Some apps must use version 1, and a
         # platform that only works under 2 would not know it - so one of the two apps here
         # runs under each, and the difference is exercised rather than assumed.

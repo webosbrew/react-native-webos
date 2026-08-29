@@ -3,11 +3,12 @@
 #include <QtCore/QBuffer>
 
 #include <QtCore/QByteArray>
-#include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
+
+#include "QtEventLoop.h"
 
 #include <folly/dynamic.h>
 #include <jsi/JSIDynamic.h>
@@ -108,7 +109,7 @@ void Networking::sendRequest(jsi::Runtime &runtime, const std::string &method,
 
     if (timeout > 0) {
         // Qt grew its own transfer timeout in 5.15, and the TVs have 5.12.
-        QTimer::singleShot(static_cast<int>(timeout), reply, [reply]() {
+        SingleShot::call(static_cast<int>(timeout), reply, [reply]() {
             if (reply->isRunning()) {
                 reply->abort();
             }

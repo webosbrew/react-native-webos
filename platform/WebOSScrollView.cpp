@@ -1,11 +1,12 @@
 #include "WebOSScrollView.h"
 
-#include <QtCore/QTimer>
 
 #include <cmath>
 #include <limits>
 
 #include <react/renderer/components/scrollview/ScrollViewEventEmitter.h>
+
+#include "QtEventLoop.h"
 
 #include <algorithm>
 
@@ -238,7 +239,7 @@ void WebOSScrollView::showIndicators() {
     indicatorFade_.setStartValue(1.0);
     indicatorFade_.setEndValue(0.0);
     indicatorFade_.setDuration(kIndicatorFadeMs);
-    QTimer::singleShot(kIndicatorHoldMs, this, [this] {
+    SingleShot::call(kIndicatorHoldMs, this, [this] {
         if (!persistentIndicators_ && indicatorOpacity_ > 0) {
             indicatorFade_.start();
         }
@@ -358,7 +359,8 @@ void WebOSScrollView::updateIndicators(QSGNode *root) {
                 std::max(kIndicatorMinLength, track * (height() / content.height()));
         const qreal range = maxOffsetY() - minOffsetY();
         const qreal progress =
-                range > 0 ? std::clamp((maxOffsetY() - content_->y()) / range, 0.0, 1.0) : 0.0;
+                range > 0 ? std::clamp((maxOffsetY() - content_->y()) / range, qreal(0), qreal(1))
+                          : qreal(0);
         const qreal y = trackTop + (track - length) * progress;
         place(verticalIndicator_, verticalIndicatorMaterial_,
               QRectF(width() - indicatorInsets_.right() - kIndicatorMargin -
@@ -380,7 +382,8 @@ void WebOSScrollView::updateIndicators(QSGNode *root) {
                 std::max(kIndicatorMinLength, track * (width() / content.width()));
         const qreal range = maxOffsetX() - minOffsetX();
         const qreal progress =
-                range > 0 ? std::clamp((maxOffsetX() - content_->x()) / range, 0.0, 1.0) : 0.0;
+                range > 0 ? std::clamp((maxOffsetX() - content_->x()) / range, qreal(0), qreal(1))
+                          : qreal(0);
         const qreal x = trackLeft + (track - length) * progress;
         place(horizontalIndicator_, horizontalIndicatorMaterial_,
               QRectF(x,

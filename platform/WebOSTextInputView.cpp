@@ -38,7 +38,10 @@ WebOSTextInputView::WebOSTextInputView(QQuickItem *parent) : WebOSView(parent) {
     // second lets the item take active focus, which is what the input context follows.
     setFlag(ItemAcceptsInputMethod, true);
     setFlag(ItemIsFocusScope, true);
-    setActiveFocusOnTab(true);
+    // By property rather than by setter: QQuickItem::setActiveFocusOnTab arrived in
+    // Qt 5.1 and webOS 1 predates it, but the PROPERTY is on the metaobject in every
+    // version, so this reaches the same place without the symbol.
+    setProperty("activeFocusOnTab", true);
 }
 
 QColor WebOSTextInputView::defaultBackgroundColor() const {
@@ -158,7 +161,7 @@ void WebOSTextInputView::buildLayout(QTextLayout &layout, qreal contentWidth) co
 // caret behaves in every text box, rather than jumping to the start of the next line.
 int WebOSTextInputView::caretLineDelta(int delta) const {
     const QMarginsF &insets = contentInsets();
-    const qreal contentWidth = std::max(0.0, width() - insets.left() - insets.right());
+    const qreal contentWidth = std::max(qreal(0), width() - insets.left() - insets.right());
     QTextLayout layout(displayText(), fontFor(textAttributes_, defaults::kInputFontSize));
     buildLayout(layout, contentWidth);
     if (layout.lineCount() == 0) {
@@ -439,8 +442,7 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
     }
 
     if (textureNode_ == nullptr) {
-        textureNode_ = new QSGSimpleTextureNode();
-        textureNode_->setOwnsTexture(true);
+        textureNode_ = new OwningTextureNode();
         insertContentNode(root, textureNode_);
         textDirty_ = true;
     }
@@ -478,8 +480,8 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
         }
         const qreal contentLeft = insets.left();
         const qreal contentTop = insets.top();
-        const qreal contentWidth = std::max(0.0, width() - insets.left() - insets.right());
-        const qreal contentHeight = std::max(0.0, height() - insets.top() - insets.bottom());
+        const qreal contentWidth = std::max(qreal(0), width() - insets.left() - insets.right());
+        const qreal contentHeight = std::max(qreal(0), height() - insets.top() - insets.bottom());
 
         // One layout for both shapes. A single-line field is the same machinery with
         // wrapping switched off, which keeps the caret arithmetic identical rather than
@@ -530,7 +532,7 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
         }
         painter.end();
 
-        textureNode_->setTexture(window()->createTextureFromImage(image));
+        textureNode_->replaceTexture(window()->createTextureFromImage(image));
         textDirty_ = false;
     }
 

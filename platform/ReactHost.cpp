@@ -300,7 +300,27 @@ void ReactHost::installBindings() {
 
         // Every host component React resolves passes through here. Answering true for
         // everything is honest only while the component registry above is the whole story.
+        //
+        // It is not quite, on one set: webOS 1 ships no Qt Multimedia, so <Video> is
+        // compiled out. Answering from the registry instead is the obvious fix and the
+        // wrong one - React asks by the name in the VIEW CONFIG, "RCTView" where the
+        // descriptor is called "View", so a registry lookup would deny the components that
+        // do exist. The one component that is genuinely optional says so below.
         bindHasComponentProvider(runtime, [](const std::string & /*name*/) { return true; });
+
+        // What this build actually has, for the JavaScript that has to render something
+        // else when it does not. A bundle is built once and runs on every set, so this
+        // cannot be a build-time question on the JavaScript side; js/Video.webos.js reads
+        // it and draws an empty box with an onError rather than leaving a hole nothing
+        // explains.
+        //
+        // RN_WEBOS_NO_VIDEO makes a build that HAS video answer as one that does not, which
+        // is the only way to see what a webOS 1 viewer sees without owning a 2014 set.
+        const bool haveVideo =
+                RN_WEBOS_HAVE_VIDEO != 0 && !qEnvironmentVariableIsSet("RN_WEBOS_NO_VIDEO");
+        jsi::Object capabilities(runtime);
+        capabilities.setProperty(runtime, "video", jsi::Value(haveVideo));
+        runtime.global().setProperty(runtime, "__webosCapabilities", capabilities);
 
         // console, in the native log.
         //

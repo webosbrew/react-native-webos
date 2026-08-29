@@ -2019,8 +2019,9 @@ it is 5.3.1, and what remains below that is five symbols on 3.4.0 through 4.10.0
 `QRunnable`'s typeinfo and destructor, `QQuickWindow::createRectangleNode`,
 `QTextLayout::setFormats` and `QNetworkAccessManager::sendCustomRequest`.
 
-All five have since been paid off; the floor is **webOS 3.4.0**. See "How the floor reached
-webOS 3.4.0" below.
+All five have since been paid off; the floor reached **webOS 3.4.0**, then **2.2.3**, and a
+second build reaches webOS 1. See "How the floor reached webOS 3.4.0" and the two sections
+after it.
 
 Worth noticing how that happened: nobody set out to lower the floor. Fixing the caret
 properly happened to remove a dependency, and the verify target is what noticed. Running it
@@ -2059,9 +2060,114 @@ appears as `_ZTI9QRunnable@Qt_5`. An exact-match search finds nothing, on every 
 the obvious conclusion is that no firmware exports it and the verify target is wrong. Split
 on `@` before comparing.
 
-What is left below 3.4.0 is genuinely bigger: webOS 2.2.3 wants six more - `QSurfaceFormat::
-defaultFormat`, three QString helpers, `QSGSimpleTextureNode::setOwnsTexture`,
-`QTimer::singleShotImpl` - and webOS 1.x wants those plus the whole of QtMultimedia.
+What was left below 3.4.0 looked genuinely bigger: webOS 2.2.3 wanted six more -
+`QSurfaceFormat::defaultFormat`, three QString helpers, `QSGSimpleTextureNode::setOwnsTexture`,
+`QTimer::singleShotImpl` - and webOS 1.x wanted those plus the whole of QtMultimedia. Both
+have since been paid off, and the second one turned out not to be a floor at all. See below.
+
+### 3.4.0 to 2.2.3, and then to webOS 1
+
+**The six symbols standing at 2.2.3 were all replaceable, and none of the replacements is a
+compromise.**
+
+- `QSurfaceFormat::defaultFormat()` (Qt 5.4) was read only to modify and pass on. A
+  default-constructed `QSurfaceFormat` is the same object.
+- `QFileInfo::exists(QString)` (Qt 5.2) is the static convenience overload. The member form
+  is Qt 4.
+- `QQuickItem::setActiveFocusOnTab` (Qt 5.1) is a plain Q_PROPERTY, so `setProperty(
+  "activeFocusOnTab", true)` reaches it through the metaobject on any Qt 5.
+- `QSGSimpleTextureNode::setOwnsTexture` (Qt 5.4) is replaced by a three-line subclass whose
+  destructor deletes its texture. Which is where it belonged anyway: the item must not own
+  it - see the use-after-free in `db7aa48` - and a node is destroyed on the render thread
+  with the context current, which is when a texture wants to go.
+- `QTimer::singleShot`'s functor overload calls `QTimer::singleShotImpl` (Qt 5.4). The older
+  overloads take a `SLOT()` name and this port does not run moc. `SingleShot` in
+  `QtEventLoop.h` is a `QObject` that starts a timer and overrides `timerEvent`, which is a
+  virtual rather than a slot and so needs no meta-object at all. It keeps a `QPointer` to
+  the context object, because a timer outliving what it was going to touch is the whole
+  reason `QTimer::singleShot` takes a receiver.
+- `QWindow::activeChanged` and `visibilityChanged` (both Qt 5.1) are signals, and a signal
+  cannot be replaced by a different call. It can be replaced by not needing it:
+  `WindowStateWatcher` in `app/main.cpp` filters the window's events and reads `isActive()`,
+  `isVisible()` and `windowState()`, all of which are Qt 5.0. Each of those is already
+  settled by the time the event is delivered - `QGuiApplicationPrivate` assigns
+  `focus_window` before it sends `FocusIn` - so the filter sees what the signal would have
+  carried.
+
+Nobody set out to reach 2.2.3 here either; this was the list left over from the pass above,
+worked through one at a time, and it happened to end.
+
+### webOS 1 is not a floor, it is a fork in the ABI
+
+**The last three symbols were not the problem.** `QString`'s three conversion helpers and
+`~QSGMaterialShader` are the same story as `~QRunnable` above - functions that used to be
+inline, that the old library therefore never exported, and that the 5.15 headers now call by
+name. `platform/Qt50Compat.cpp` puts them back, each behind its own probe of the floor's
+dump in `qt5/CMakeLists.txt` rather than behind a version number, because a version number
+is a guess about which release moved it and the probe is the fact itself.
+
+Two of them are not quite the same as `~QRunnable`, and the differences are the interesting
+part:
+
+- The QString helpers cannot simply be reimplemented, because the header in scope no longer
+  declares the member they would call - writing `s.toUtf8()` inlines straight back into the
+  helper being defined. So the old out-of-line members are declared by their mangled names
+  (`asm("_ZNK7QString6toUtf8Ev")`) and called. A const member returning by value takes
+  (return slot, this), which is exactly what a free function taking a reference compiles to.
+- `~QSGMaterialShader` cannot be written as a destructor at all. The class acquired a
+  `QScopedPointer` to a private object after 5.0, in what had been a reserved pointer -
+  which is why the size did not change and why any of this links. An empty destructor body
+  still destroys that member, and on this Qt the constructor that ran never created it. The
+  symbol is therefore emitted directly, as an `extern "C"` function aliased to the mangled
+  name, returning `this` as the ARM C++ ABI requires of a destructor.
+
+Unlike `~QRunnable`, neither may be defined unconditionally. The empty destructor would leak
+a private object on every set from 5.2 up, and the QString thunks would recurse forever on a
+Qt where the member they call is itself inline.
+
+**What actually separates webOS 1 is `qreal`.** Qt made it default to `double` in 5.2;
+before that it was `float` on ARM, and webOS 1's Qt 5.0.0 is such a build. That is not a
+handful of missing symbols, it is a different ABI - `QRectF`, `QPointF`, `QSizeF` and
+`QMatrix4x4` are all built from `qreal`, so their sizes differ, and passing one across the
+boundary is undefined behaviour rather than a link error. `QQuickItem::setX(float)` and
+`setX(double)` are different symbols, and each set has exactly one of them.
+
+The only way to talk to such a Qt is to be compiled the same way, which `QT_COORD_TYPE=float`
+does. `qt5/CMakeLists.txt` reads which one the floor firmware has out of its dump -
+`_ZN10QQuickItem4setXEf` is float, `setXEd` is double - so the build configures itself from
+the firmware it was pointed at rather than from an option someone could get wrong.
+
+So webOS 1 is a **second build**, not a lower floor:
+
+```sh
+cmake -B build-webos1 -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_TOOLCHAIN_FILE=/opt/arm-webos-linux-gnueabi_sdk-buildroot/share/buildroot/toolchainfile.cmake \
+      -DQT5_FLOOR_FIRMWARE=03.23.06.01-HE_DTV_WT1M_AFAAABAA
+cmake --build build-webos1 --target rn-example-verify
+```
+
+`Release` is not optional and is not about speed: ReactCommon reads `CMAKE_BUILD_TYPE`, and
+a `Debug` build wants a Hermes built with the debugger, which the television's is not. See
+the note at `CMakeLists.txt:32`.
+
+and `rn-example-verify` reports "All OK" from it, against webOS 1.2.0 and 1.4.0. The
+verification is scoped to the releases each build is *for* - `RN_WEBOS_RELEASES` is `<2` for
+a float build and `>=2` for a double one - because reporting the other side as a failure
+would be reporting that a build is not something it never claimed to be. Nine `qreal`/`double`
+literal mismatches had to be spelled `qreal(0)` to compile both ways; that is the entire
+source cost.
+
+**Multimedia is compiled out rather than dlopened.** webOS 1 ships no `libQt5Multimedia` at
+all, which `qt5/CMakeLists.txt` notices while generating the stubs and reports as
+`RN_WEBOS_QT_NO_Multimedia`; `RN_WEBOS_HAVE_VIDEO` follows. A plugin that never loads is a
+more elaborate way of saying the same thing, because on a set with no such library there is
+nothing for `<Video>` to degrade *to*. What the app sees instead is a run-time answer: the
+native side publishes `__webosCapabilities.video`, and `js/Video.webos.js` keeps the view's
+place in the layout and calls `onError` once - the same shape as a source that will not
+play. A bundle is built once and runs on every set, so this could not have been a build-time
+question on the JavaScript side. `RN_WEBOS_NO_VIDEO=1` makes a build that has video answer
+as one that does not, which is the only way to see what a webOS 1 viewer sees without owning
+a 2014 television.
 
 ## The rest of TextInput, and a way to type at it
 
@@ -2521,8 +2627,10 @@ does not have. It also has to be searched *before* the NDK's, which means a plai
 directory rather than another `-isystem` - GCC searches every `-I` first.
 
 `webosbrew-ipk-verify` then says every symbol the material needs is exported from webOS
-2.2.3 upward. `QSGMaterialShader` is missing only on webOS 1.2 and 1.4, which are Qt 5.0
-and 5.2 and were never reachable anyway.
+2.2.3 upward. `QSGMaterialShader` is missing only on webOS 1.2 and 1.4 - which are Qt 5.0
+and, at the time this was written, were not reachable. They are now, by a second build;
+`platform/Qt50Compat.cpp` supplies that destructor there. See "webOS 1 is not a floor, it is
+a fork in the ABI".
 
 **Read that target's output unfiltered.** It prints a heading per firmware and then the
 symbols that firmware lacks, and grepping for the ones you are interested in hides
@@ -2535,8 +2643,9 @@ Qt call without running this target unfiltered is how the list grew.
 
 Those debts have since been paid; see below. What has not changed is the distinction the
 paragraph above is really about: **webOS 6.4 is the only release this has actually been run
-on.** Everything from 3.4.0 up is a claim about symbols, which is a real claim - it is what
-stops the app dying on a lazy bind - and is not the same as having seen it start.
+on.** Everything from 2.2.3 up, and everything the webOS 1 build claims, is a claim about
+symbols - which is a real claim, it is what stops the app dying on a lazy bind - and is not
+the same as having seen it start.
 
 **Qt has three blurs and none of them is reachable.** `qt_blurImage()` is exported by
 libQt5Widgets alone - zero symbols in Gui or Quick - and is private API besides;
@@ -3107,10 +3216,6 @@ details are above under mixBlendMode. *Settled as not worth it; revisit only if 
 approximation actually bites an app.*
 
 ## Compatibility
-
-**webOS 2.2.3 and below** want six more symbols - `QSurfaceFormat::defaultFormat`, three
-`QString` helpers, `QSGSimpleTextureNode::setOwnsTexture`, `QTimer::singleShotImpl`. The
-floor is 3.4.0. Whether 2013-2015 sets are worth reaching is a product question.
 
 **The `ares-cli-rs` on this machine is four unmerged commits ahead of main**, and no release
 carries even the merged install-reporting fix. Anyone else's machine still reports a

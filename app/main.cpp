@@ -10,6 +10,7 @@
  * wayland-egl, the window must be told its appId before it is shown, and a key mask has to
  * be set or the remote's arrow keys never arrive.
  */
+#include <QtCore/QEvent>
 #include <QtCore/QFileInfo>
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
@@ -34,6 +35,38 @@
 #include <string>
 
 namespace {
+
+// Window state without the Qt 5.1 signals - see where it is installed, below.
+class WindowStateWatcher : public QObject {
+public:
+    WindowStateWatcher(facebook::react::webos::ReactHost *host, QWindow *window)
+        : QObject(window), host_(host), window_(window) {}
+
+protected:
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if (object == window_) {
+            switch (event->type()) {
+            case QEvent::FocusIn:
+            case QEvent::FocusOut:
+                host_->setApplicationActive(window_->isActive());
+                break;
+            case QEvent::Show:
+            case QEvent::Hide:
+            case QEvent::WindowStateChange:
+                host_->setApplicationActive(window_->isVisible() &&
+                                            window_->windowState() != Qt::WindowMinimized);
+                break;
+            default:
+                break;
+            }
+        }
+        return QObject::eventFilter(object, event);
+    }
+
+private:
+    facebook::react::webos::ReactHost *host_;
+    QWindow *window_;
+};
 
 // The bundle sits next to the binary, which on webOS is /media/developer/apps/usr/palm/...
 QString bundlePath(const QString &fileName) {
@@ -140,7 +173,10 @@ int main(int argc, char *argv[]) {
     // hole - punching through is a request about a region, but the pixels in that region
     // still have to be see-through. An app that wants a background paints one, in its own
     // root view, which is what every React Native app does anyway.
-    QSurfaceFormat surfaceFormat = QSurfaceFormat::defaultFormat();
+    // Default-constructed rather than QSurfaceFormat::defaultFormat(), which arrived in
+    // Qt 5.4 and is absent on webOS 1. Nothing here calls setDefaultFormat, so there is no
+    // application-wide format to inherit and the two are the same object.
+    QSurfaceFormat surfaceFormat;
     surfaceFormat.setAlphaBufferSize(8);
     window.setFormat(surfaceFormat);
     window.setColor(QColor(Qt::transparent));
@@ -183,7 +219,8 @@ int main(int argc, char *argv[]) {
     // first frame at 951 ms and one at 199 ms, measured with -p ... and [startup] below.
     // The source bundle stays the fallback so that a build without hermesc still runs.
     QString bundle = bundlePath(QStringLiteral("bundle.webos.hbc"));
-    if (!QFileInfo::exists(bundle)) {
+    // The member form, not the static one: QFileInfo::exists(QString) is Qt 5.2.
+    if (!QFileInfo(bundle).exists()) {
         bundle = bundlePath(QStringLiteral("bundle.webos.js"));
     }
 
@@ -200,13 +237,16 @@ int main(int argc, char *argv[]) {
     // What an app means by "active": it has the screen. On a television that is the
     // window being exposed - SAM gives the surface away when another app comes forward,
     // and a viewer pressing Home should stop a video rather than leave it playing unseen.
-    QObject::connect(&window, &QWindow::activeChanged,
-                     [&host, &window]() { host.setApplicationActive(window.isActive()); });
-    QObject::connect(&window, &QWindow::visibilityChanged,
-                     [&host](QWindow::Visibility visibility) {
-                         host.setApplicationActive(visibility != QWindow::Hidden &&
-                                                   visibility != QWindow::Minimized);
-                     });
+    //
+    // Read off the window rather than pushed by it, because QWindow::activeChanged and
+    // QWindow::visibilityChanged are both Qt 5.1 and webOS 1 ships Qt 5.0. The events that
+    // precede those signals go back to 5.0, and so do isActive(), isVisible() and
+    // windowState() - and each of them is already settled by the time the event is
+    // delivered, so reading in a filter gives the same answer the signal would have
+    // carried. Which of the two rules applies still depends on which event arrived, as it
+    // did when they were two separate connections.
+    auto *watcher = new WindowStateWatcher(&host, &window);
+    window.installEventFilter(watcher);
 
     // Coming back from a pause. SAM does not restart an app registered for lifecycle
     // version 2, so the window has to be shown again by the app itself - without this the

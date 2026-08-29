@@ -19,10 +19,21 @@
  *
  * `source` is a URI, because the pipeline fetches and demuxes it itself. Local files work
  * with a file:// address; a bundled asset does not, because there is no asset server here.
+ *
+ * One television cannot play anything at all: webOS 1 ships no Qt Multimedia, so the native
+ * component is not in that build. A bundle is built once and runs on every set, so this is
+ * a run-time question - the native side answers it through __webosCapabilities, and what
+ * happens here is that the view still occupies its place in the layout and onError is
+ * called once, which is the same shape as a source that will not play.
  */
 import * as React from 'react';
+import View from 'react-native/Libraries/Components/View/View';
 import * as NativeComponentRegistry from 'react-native/Libraries/NativeComponent/NativeComponentRegistry';
 import ReactNativeStyleAttributes from 'react-native/Libraries/Components/View/ReactNativeStyleAttributes';
+
+// Absent only on webOS 1. Defaulting to true keeps every other host - including a bundle
+// run against a native side too old to publish this - behaving exactly as before.
+const HAS_VIDEO = global.__webosCapabilities?.video !== false;
 
 // The name has to match platform/VideoComponent.cpp exactly, and the config has to be
 // supplied here: js/setup.js tells React Native that view configs are static, so nothing
@@ -71,6 +82,19 @@ export default function Video({
 }) {
     // Accept both `{uri}` and a bare string, because both are written in the wild.
     const uri = typeof source === 'string' ? source : source?.uri;
+
+    // Reported once per mount, not once per render, and after the view has laid out - an
+    // app that swaps in its own message on error gets the same sequence it would get from
+    // a file that turns out to be unplayable.
+    React.useEffect(() => {
+        if (!HAS_VIDEO && onError) {
+            onError({error: 'no video support on this webOS version'});
+        }
+    }, [onError]);
+
+    if (!HAS_VIDEO) {
+        return <View style={style} {...rest} />;
+    }
 
     return (
         <NativeVideo

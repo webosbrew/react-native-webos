@@ -810,7 +810,7 @@ void WebOSView::updateOutline(QSGNode *root) {
                 return qreal(0);
             }
             const qreal h = ((a - b) * (a - b)) / ((a + b) * (a + b));
-            return (M_PI * (a + b) * (1 + (3 * h) / (10 + std::sqrt(4 - 3 * h)))) / 4;
+            return qreal(M_PI * (a + b) * (1 + (3 * h) / (10 + std::sqrt(4 - 3 * h)))) / 4;
         };
         const qreal top = std::max<qreal>(0, box.width() - rh[0] - rh[1]);
         const qreal right = std::max<qreal>(0, box.height() - rv[1] - rv[2]);
@@ -840,8 +840,8 @@ void WebOSView::updateOutline(QSGNode *root) {
 
     state.innerX = static_cast<float>(ringWidth);
     state.innerY = static_cast<float>(ringWidth);
-    state.innerWidth = static_cast<float>(std::max(0.0, box.width() - 2 * ringWidth));
-    state.innerHeight = static_cast<float>(std::max(0.0, box.height() - 2 * ringWidth));
+    state.innerWidth = static_cast<float>(std::max(qreal(0), box.width() - 2 * ringWidth));
+    state.innerHeight = static_cast<float>(std::max(qreal(0), box.height() - 2 * ringWidth));
     RoundedRect ancestor;
     state.clipped = effectiveClip(ancestor);
     if (state.clipped) {

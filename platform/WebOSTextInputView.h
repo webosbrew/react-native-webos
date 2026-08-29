@@ -23,6 +23,27 @@
 
 namespace facebook::react::webos {
 
+// A textured node that owns what it draws.
+//
+// QSGSimpleTextureNode::setOwnsTexture arrived in Qt 5.4 and webOS 1 predates it. Owning
+// the texture on the ITEM instead is not an option - that is exactly the use-after-free
+// fixed in db7aa48, where an item freed a texture on the GUI thread while its node was
+// still queued to draw. A node that deletes its own texture keeps the guarantee without
+// the API: the scene graph destroys the node on the render thread with the context
+// current, which is when a texture wants to go.
+class OwningTextureNode : public QSGSimpleTextureNode {
+public:
+    ~OwningTextureNode() override { delete texture(); }
+
+    void replaceTexture(QSGTexture *next) {
+        if (texture() == next) {
+            return;
+        }
+        delete texture();
+        setTexture(next);
+    }
+};
+
 class WebOSTextInputView : public WebOSView {
 public:
     explicit WebOSTextInputView(QQuickItem *parent = nullptr);
@@ -114,7 +135,7 @@ private:
     SubmitBehavior submitBehavior_{SubmitBehavior::Default};
     QColor caretColor_;
     bool textDirty_{true};
-    QSGSimpleTextureNode *textureNode_{nullptr};
+    OwningTextureNode *textureNode_{nullptr};
 };
 
 }  // namespace facebook::react::webos

@@ -18,6 +18,9 @@
 #include <react/runtime/PlatformTimerRegistry.h>
 
 #include <functional>
+
+#include <QtCore/QPointer>
+#include <QtCore/QTimerEvent>
 #include <unordered_map>
 #include <utility>
 
@@ -41,6 +44,51 @@ public:
 
 private:
     std::function<void()> runnable_;
+};
+
+// A single-shot timer without QTimer::singleShot.
+//
+// The functor overload of QTimer::singleShot calls QTimer::singleShotImpl, which arrived in
+// Qt 5.4 - so webOS 1 does not have it, and the older overloads take a SLOT() name, which
+// needs moc, which this port does not run. timerEvent is a plain virtual rather than a
+// slot, so a QObject that starts a timer and overrides it needs no meta-object machinery at
+// all and works on every Qt back to 4.
+//
+// The context object is watched rather than merely captured: a timer outliving the thing it
+// was going to touch is the whole reason QTimer::singleShot takes a receiver, and a
+// QPointer gives the same guarantee here.
+class SingleShot : public QObject {
+public:
+    static void call(int milliseconds, QObject *context, std::function<void()> &&function) {
+        auto *shot = new SingleShot(context, std::move(function));
+        shot->id_ = shot->startTimer(milliseconds);
+    }
+
+protected:
+    void timerEvent(QTimerEvent *event) override {
+        if (event->timerId() != id_) {
+            return;
+        }
+        killTimer(id_);
+        // Copied out before running: the callback may delete this object's parent, and a
+        // std::function that deletes itself while executing is undefined.
+        const std::function<void()> function = function_;
+        const bool alive = !watched_.isNull() || context_ == nullptr;
+        deleteLater();
+        if (alive) {
+            function();
+        }
+    }
+
+private:
+    SingleShot(QObject *context, std::function<void()> &&function)
+        : QObject(context), context_(context), watched_(context),
+          function_(std::move(function)) {}
+
+    QObject *context_;
+    QPointer<QObject> watched_;
+    std::function<void()> function_;
+    int id_{0};
 };
 
 class QtMessageQueueThread : public QObject, public MessageQueueThread {

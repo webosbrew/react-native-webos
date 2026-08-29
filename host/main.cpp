@@ -139,7 +139,8 @@ int main(int argc, char *argv[]) {
     }
     if (!loaded) {
         const QString bundle = parser.value(bundleOption);
-        if (!QFileInfo::exists(bundle)) {
+        // The member form, not the static one: QFileInfo::exists(QString) is Qt 5.2.
+        if (!QFileInfo(bundle).exists()) {
             fprintf(stderr,
                     "[host] no bundle at %s\n"
                     "       build one:  cmake --build build --target rn-example-bundle\n"

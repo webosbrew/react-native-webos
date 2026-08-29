@@ -104,8 +104,11 @@ function(_qt5_stub_source FIRMWARE SONAME OUT_VAR)
     file(READ "${_index_file}" _index)
     string(REGEX MATCH "\"${SONAME}\"[ \t]*:[ \t]*\"([^\"]+)\"" _matched "${_index}")
     if (NOT _matched)
-        message(FATAL_ERROR "${SONAME} is not in ${FIRMWARE} - "
-                "that release has no such library, so nothing can link against it")
+        # Not an error: a release may genuinely lack a whole module. webOS 1 has no
+        # libQt5Multimedia at all, and the answer there is to build without <Video>
+        # rather than to refuse to build. The caller decides.
+        set(${OUT_VAR} "" PARENT_SCOPE)
+        return()
     endif ()
     _qt5_fw_file("${FIRMWARE}" "${CMAKE_MATCH_1}" _dump_file)
 
@@ -160,6 +163,11 @@ function(_qt5_add_stub_set TARGET FIRMWARE)
             set(_soversion 5)
         endif ()
         _qt5_stub_source("${FIRMWARE}" "${_soname}" _source)
+        if (NOT _source)
+            message(STATUS "${FIRMWARE} has no ${_soname} - building without it")
+            set(RN_WEBOS_QT_NO_${_module} 1 CACHE INTERNAL "" FORCE)
+            continue()
+        endif ()
         add_library(${TARGET}-${_module}-stub SHARED "${_source}")
         # SOVERSION 5 is what names the file libQt5<x>.so.5 and stamps that SONAME into
         # anything linking it, which is how the loader finds the TV's copy. Never shipped.
@@ -287,6 +295,97 @@ target_compile_options(qt5-headers INTERFACE ${Qt5Core_EXECUTABLE_COMPILE_FLAGS}
         # This port ships its own libstdc++, so sized delete would resolve - but Qt's own
         # headers are compiled into this binary and the TV's Qt was not built with it.
         -fno-sized-deallocation)
+
+# Which qreal the floor's Qt was built with, read off the dump rather than configured.
+#
+# Qt made qreal default to double in 5.2; before that it was float on ARM, and webOS 1's
+# Qt 5.0.0 is such a build. That is not a handful of missing symbols - it is a different
+# ABI. QRectF, QPointF, QSizeF and QMatrix4x4 are all built from qreal, so their SIZES
+# differ, and passing one across the boundary is undefined behaviour rather than a link
+# error. The only way to talk to such a Qt is to be compiled the same way, which is what
+# QT_COORD_TYPE does: qglobal.h reads `#if defined(QT_COORD_TYPE) typedef QT_COORD_TYPE
+# qreal;`.
+#
+# Detected from QQuickItem::setX, whose mangled name carries the argument type: setXEf is
+# float, setXEd is double. Reading it is better than a build option nobody can get wrong,
+# because nobody can get it wrong.
+function(_qt5_detect_qreal FIRMWARE OUT_VAR)
+    _qt5_fw_file("${FIRMWARE}" "index.json" _index_file)
+    file(READ "${_index_file}" _index)
+    string(REGEX MATCH "\"libQt5Quick.so.5\"[ \t]*:[ \t]*\"([^\"]+)\"" _m "${_index}")
+    if (NOT _m)
+        set(${OUT_VAR} "double" PARENT_SCOPE)
+        return()
+    endif ()
+    _qt5_fw_file("${FIRMWARE}" "${CMAKE_MATCH_1}" _dump_file)
+    file(READ "${_dump_file}" _dump)
+    if (_dump MATCHES "_ZN10QQuickItem4setXEf")
+        set(${OUT_VAR} "float" PARENT_SCOPE)
+    else ()
+        set(${OUT_VAR} "double" PARENT_SCOPE)
+    endif ()
+endfunction()
+
+# Whether the floor's Qt exports a symbol, for the handful of cases where a function moved
+# out of line between it and the 5.15 headers this compiles against. An inline function in
+# an older Qt is a symbol the older library never exported and the newer headers now
+# import; platform/Qt50Compat.cpp puts each one back, and each is guarded on its own probe
+# rather than on a version number, because a version number is a guess about which release
+# moved it and this is the fact itself.
+function(_qt5_dump_has FIRMWARE LIBRARY SYMBOL OUT_VAR)
+    _qt5_fw_file("${FIRMWARE}" "index.json" _index_file)
+    file(READ "${_index_file}" _index)
+    string(REGEX MATCH "\"${LIBRARY}\"[ \t]*:[ \t]*\"([^\"]+)\"" _m "${_index}")
+    if (NOT _m)
+        set(${OUT_VAR} FALSE PARENT_SCOPE)
+        return()
+    endif ()
+    _qt5_fw_file("${FIRMWARE}" "${CMAKE_MATCH_1}" _dump_file)
+    file(READ "${_dump_file}" _dump)
+    if (_dump MATCHES "${SYMBOL}")
+        set(${OUT_VAR} TRUE PARENT_SCOPE)
+    else ()
+        set(${OUT_VAR} FALSE PARENT_SCOPE)
+    endif ()
+endfunction()
+
+_qt5_detect_qreal("${QT5_FLOOR_FIRMWARE}" _qt5_qreal)
+if (_qt5_qreal STREQUAL "float")
+    message(STATUS "${QT5_FLOOR_FIRMWARE} has qreal=float - compiling with QT_COORD_TYPE=float")
+    target_compile_definitions(qt5-headers INTERFACE QT_COORD_TYPE=float)
+endif ()
+
+# Which releases the resulting binary is FOR, which the ipk verification is then scoped to.
+#
+# qreal splits the whole line in two and nothing bridges it: a float build's setX(float) is
+# absent from every set from webOS 2 up, and a double build's setX(double) is absent from
+# webOS 1. So the answer is not a floor with a fuzzy edge, it is which side of 5.2 the
+# build was compiled for - and reporting the other side as a failure would be reporting
+# that a build is not something it never claimed to be.
+if (_qt5_qreal STREQUAL "float")
+    set(RN_WEBOS_RELEASES "<2" CACHE INTERNAL "webOS releases this build targets")
+else ()
+    set(RN_WEBOS_RELEASES ">=2" CACHE INTERNAL "webOS releases this build targets")
+endif ()
+
+# QString::toUtf8 and friends were out-of-line members until Qt 5.4 turned them into
+# inline wrappers around private static helpers. Compiling against 5.15 asks for the
+# helpers; a set older than 5.4 exports only the members.
+_qt5_dump_has("${QT5_FLOOR_FIRMWARE}" "libQt5Core.so.5" "_ZN7QString12toUtf8_helperERKS_"
+        _qt5_has_qstring_helpers)
+if (NOT _qt5_has_qstring_helpers)
+    message(STATUS "${QT5_FLOOR_FIRMWARE} has no QString conversion helpers - supplying them")
+    target_compile_definitions(qt5-headers INTERFACE RN_WEBOS_QT_NO_QSTRING_HELPERS)
+endif ()
+
+# ~QSGMaterialShader was inline while the class had no private data. Once it acquired one
+# the destructor moved out of line to delete it - and a set from before that has neither.
+_qt5_dump_has("${QT5_FLOOR_FIRMWARE}" "libQt5Quick.so.5" "_ZN17QSGMaterialShaderD2Ev"
+        _qt5_has_material_shader_dtor)
+if (NOT _qt5_has_material_shader_dtor)
+    message(STATUS "${QT5_FLOOR_FIRMWARE} has no ~QSGMaterialShader - supplying it")
+    target_compile_definitions(qt5-headers INTERFACE RN_WEBOS_QT_NO_MATERIALSHADER_DTOR)
+endif ()
 
 add_library(qt5-tv INTERFACE)
 target_link_libraries(qt5-tv INTERFACE qt5-headers)

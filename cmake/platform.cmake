@@ -12,7 +12,16 @@
 # <Video> needs Qt Multimedia, which every television has and a development desktop may
 # not - see qt5/CMakeLists.txt. RN_WEBOS_HAVE_VIDEO is read by MountingManager.cpp and
 # ReactHost.cpp, which are the only two files that name the component.
-if (TARGET Qt5::Multimedia OR NOT RN_WEBOS_HOST)
+# ... and a television may not either: webOS 1 ships no libQt5Multimedia at all, which
+# qt5/CMakeLists.txt notices while building the stubs and reports as RN_WEBOS_QT_NO_Multimedia.
+# Compiled out rather than dlopened for that case, because on a set with no such library
+# there is nothing for <Video> to degrade TO - the component cannot work at any price, and a
+# plugin that never loads is a more elaborate way of saying the same thing.
+if (RN_WEBOS_QT_NO_Multimedia)
+    set(RN_WEBOS_HAVE_VIDEO 0)
+    set(RN_WEBOS_VIDEO_SRCS_COMPONENT "")
+    set(RN_WEBOS_VIDEO_SRCS_VIEW "")
+elseif (TARGET Qt5::Multimedia OR NOT RN_WEBOS_HOST)
     set(RN_WEBOS_HAVE_VIDEO 1)
     set(RN_WEBOS_VIDEO_SRCS_COMPONENT
             "${CMAKE_CURRENT_LIST_DIR}/../platform/VideoComponent.cpp")
@@ -99,6 +108,7 @@ add_library(react_webos_qt OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSImageMaterial.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/Networking.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ImageLoader.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/Qt50Compat.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebSocketModule.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextInputComponent.cpp"
         ${RN_WEBOS_VIDEO_SRCS_COMPONENT}

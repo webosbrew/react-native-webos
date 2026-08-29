@@ -149,7 +149,7 @@ QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
         // would want the other end, and this is where that belongs when it matters.
         qreal x = 0;
         if (std::isfinite(maximumWidth)) {
-            const qreal slack = std::max(0.0, maximumWidth - line.naturalTextWidth());
+            const qreal slack = std::max(qreal(0), maximumWidth - line.naturalTextWidth());
             switch (alignment) {
                 case TextAlignment::Center: x = slack / 2; break;
                 case TextAlignment::Right: x = slack; break;
