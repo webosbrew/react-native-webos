@@ -166,7 +166,7 @@ An out-of-tree platform fills those in. So far:
 
 | module | why |
 |---|---|
-| `js/Platform.webos.js` | `Platform.select` is the first thing an app touches; `isTV` changes RN's behaviour throughout |
+| `js/Platform.webos.js` | `Platform.select` is the first thing an app touches; `isTV` changes RN's behaviour throughout, and `isWebOS` answers the narrower "which television" (there is deliberately no `isTVOS`) |
 | `js/BaseViewConfig.webos.js` | `createViewConfig` reads `.bubblingEventTypes` off it for every host component |
 | `js/setup.js` | calls `NativeComponentRegistry.setRuntimeConfigProvider` - React Native exports it for platforms and calls it from nowhere itself; without it every component is resolved by native reflection through a UIManager a bridgeless platform does not answer |
 
