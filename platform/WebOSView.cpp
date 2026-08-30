@@ -293,6 +293,14 @@ void WebOSView::applyProps(const ViewProps &props) {
     // and dark - and raising only the alphas saturated around 49 without ever spreading.
     // The shape was wrong, not the intensity: Android's shadow is wider and flatter than a
     // CSS blur of the same nominal radius.
+    //
+    // BOTH SHADOWS ARE OFFSET DOWNWARD, and that is the other half of the shape. Android's
+    // is directional: sampled straight up from a focused card it reads 0, 0, 1 where a
+    // centred blur of this width reads 25, 37, 52. A CSS shadow blurs symmetrically, so the
+    // only way to have nothing above while keeping the lateral spread the profile above
+    // demands is to push each shadow down by about half its own blur. Fitting the vertical
+    // and lateral profiles together is what produced these four numbers; fitting either
+    // alone gives a shadow that is obviously wrong in the other direction.
     if (shadows.empty() && props.elevation > 0) {
         auto components = props.shadowColor ? colorComponentsFromColor(props.shadowColor)
                                             : ColorComponents{0, 0, 0, 1};
@@ -300,8 +308,8 @@ void WebOSView::applyProps(const ViewProps &props) {
 
         BoxShadow ambient{};
         ambient.offsetX = 0;
-        ambient.offsetY = 0;
-        ambient.blurRadius = elevation * 4.5f;
+        ambient.offsetY = elevation * 2.0f;
+        ambient.blurRadius = elevation * 4.0f;
         ambient.spreadDistance = 0;
         auto ambientColor = components;
         ambientColor.alpha *= 0.35f;
@@ -310,8 +318,8 @@ void WebOSView::applyProps(const ViewProps &props) {
 
         BoxShadow spot{};
         spot.offsetX = 0;
-        spot.offsetY = elevation * 0.5f;
-        spot.blurRadius = elevation * 3.0f;
+        spot.offsetY = elevation * 1.8f;
+        spot.blurRadius = elevation * 2.6f;
         spot.spreadDistance = 0;
         auto spotColor = components;
         spotColor.alpha *= 0.25f;
