@@ -1183,13 +1183,12 @@ constexpr qreal kAndroidTvDensity = 2.0;   // 320dpi / 160
 constexpr qreal kLightZ = 600.0 * kAndroidTvDensity;       // 600dp above the screen
 constexpr qreal kLightRadius = 800.0 * kAndroidTvDensity;  // the light's own size
 // Android's TV overlay, not its phone defaults: themes set ambientShadowAlpha 0.039 and
-// spotShadowAlpha 0.19 on a handset and raise them to 0.15 and 0.3 on a television.
-// Android's own TV values are 0.15 and 0.3 - its themes raise them from the handset's
-// 0.039 and 0.19 for a television. Both are scaled by the same 1.73 here, so the 1:2 ratio
-// Android uses is kept exactly: a separable Gaussian spreads the same alpha over more area
-// than Android's tessellated shadow does, and comes out proportionally fainter. Measured,
-// not guessed - at Android's own values the sides read 5 9 16 27 42 against its 15 23 33
-// 45 66, and scaling both by 1.73 brings them to 15 21 28 38 55.
+// spotShadowAlpha 0.19 on a handset and raise them to 0.15 and 0.3 on a television. Both
+// are scaled by the same 1.73 here, so the 1:2 ratio Android uses is kept exactly: a
+// separable Gaussian spreads the same alpha over more area than Android's tessellated
+// shadow does, and comes out proportionally fainter. Measured, not guessed - at Android's
+// own values the sides read 5 9 16 27 42 against its 15 23 33 45 66, and scaling both by
+// 1.73 brings them to 8 15 27 46 72.
 constexpr qreal kAmbientAlpha = 0.26;
 constexpr qreal kSpotAlpha = 0.52;
 }  // namespace
