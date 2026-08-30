@@ -14,7 +14,8 @@ HostPlatformViewProps::HostPlatformViewProps(
         const PropsParserContext &context, const HostPlatformViewProps &sourceProps,
         const RawProps &rawProps, const std::function<bool(const std::string &)> &filterObjectKeys)
     : BaseViewProps(context, sourceProps, rawProps, filterObjectKeys),
-      elevation(convertRawProp(context, rawProps, "elevation", sourceProps.elevation, {})) {}
+      elevation(convertRawProp(context, rawProps, "elevation", sourceProps.elevation, {})),
+      focusable(convertRawProp(context, rawProps, "focusable", sourceProps.focusable, false)) {}
 
 void HostPlatformViewProps::setProp(const PropsParserContext &context, RawPropsPropNameHash hash,
                                     const char *propName, const RawValue &value) {
@@ -22,7 +23,10 @@ void HostPlatformViewProps::setProp(const PropsParserContext &context, RawPropsP
 
     static auto defaults = HostPlatformViewProps{};
 
-    switch (hash) { RAW_SET_PROP_SWITCH_CASE_BASIC(elevation); }
+    switch (hash) {
+        RAW_SET_PROP_SWITCH_CASE_BASIC(elevation);
+        RAW_SET_PROP_SWITCH_CASE_BASIC(focusable);
+    }
 }
 
 }  // namespace facebook::react

@@ -40,6 +40,14 @@ public:
     // shadow itself - WebOSView turns it into one, because nothing else here has a
     // z-ordered compositor to do it properly.
     Float elevation{};
+
+    // The fork's own TV focusability, and the reason this port stopped inventing its own.
+    // ReactCommon's platform/tvos copy of this header carries exactly this field; Pressable
+    // and every Touchable set it - `focusable={focusable !== false && isTVSelectable !==
+    // false}` - so an ordinary app is navigable by remote with no TV-specific JSX, while a
+    // plain <View> stays out of the focus order. That distinction is what lets an app bring
+    // its own focus engine without fighting this one.
+    bool focusable{false};
 };
 
 }  // namespace facebook::react
