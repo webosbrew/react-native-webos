@@ -1,9 +1,10 @@
 /**
  * The TV APIs, as react-native-tvos spells them.
  *
- * useTVEventHandler: every key the focus manager did NOT consume arrives here, in the
- * fork's event shape. The four arrows never do, because moving the highlight is what they
- * were for - which is also true on tvOS.
+ * useTVEventHandler: EVERY key arrives here, in the fork's event shape - including the
+ * arrows that just moved the highlight. That follows Android TV, where the key dispatch
+ * never consumes, rather than tvOS, where the focus engine takes directional presses first.
+ * So pressing right below both moves focus AND prints a `right` event.
  *
  * hasTVPreferredFocus: where focus starts. This used to be a hook this port supplied,
  * because ReactCommon's ViewProps had no such field and the prop could not reach C++ at
@@ -89,7 +90,7 @@ export default function App() {
       </Text>
 
       <Text style={{color: '#b3b3b3', fontSize: 27, marginBottom: 12}}>
-        keys the focus manager did not consume:
+        every key, including the arrows that moved focus:
       </Text>
       {events.length === 0 ? (
         <Text style={{color: '#5c5c5c', fontSize: 24}}>(press play, stop, next…)</Text>

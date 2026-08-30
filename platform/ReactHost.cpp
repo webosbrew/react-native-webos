@@ -688,17 +688,38 @@ bool ReactHost::openUrl(const std::string &url) {
 
 void ReactHost::attachKeyInput(QQuickWindow *window) {
     keyInput_ = std::make_unique<KeyInput>(window, [this](const std::string &key, bool pressed) {
-        // Focus first: a directional key that moves the highlight is handled here and the
-        // app never hears about it, which is what makes an ordinary React Native app -
-        // <Pressable> and onFocus, nothing webOS-specific - navigable by remote.
-        if (pressed && mountingManager_->focusManager().handleKey(key)) {
-            return true;
-        }
+        // Focus first, but the app hears the key EITHER WAY, which is Android TV's
+        // behaviour and deliberately not tvOS's.
+        //
+        // ReactAndroidHWInputDeviceHelper.handleKeyEvent maps a keycode and calls
+        // dispatchEvent unconditionally - it never consumes - so on Android TV the native
+        // focus system moves the highlight AND JavaScript is told which key did it. tvOS is
+        // the other way: its focus engine takes directional presses before
+        // RCTTVRemoteHandler's recognisers see them, so an app is not told about the presses
+        // that moved focus. This port used to follow tvOS.
+        //
+        // Android's is the more useful of the two and the one TV apps are written against.
+        // It is what lets an app run its own focus engine - react-tv-space-navigation and
+        // everything built on it - without the platform having to guess whether to stay out
+        // of the way: an app that wants the arrows always gets them, and one that does not
+        // simply ignores them.
+        const bool consumedByFocus = pressed && mountingManager_->focusManager().handleKey(key);
 
         // RCTDeviceEventEmitter is React Native's own general-purpose channel from native
         // to JavaScript, and callFunctionOnModule is how a platform reaches it without
         // inventing a TurboModule for one event.
-        emitDeviceEvent("webosKey", folly::dynamic::object("key", key)("pressed", pressed));
+        //
+        // `target` is the focused view's tag, as Android sends its lastFocusedViewId, so an
+        // app can tell which control the key was aimed at. 0 when nothing holds focus.
+        emitDeviceEvent("webosKey",
+                        folly::dynamic::object("key", key)("pressed", pressed)(
+                                "target", static_cast<int>(
+                                                  mountingManager_->focusManager().focusedTag()))(
+                                "consumed", consumedByFocus));
+
+        if (consumedByFocus) {
+            return true;
+        }
 
         // Back is also React Native's own event, under the name every app already listens
         // for. BackHandler is written against `hardwareBackPress`, react-navigation is

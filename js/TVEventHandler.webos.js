@@ -2,19 +2,27 @@
  * The remote, in the shape react-native-tvos gives it.
  *
  * This platform already sends every key to JavaScript: ReactHost::attachKeyInput emits a
- * `webosKey` device event carrying `{key, pressed}` for anything the focus manager did not
- * consume. That is enough to drive an app, but it is not the API a television app is
- * written against - react-native-tvos exposes `useTVEventHandler` and `TVEventHandler`, and
- * an app ported from tvOS or Android TV expects those names and that event shape.
+ * `webosKey` device event carrying `{key, pressed, target, consumed}`. That is enough to
+ * drive an app, but it is not the API a television app is written against -
+ * react-native-tvos exposes `useTVEventHandler` and `TVEventHandler`, and an app ported
+ * from tvOS or Android TV expects those names and that event shape.
  *
- * So this is a translation, not a new mechanism. The keys the focus manager DOES consume -
- * the four arrows, while moving the highlight - never arrive here, which is correct and
- * matches the fork: `useTVEventHandler` on tvOS does not see the presses that moved focus
- * either.
+ * So this is a translation, not a new mechanism.
  *
- * WHAT IS NOT REPRODUCED. The fork's event carries `eventKeyAction` (0 down, 1 up) only on
- * Android TV, and `tag` for the focused view; neither is available here. Pan and swipe
- * events are Siri-remote gestures and there is no such hardware.
+ * EVERY key arrives here, including the arrows that moved the highlight. That follows
+ * ANDROID TV, where ReactAndroidHWInputDeviceHelper dispatches unconditionally and never
+ * consumes, so the native focus system moves focus and JavaScript is told which key did it.
+ * tvOS behaves the other way - its focus engine takes directional presses before
+ * RCTTVRemoteHandler sees them - and this port followed tvOS until it turned out that
+ * Android's behaviour is the one TV apps are written against: it is what lets an app run
+ * its own focus engine without the platform guessing whether to stand aside.
+ *
+ * `target` is the focused view's tag, as Android sends its lastFocusedViewId, so a handler
+ * can tell which control a key was aimed at. `consumed` says whether this platform's own
+ * focus manager acted on it, which the fork has no equivalent for and an app can ignore.
+ *
+ * WHAT IS NOT REPRODUCED. Pan and swipe events are Siri-remote gestures and there is no
+ * such hardware here.
  */
 import {useEffect, useRef} from 'react';
 import RCTDeviceEventEmitter from 'react-native/Libraries/EventEmitter/RCTDeviceEventEmitter';
