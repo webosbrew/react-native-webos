@@ -70,7 +70,7 @@ jobs:
         run: |
           npx react-native bundle \
             --platform webos \
-            --entry-file example-surface/index.js \
+            --entry-file examples/conformance/surface/index.js \
             --dev false \
             --bundle-output /tmp/check.webos.js
           ls -l /tmp/check.webos.js
@@ -121,7 +121,7 @@ jobs:
           for variant in runtime runtime-lean; do
             echo "== $variant (webOS 2.2.3 and up)"
             node -e "require('./scripts/package-webos.js').packageApp({
-                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'examples/apps/basic/index.js',
                 runtime: '$PWD/$variant', out: '/tmp/ci-$variant'})" > /dev/null
             webosbrew-ipk-verify -S -d -r '>=2' /tmp/ci-$variant/*.ipk | tee /tmp/out.txt
             grep -q 'All OK' /tmp/out.txt
@@ -129,7 +129,7 @@ jobs:
           for variant in runtime-compat runtime-lean-compat; do
             echo "== $variant (webOS 1 and up)"
             node -e "require('./scripts/package-webos.js').packageApp({
-                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'examples/apps/basic/index.js',
                 runtime: '$PWD/$variant', out: '/tmp/ci-$variant'})" > /dev/null
             python3 scripts/check-compat.py --ipk /tmp/ci-$variant/*.ipk \
               --releases '>=2' --releases '<2'

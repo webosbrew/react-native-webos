@@ -133,7 +133,7 @@ the bundle drives a full React render on the TV under bare Hermes:
 [fabric] createChildSet   appendChildToSet 10   completeRoot root=1 children=1
 ```
 
-`4282502482` is `0xFF41CD52` - the green from the JSX. `example/prelude.js` stands in for
+`4282502482` is `0xFF41CD52` - the green from the JSX. `examples/apps/basic/prelude.js` stands in for
 the runtime while this is measured, so the list below is the platform surface, found one
 error at a time.
 
@@ -1084,11 +1084,11 @@ a log, and Fast Refresh reaches that path whenever it cannot patch a module.
 
 #### What a refresh boundary is, and why the entry point is one line
 
-`example/index.js` registers the app; `example/App.js` is the component. A module that calls
+`examples/apps/basic/index.js` registers the app; `examples/apps/basic/App.js` is the component. A module that calls
 `AppRegistry.registerComponent` is not a refresh boundary - React has no component there to
 re-render - so editing it reloads the whole app, on every platform, correctly:
 
-    [dev] reload: Fast Refresh - No root boundary <example/index.js> <index.js>
+    [dev] reload: Fast Refresh - No root boundary <examples/apps/basic/index.js> <index.js>
 
 Splitting the two is what makes an edit arrive without a restart, and it is the layout
 `react-native init` generates for the same reason.
@@ -1099,7 +1099,7 @@ A sample written for this platform proves the platform can run that sample. The 
 means something is a library written for phones, by people who have never heard of webOS,
 leaning on the parts of React Native a port is most likely to have faked. react-navigation
 mounts, routes between screens, and pops on the remote's Back button, with no webOS in the
-app's source - `example-navigation/` is what its own documentation would have you write.
+app's source - `examples/apps/navigation/` is what its own documentation would have you write.
 
 Nothing about react-navigation was patched. Three things were needed underneath it.
 
@@ -1745,7 +1745,7 @@ makes it safe across the Qt versions televisions ship, and is exactly what QSGLa
 have been. It costs nothing at the floor: `rn-example-verify` still reports nothing from
 webOS 3.4.0 up. An item that never isolates never touches the metaobject at all.
 
-See `example-iso`. Both cards are identical apart from the one word, and the blended square
+See `examples/rendering/iso`. Both cards are identical apart from the one word, and the blended square
 is `plus-lighter`, so what it lands on is obvious: un-isolated it adds to the bright stripe
 behind the card and blows out; isolated it has nothing behind it to add to and stays orange.
 The card has to be TRANSPARENT for the test to mean anything - the first version of it gave
@@ -1820,7 +1820,7 @@ view with `mixBlendMode` would draw perfectly normally and read as the prop bein
 The blend example missed this on its first pass only because every swatch in it happened to
 have a corner radius; the bug showed up the moment a test used square children.
 
-`example-blend` is the whole of it: one swatch per mode over a dark/mid/light backdrop, an
+`examples/rendering/blend` is the whole of it: one swatch per mode over a dark/mid/light backdrop, an
 inherited case, and the leak test.
 
 ## Asking the app what it wanted
@@ -2165,7 +2165,7 @@ because nothing can see it: every symbol involved resolves, so `rn-example-verif
 `All OK`, and the ordinary example renders perfectly. It was found by putting the thing on
 a 2016 television.
 
-On webOS 3.4.0 (Qt 5.4.1), `example-blend` and `example-blur` mount and then die at first
+On webOS 3.4.0 (Qt 5.4.1), `examples/rendering/blend` and `examples/rendering/blur` mount and then die at first
 paint:
 
 ```
@@ -2722,7 +2722,7 @@ Worth a habit: before blaming the view config, check that the renderer reads the
 all. `RN_WEBOS_PROPS=1` cannot catch this one, because its table is written by hand and this
 was recorded in it as `Unreachable` - a status that says "we know, it is upstream". A wrong
 line in that table is invisible in exactly the way a missing line is not. See
-`example-outline`, which puts each outline above a border of the same style so a mismatch
+`examples/rendering/outline`, which puts each outline above a border of the same style so a mismatch
 is the whole test.
 
 ## Image effects
@@ -2895,7 +2895,7 @@ file is inside a watch folder - if the request had still looked like an asset re
 
 The textbook fix is to move the project root up to a directory containing both trees, which
 is what a monorepo does. That would rename every bundle entry: `-p
-bundleEntry=example-rntester/index` becomes a path through the parent, for the sake of one
+bundleEntry=examples/conformance/rntester/index` becomes a path through the parent, for the sake of one
 example's icons. So `metro.config.js` serves the collapsed URLs instead, through
 `server.enhanceMiddleware`, and only for a path that is inside a watch folder and has an
 image extension.
@@ -3124,7 +3124,7 @@ in the only two files that name the component.
 
 ## The bundle the build did not own
 
-`example-official` shipped a bundle sixteen hours older than the JavaScript it was built
+`examples/apps/official` shipped a bundle sixteen hours older than the JavaScript it was built
 from, and the symptom was not a stale pixel: **the new-app screen's cards stopped
 answering the remote**. Focus moved across the grid, OK did nothing, and nothing was
 logged - not an error, not a network attempt, though `[net] enter` in Networking.cpp is an
@@ -3155,7 +3155,7 @@ too. Metro's own graph reaches into node_modules and cannot be expressed to CMak
 errs toward rebuilding: the cost of a needless bundle is fifteen seconds and the cost of a
 missed one is this section.
 
-It also gave `example-official` bytecode, which it had never had:
+It also gave `examples/apps/official` bytecode, which it had never had:
 
 | | source bundle | bytecode |
 |---|---|---|
@@ -3163,7 +3163,7 @@ It also gave `example-official` bytecode, which it had never had:
 
 ## RNTester, React Native's own gallery
 
-`example-rntester/` runs **RNTester** - the app React Native's own team uses to exercise
+`examples/conformance/rntester/` runs **RNTester** - the app React Native's own team uses to exercise
 everything it ships, and the closest thing the project has to a conformance suite for the
 JavaScript side. It is not published to npm, so it comes from a sparse checkout of the
 monorepo at the version this port pins. Put it **beside this repo** - that is where the
@@ -3177,7 +3177,7 @@ cd ../react-native-webos && scripts/make-rntester-list.py ../rn-src
 ```
 
 No checkout is needed for anything else in this repo. If one is missing, only
-`example-rntester` fails, and it fails saying so.
+`examples/conformance/rntester` fails, and it fails saying so.
 
 Three things were needed, none of them adaptations of the examples themselves:
 
@@ -3193,7 +3193,7 @@ component by reaching into rn-tester's own native packages. That leaves **22 com
 
 **Metro pointed outside the tree.** `watchFolders` for the checkout, and `nodeModulesPaths`
 so that sources outside this project find its dependencies rather than looking beside
-themselves. `example-rntester` imports it as `rn-tester/...`, a name `extraNodeModules` binds
+themselves. `examples/conformance/rntester` imports it as `rn-tester/...`, a name `extraNodeModules` binds
 to whatever directory the checkout is in, so no file in this repo holds one machine's layout.
 
 **An entry point**, because upstream registers `RNTesterApp` and this platform starts
@@ -3223,7 +3223,7 @@ browser's do. Each side is that ring intersected with a wedge bounded by two mit
 lines from a corner of the box *through* the matching corner of the hole, along which two
 colours meet - cut off where they cross, so the four wedges tile the box exactly.
 
-Both halves of that took a wrong turn first, and `example-border/` exists because of it: it
+Both halves of that took a wrong turn first, and `examples/rendering/border/` exists because of it: it
 draws the same box four ways at 240 points, where a wrong pixel is a visible one, rather
 than at the 24 points a spinner uses, where it is not.
 

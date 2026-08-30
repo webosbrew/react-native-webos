@@ -1,7 +1,7 @@
 // P6: the two halves joined - React Native's JavaScript driving React Native's C++
 // renderer, on a webOS TV.
 //
-// P4 and P5 drove Fabric from C++ with no JavaScript. The prelude in example/ drove
+// P4 and P5 drove Fabric from C++ with no JavaScript. The prelude in examples/apps/basic/ drove
 // JavaScript with no C++. This is the runtime in between: a ReactInstance holding a
 // Hermes runtime, with the real bindings installed, so that a <View> in JSX becomes a
 // shadow node in C++ and a commit becomes a list of mutations a platform can mount.

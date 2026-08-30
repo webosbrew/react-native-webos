@@ -31,13 +31,13 @@ jobs:
       - run: npm ci
 
       # The out-of-tree platform is a Metro resolver, and a resolver breaks silently: the
-      # bundle either builds or names a module nobody expected. example-surface exercises
-      # the most of it, so it is the one that has to keep bundling.
+      # bundle either builds or names a module nobody expected. The conformance/surface
+      # example exercises the most of it, so it is the one that has to keep bundling.
       - name: The platform still resolves
         run: |
           npx react-native bundle \
             --platform webos \
-            --entry-file example-surface/index.js \
+            --entry-file examples/conformance/surface/index.js \
             --dev false \
             --bundle-output /tmp/check.webos.js
           ls -l /tmp/check.webos.js
@@ -45,15 +45,17 @@ jobs:
       # Every example, not only the one above: each is a different corner of the platform's
       # JavaScript, and one that stops bundling is a broken sample nobody runs until later.
       #
-      # example-rntester is skipped, and not because it is broken: it bundles React Native's
-      # OWN test app out of a checkout of React Native beside this one (../rn-src), which is
-      # not part of this repository and is not on a runner. It fails with a message saying
-      # exactly that, which is the right behaviour for it and the wrong thing to gate on.
+      # conformance/rntester is skipped, and not because it is broken: it bundles React
+      # Native's OWN test app out of a checkout beside this one (../rn-src), which is not
+      # part of this repository and is not on a runner. It fails with a message saying
+      # exactly that, which is right for it and the wrong thing to gate on.
+      #
+      # The glob is two levels deep now that the examples are grouped - examples/<group>/<name>.
       - name: Every example bundles
         run: |
           status=0
-          for entry in example*/index.js; do
-            case "$entry" in example-rntester/*) printf '  skip  %s (needs ../rn-src)\n' "$entry"; continue;; esac
+          for entry in examples/*/*/index.js; do
+            case "$entry" in examples/conformance/rntester/*) printf '  skip  %s (needs ../rn-src)\n' "$entry"; continue;; esac
             if npx react-native bundle --platform webos --entry-file "$entry" \
                 --dev false --bundle-output /tmp/bundle.js > /tmp/bundle.log 2>&1; then
               printf '  ok    %s\n' "$entry"
@@ -131,7 +133,7 @@ jobs:
             [ -x "$variant/rn-app" ] || continue
             echo "== $variant (webOS 2.2.3 and up)"
             node -e "require('./scripts/package-webos.js').packageApp({
-                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'examples/apps/basic/index.js',
                 runtime: '$PWD/$variant', out: '$RUNNER_TEMP/ci-$variant'})" > /dev/null
             webosbrew-ipk-verify -S -d -r '>=2' "$RUNNER_TEMP/ci-$variant"/*.ipk | tee /tmp/out.txt
             grep -q 'All OK' /tmp/out.txt
@@ -140,7 +142,7 @@ jobs:
             [ -x "$variant/rn-app" ] || continue
             echo "== $variant (webOS 1 and up)"
             node -e "require('./scripts/package-webos.js').packageApp({
-                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+                id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'examples/apps/basic/index.js',
                 runtime: '$PWD/$variant', out: '$RUNNER_TEMP/ci-$variant'})" > /dev/null
             python3 scripts/check-compat.py --ipk "$RUNNER_TEMP/ci-$variant"/*.ipk \
               --releases '>=2' --releases '<2'

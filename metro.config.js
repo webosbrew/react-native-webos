@@ -10,7 +10,7 @@ const {getDefaultConfig, mergeConfig} = require('@react-native/metro-config');
 const {withWebOS} = require('./metro-config');
 
 // RNTester lives in React Native's monorepo rather than on npm, so its sources sit outside
-// this tree entirely. `example-rntester` imports them as `rn-tester/...`, and this is where
+// this tree entirely. `examples/conformance/rntester` imports them as `rn-tester/...`, and this is where
 // that name is given a directory: a checkout beside this repo, as docs/PORTING.md describes,
 // or wherever RN_TESTER_PATH points. Nothing else in the project depends on it existing.
 const RN_TESTER = path.resolve(
@@ -33,7 +33,7 @@ const haveRnTester = fs.existsSync(RN_TESTER);
 //
 // The alternative fix is to move the project root up to a directory containing both trees,
 // which is what a monorepo does. That would change what every bundle entry is named -
-// `-p bundleEntry=example-rntester/index` becomes a path through the parent - for the sake
+// `-p bundleEntry=examples/conformance/rntester/index` becomes a path through the parent - for the sake
 // of one example's icons. This serves the collapsed URLs instead, and only for a file that
 // is genuinely inside a watch folder and genuinely an image.
 function serveEscapedAssets(middleware) {
@@ -62,7 +62,7 @@ const config = {
     server: {enhanceMiddleware: serveEscapedAssets},
     resolver: {
         // `rn-tester` is not a dependency and never will be - it is a directory somewhere
-        // else on disk, named so that example-rntester can import it without hard-coding
+        // else on disk, named so that examples/conformance/rntester can import it without hard-coding
         // one machine's layout.
         extraNodeModules: {'rn-tester': RN_TESTER},
 

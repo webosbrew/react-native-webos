@@ -2,7 +2,7 @@
 #
 # Both example bundles used to be built by hand and left in the source tree, gitignored,
 # and webos_add_ipk packaged whatever file happened to be there. Nothing checked how old
-# it was. That is not a theoretical hazard: example-official shipped a bundle sixteen
+# it was. That is not a theoretical hazard: examples/apps/official shipped a bundle sixteen
 # hours older than the JavaScript it was built from, and the new-app screen's cards
 # silently stopped responding to the remote - focus moved, OK did nothing - because six
 # modules had resolved differently when it was made. Nothing said a word.

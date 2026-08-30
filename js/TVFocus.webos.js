@@ -37,7 +37,7 @@ export function requestTVFocus(target) {
  * Kept because deleting an exported function breaks apps that import it, and because the
  * two are not quite identical: the prop is read when a screen settles, this hook fires
  * from an effect after mount. An app being ported from Apple TV or Android TV should write
- * the prop; see example-tvapi/App.js, which does.
+ * the prop; see examples/focus/tvapi/App.js, which does.
  *
  * Focuses the view once, after mount. `enabled` is a prop rather than a condition on the
  * hook so that the rules of hooks are not broken by a view that becomes preferred later.
