@@ -449,6 +449,42 @@ void WebOSView::applyProps(const ViewProps &props) {
     // FocusManager::viewUpdated after every applyToView, and that is what drops focus from
     // a control which has just become disabled while holding it.
     focusable_ = focusable;
+
+    // react-native-tvos' TV props. They exist on ViewProps only because cmake/flags.cmake
+    // defines TARGET_OS_TV, and they reach C++ at all only because js/BaseViewConfig.webos.js
+    // names them - a static view config drops anything it does not list, silently.
+    //
+    // These are an OVERRIDE, not a replacement. Geometry decides where an arrow key goes
+    // in every app that says nothing, which is the behaviour a television should have by
+    // default; an app that knows better - a rail whose visual order is not its focus
+    // order, a control that must hand off to a sibling the geometry would never pick -
+    // names a tag and gets exactly that. See FocusManager::handleKey, which consults these
+    // before it scores any rectangle.
+    nextFocusUp_ = static_cast<Tag>(props.nextFocusUp.value_or(0));
+    nextFocusDown_ = static_cast<Tag>(props.nextFocusDown.value_or(0));
+    nextFocusLeft_ = static_cast<Tag>(props.nextFocusLeft.value_or(0));
+    nextFocusRight_ = static_cast<Tag>(props.nextFocusRight.value_or(0));
+    trapFocusUp_ = props.trapFocusUp;
+    trapFocusDown_ = props.trapFocusDown;
+    trapFocusLeft_ = props.trapFocusLeft;
+    trapFocusRight_ = props.trapFocusRight;
+    hasTVPreferredFocus_ = props.hasTVPreferredFocus;
+}
+
+Tag WebOSView::nextFocusFor(const std::string &arrowKey) const {
+    if (arrowKey == "ArrowUp") return nextFocusUp_;
+    if (arrowKey == "ArrowDown") return nextFocusDown_;
+    if (arrowKey == "ArrowLeft") return nextFocusLeft_;
+    if (arrowKey == "ArrowRight") return nextFocusRight_;
+    return 0;
+}
+
+bool WebOSView::trapsFocusFor(const std::string &arrowKey) const {
+    if (arrowKey == "ArrowUp") return trapFocusUp_;
+    if (arrowKey == "ArrowDown") return trapFocusDown_;
+    if (arrowKey == "ArrowLeft") return trapFocusLeft_;
+    if (arrowKey == "ArrowRight") return trapFocusRight_;
+    return false;
 }
 
 void WebOSView::applyTransform(const ViewProps &props) {

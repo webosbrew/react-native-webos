@@ -50,6 +50,54 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     endif ()
 endif ()
 
+# react-native-tvos gates every TV prop on Apple's TARGET_OS_TV - nextFocusUp/Down/Left/
+# Right, hasTVPreferredFocus, isTVSelectable, autoFocus, trapFocus*, scrollSnapAlign and
+# scrollSnapOffset on the view, scrollAnimationEnabled and snapToItemPadding on the scroll
+# view. The headers do not include TargetConditionals.h, so on any build that is not Apple's
+# the macro is simply undefined and the whole block compiles as #if 0: the props do not
+# exist, and an app that sets one gets silence.
+#
+# The name is a lie on a webOS television and there is no honest alternative - the fork
+# spells it this way and this port does not get to rename it. What makes it safe is that
+# the lie is contained and checkable. Exactly seven files in ReactCommon mention the macro:
+# BaseViewProps.h and .cpp, BaseScrollViewProps.h and .cpp, propsConversions.h, primitives.h
+# - all prop plumbing - and RCTAttributedTextUtils.mm, which is Objective-C++ and is never
+# compiled here. Nothing behind it is Apple-specific: std::optional<int>, bool, std::string.
+# Anything that were Apple-only would fail loudly at compile rather than quietly at runtime,
+# which is the property that makes this worth doing at all.
+#
+# Defining it in C++ is only half. View configs are static on this platform - js/setup.js
+# says so - so the props must also be named in js/BaseViewConfig.webos.js, or they are
+# dropped in JavaScript before they ever reach the shadow tree.
+# Checked rather than assumed, because the failure without a check is a wall of "no member
+# named nextFocusUp in ViewProps" from platform/ - which reads like this port is broken
+# rather than like the wrong react-native is installed. Same lesson as the Hermes checkout:
+# a precondition that is cheap to test should be tested where it can still be explained.
+#
+# RN_DIR is set by cmake/react-native.cmake, which the root CMakeLists includes AFTER this
+# file, so the default path is spelled out here for the ordinary case and an override is
+# honoured if somebody passed one.
+if (DEFINED RN_DIR)
+    set(_rn_for_tv_check "${RN_DIR}")
+else ()
+    set(_rn_for_tv_check "${CMAKE_CURRENT_LIST_DIR}/../node_modules/react-native")
+endif ()
+set(_base_view_props
+        "${_rn_for_tv_check}/ReactCommon/react/renderer/components/view/BaseViewProps.h")
+if (EXISTS "${_base_view_props}")
+    file(STRINGS "${_base_view_props}" _tv_prop_line REGEX "nextFocusUp" LIMIT_COUNT 1)
+    if (NOT _tv_prop_line)
+        message(FATAL_ERROR
+                "The react-native at ${_rn_for_tv_check} has no TV props.\n"
+                "This platform builds against react-native-tvos, which adds nextFocusUp, "
+                "hasTVPreferredFocus, trapFocus* and the rest to ViewProps. Install it "
+                "under the react-native name:\n"
+                "  \"react-native\": \"npm:react-native-tvos@0.86.2-0\"\n")
+    endif ()
+endif ()
+
+add_compile_definitions(TARGET_OS_TV=1)
+
 add_compile_options(
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=class-memaccess>"
