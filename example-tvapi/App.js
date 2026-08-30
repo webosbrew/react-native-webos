@@ -1,41 +1,85 @@
-/*
- * The two television APIs react-native-tvos has that this platform did not.
+/**
+ * The TV APIs, as react-native-tvos spells them.
  *
  * useTVEventHandler: every key the focus manager did NOT consume arrives here, in the
  * fork's event shape. The four arrows never do, because moving the highlight is what they
  * were for - which is also true on tvOS.
  *
- * useTVPreferredFocus: the hook that means what hasTVPreferredFocus means. Focus starts on
- * the switch below rather than on the button, which is first and would otherwise take it.
+ * hasTVPreferredFocus: where focus starts. This used to be a hook this port supplied,
+ * because ReactCommon's ViewProps had no such field and the prop could not reach C++ at
+ * all. Building against react-native-tvos is what changed that: it is the real prop now,
+ * and an app written for Apple TV or Android TV needs no webOS-specific import for it.
+ *
+ * nextFocusRight: the override, and the row below is deliberately built so that geometry
+ * and the prop DISAGREE. Left to right the buttons are first, second, third; the first
+ * one's nextFocusRight names the third. Pressing right from "first" must land on "third",
+ * skipping "second" entirely. If it lands on "second" the prop is being ignored and
+ * spatial navigation is simply doing what it always did - which is exactly the failure
+ * that looks like success, so this example is written to make the two tell apart.
  *
  * Try it on the host with:  --type "{play}"  or  --type "{next}"
  */
 import React from 'react';
-import {Button, Switch, Text, View} from 'react-native';
+import {Button, Pressable, Switch, Text, View, findNodeHandle} from 'react-native';
 
 import {useTVEventHandler} from '../js/TVEventHandler.webos';
-import {useTVPreferredFocus} from '../js/TVFocus.webos';
 
 export default function App() {
   const [on, setOn] = React.useState(true);
   const [events, setEvents] = React.useState([]);
+  const [landedOn, setLandedOn] = React.useState('(nothing yet)');
   useTVEventHandler(evt =>
     setEvents(previous => [`${evt.eventType}  (key ${evt.key})`, ...previous].slice(0, 6)),
   );
 
-  const switchRef = React.useRef(null);
-  useTVPreferredFocus(switchRef);
+  // nextFocus* takes a native view TAG, the way android:nextFocusUp does - so the target
+  // has to be mounted before the tag exists. One state update after mount, which is the
+  // standard shape for this on every platform that has the prop.
+  const thirdRef = React.useRef(null);
+  const [thirdTag, setThirdTag] = React.useState(null);
+  React.useEffect(() => {
+    setThirdTag(findNodeHandle(thirdRef.current));
+  }, []);
+
+  const button = (label, extra) => (
+    <Pressable
+      {...extra}
+      onFocus={() => setLandedOn(label)}
+      style={({focused}) => ({
+        backgroundColor: focused ? '#41cd52' : '#2a2a2a',
+        paddingVertical: 14,
+        paddingHorizontal: 28,
+        marginRight: 20,
+      })}>
+      <Text style={{color: '#ffffff', fontSize: 26}}>{label}</Text>
+    </Pressable>
+  );
 
   return (
     <View style={{flex: 1, backgroundColor: '#111111', padding: 40}}>
       <Text style={{color: '#b3b3b3', fontSize: 27, marginBottom: 24}}>
-        focus starts on the switch, not the button — useTVPreferredFocus
+        focus starts on the switch, not the button — hasTVPreferredFocus
       </Text>
       <View style={{flexDirection: 'row', alignItems: 'center', marginBottom: 30}}>
         <Button title="first focusable" onPress={() => {}} />
         <View style={{width: 40}} />
-        <Switch ref={switchRef} value={on} onValueChange={setOn} />
+        <View accessible hasTVPreferredFocus>
+          <Switch value={on} onValueChange={setOn} />
+        </View>
       </View>
+
+      <Text style={{color: '#b3b3b3', fontSize: 27, marginBottom: 12}}>
+        right from “first” must skip “second” and land on “third” — nextFocusRight
+      </Text>
+      <View style={{flexDirection: 'row', marginBottom: 8}}>
+        {button('first', {nextFocusRight: thirdTag ?? undefined})}
+        {button('second', {})}
+        {button('third', {ref: thirdRef})}
+      </View>
+      <Text style={{color: '#ffffff', fontSize: 24, marginBottom: 30}}>
+        focus is on: {landedOn}
+      </Text>
+
       <Text style={{color: '#b3b3b3', fontSize: 27, marginBottom: 12}}>
         keys the focus manager did not consume:
       </Text>

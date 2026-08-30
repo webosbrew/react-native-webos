@@ -1,19 +1,18 @@
 /**
  * Moving the highlight from JavaScript.
  *
- * react-native-tvos says "focus this on mount" with a `hasTVPreferredFocus` prop. That prop
- * cannot work here: React Native declares it in its TypeScript ViewProps and Android's view
- * config carries it, but ReactCommon's ViewProps has no such field, so it never reaches
- * C++ on a platform that did not fork React Native to add one.
+ * `requestTVFocus(ref)` is the imperative half, and it is React Native's own API rather
+ * than a fork's: AccessibilityInfo.setAccessibilityFocus(reactTag). On a television that is
+ * not a screen-reader concept sitting beside a cursor - focus IS the cursor, and
+ * FocusManager owns it - so the existing name already means exactly the right thing. See
+ * AccessibilityInfoModule in platform/CoreModules.h. Nothing supersedes this: no prop
+ * moves focus in response to something that happens later.
  *
- * What this platform has instead is better, and is React Native's own API rather than a
- * fork's: AccessibilityInfo.setAccessibilityFocus(reactTag). On a television that is not a
- * screen-reader concept sitting beside a cursor - focus IS the cursor, and FocusManager
- * owns it - so the existing name already means exactly the right thing. See
- * AccessibilityInfoModule in platform/CoreModules.h.
- *
- * So an app gets both halves: imperative focus at any moment, and the on-mount case as a
- * hook.
+ * The on-mount half is a different story now. useTVPreferredFocus existed because
+ * ReactCommon's ViewProps had no hasTVPreferredFocus field, so the real prop could not
+ * reach C++ on a platform that had not forked React Native to add one. This platform now
+ * builds against react-native-tvos, which is that fork, so the prop works - FocusManager
+ * reads it when it decides where a freshly mounted screen starts. Write the prop.
  */
 import {useEffect} from 'react';
 import {AccessibilityInfo, findNodeHandle} from 'react-native';
@@ -33,7 +32,12 @@ export function requestTVFocus(target) {
 }
 
 /**
- * useTVPreferredFocus(ref, enabled = true) — what hasTVPreferredFocus means.
+ * useTVPreferredFocus(ref, enabled = true) — SUPERSEDED by the hasTVPreferredFocus prop.
+ *
+ * Kept because deleting an exported function breaks apps that import it, and because the
+ * two are not quite identical: the prop is read when a screen settles, this hook fires
+ * from an effect after mount. An app being ported from Apple TV or Android TV should write
+ * the prop; see example-tvapi/App.js, which does.
  *
  * Focuses the view once, after mount. `enabled` is a prop rather than a condition on the
  * hook so that the rules of hooks are not broken by a view that becomes preferred later.
