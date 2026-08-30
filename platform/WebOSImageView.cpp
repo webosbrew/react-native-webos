@@ -67,10 +67,9 @@ void WebOSImageView::applyImageProps(const ImageProps &props) {
     // config and this platform takes the iOS branch. That much is true, and it is why an
     // app could not turn the fade OFF; it never stopped the default turning it on.
     //
-    // An app still cannot set it - that needs this platform to override
-    // ImageViewNativeComponent's view config, which is a separate change. What it can rely
-    // on is that an image already in the cache does not fade at all; see below. Same story
-    // for overlayColor and loadingIndicatorSrc, which really are inert.
+    // js/ImageViewNativeComponent.webos.js declares it now, so an app can choose a
+    // duration or pass 0 and have images appear at once. An image already in the cache does
+    // not fade whatever this says; see below. overlayColor really is inert.
     fadeDuration_ = static_cast<int>(props.fadeDuration);
 
     // defaultSource is what shows while the real one loads; loadingIndicatorSource is the

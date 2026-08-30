@@ -26,6 +26,12 @@ const PLATFORM_MODULES = {
     // .webos.js beside it that resolves to itself. The export is then undefined, which
     // React reports much later as "Element type is invalid ... but got: undefined".
     'Libraries/Image/Image': path.join(__dirname, 'js', 'Image.webos.js'),
+    // And the native component beneath it, whose view config React Native picks by
+    // Platform.OS - so webos gets the iOS branch, which does not declare fadeDuration or
+    // loadingIndicatorSource. Both are read by the C++ renderer, and a prop missing from
+    // validAttributes is dropped in silence.
+    'Libraries/Image/ImageViewNativeComponent': path.join(
+        __dirname, 'js', 'ImageViewNativeComponent.webos.js'),
     // And again for the networking layer, which XMLHttpRequest - and so fetch - calls.
     'Libraries/Network/RCTNetworking': path.join(__dirname, 'js', 'RCTNetworking.webos.js'),
     // TextInput is not a self-import like the others - it branches on Platform.OS inside
