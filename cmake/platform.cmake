@@ -82,7 +82,7 @@ target_compile_reactnative_options(react_webos_platform PRIVATE)
 # SHELL: because CMake DE-DUPLICATES compile options, and cmake/flags.cmake already
 # put a -Wno-error on the directory. Without the prefix this second one is dropped
 # as a duplicate and the earlier position is kept - which is the losing one.
-target_compile_options(react_webos_platform PRIVATE "SHELL:-Wno-error")
+target_compile_options(react_webos_platform PRIVATE "SHELL:-Wno-error" "SHELL:-Wdeprecated-declarations")
 
 # Qt symbols older firmware never exported, compiled ONCE for the whole binary - not per
 # ABI half, because they are ABI-neutral and one definition serves both. Its own target
@@ -214,7 +214,7 @@ target_link_libraries(${TARGET}
 target_compile_reactnative_options(${TARGET} PRIVATE)
     # See the note above react_webos_platform: ours must follow theirs, and needs
     # SHELL: so CMake does not drop it as a duplicate.
-    target_compile_options(${TARGET} PRIVATE "SHELL:-Wno-error")
+    target_compile_options(${TARGET} PRIVATE "SHELL:-Wno-error" "SHELL:-Wdeprecated-declarations")
     target_compile_definitions(${TARGET} PRIVATE RN_WEBOS_HAVE_VIDEO=${_have_video})
 
     # Hidden by default, so that the sealing pass in app/CMakeLists.txt can localise every

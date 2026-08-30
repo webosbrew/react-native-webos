@@ -36,7 +36,11 @@ set(RN_WEBOS_COMPAT_DIR "${CMAKE_CURRENT_LIST_DIR}/../compat" CACHE INTERNAL "")
 # is by version rather than by target - the NDK is 14, a development desktop is often not.
 if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     if (CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14)
-        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=changes-meaning>")
+        # -Wno-, not -Wno-error=. React Native applies -Werror per target, after
+        # anything set on the directory, so -Wno-error= here never decides anything -
+        # and its own targets cannot be given a later flag. A warning turned OFF is
+        # never emitted, so -Werror has nothing to promote and order stops mattering.
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-changes-meaning>")
     else ()
         add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fpermissive>")
         # Six ReactCommon headers write `class RN_EXPORT [[deprecated(...)]] Name`, which
@@ -63,6 +67,25 @@ add_compile_options(
         # warnings say something, they just must not stop the build.
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-unknown-pragmas>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=pragmas>"
+        # These four are OFF, not merely not-an-error, and that distinction is the whole
+        # reason a clean build works. -Wno-error= cannot win here: React Native applies
+        # -Werror per target, which lands after anything set on the directory - ours at
+        # position 65 of the command line, theirs at 77 - and its own targets are not ours
+        # to add a later flag to. But -Werror only promotes warnings that are EMITTED, and
+        # a warning turned off is never emitted, so -Wno- decides the question wherever it
+        # sits. Same trick as -Wno-unknown-pragmas above.
+        #
+        # Every one of them is a diagnostic about React Native's own headers under GCC.
+        # React Native is developed and CI'd with clang, where they do not fire; none is
+        # this port's to fix, and none says anything about this port's code.
+        "$<$<COMPILE_LANGUAGE:CXX>:-Wno-return-local-addr>"     # react/bridging/Base.h
+        "$<$<COMPILE_LANGUAGE:CXX>:-Wno-pessimizing-move>"      # react/bridging/Convert.h
+        "$<$<COMPILE_LANGUAGE:CXX>:-Wno-subobject-linkage>"     # jsinspector-modern
+        "$<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-local-typedefs>"  # glog's logging.h
+        # React Native deprecating its own legacy architecture, in headers this port has to
+        # include. Turned back ON for this port's own targets, after their -Werror, so that
+        # a deprecated QT call here still says so - see cmake/platform.cmake.
+        "$<$<COMPILE_LANGUAGE:CXX>:-Wno-deprecated-declarations>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=return-type>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=sign-compare>"
         # SHELL: stops CMake de-duplicating the two -include flags into one; cstdint is

@@ -42,4 +42,4 @@ target_compile_reactnative_options(react_codegen_rncore PRIVATE)
 # SHELL: because CMake DE-DUPLICATES compile options, and cmake/flags.cmake already
 # put a -Wno-error on the directory. Without the prefix this second one is dropped
 # as a duplicate and the earlier position is kept - which is the losing one.
-target_compile_options(react_codegen_rncore PRIVATE "SHELL:-Wno-error")
+target_compile_options(react_codegen_rncore PRIVATE "SHELL:-Wno-error" "SHELL:-Wdeprecated-declarations")
