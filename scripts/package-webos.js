@@ -17,6 +17,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {spawnSync} = require('child_process');
+const {warnAboutReactNativeInstall} = require('./check-react-native-install');
 
 const PACKAGE_ROOT = path.join(__dirname, '..');
 
@@ -146,6 +147,11 @@ function packageApp(argv) {
         lifecycle = '2',
         dev = false,
     } = argv;
+
+    // Again here rather than only in metro-config: this is the last moment before an ipk
+    // exists, and an ipk built over a duplicated react-native installs fine, launches fine
+    // and shows a blank screen on the television - the worst place to find out.
+    warnAboutReactNativeInstall(process.cwd());
 
     if (!id) fail('--id is required (the webOS application id)');
     if (!title) fail('--title is required');
