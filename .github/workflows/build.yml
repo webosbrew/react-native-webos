@@ -14,7 +14,7 @@
 name: Build
 
 # paths-ignore rather than paths: the native build depends on more than platform/ - it
-# bundles example/index.js to check what a consumer assembles - so listing what matters
+# bundles examples/apps/basic/index.js to check what a consumer assembles - so listing what matters
 # would be a list that quietly goes stale. Listing what cannot matter does not.
 on:
   push:
@@ -214,12 +214,12 @@ jobs:
         run: |
           cmake --build build --target rn-runtime rn-runtime-compat
           node -e "require('./scripts/package-webos.js').packageApp({
-              id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+              id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'examples/apps/basic/index.js',
               runtime: '$PWD/build/runtime', out: '$RUNNER_TEMP/pkg'})" > /dev/null
           webosbrew-ipk-verify -S -d -r '>=2' "$RUNNER_TEMP/pkg"/*.ipk | tee /tmp/out.txt
           grep -q 'All OK' /tmp/out.txt
           node -e "require('./scripts/package-webos.js').packageApp({
-              id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'example/index.js',
+              id: 'org.webosbrew.rn.cicheck', title: 'CI', entry: 'examples/apps/basic/index.js',
               runtime: '$PWD/build/runtime-compat', out: '$RUNNER_TEMP/pkg-compat'})" > /dev/null
           # --releases rather than --half: the sharp check, which half needs what, was
           # already made by rn-example-compat-verify above on the ipk CMake builds, and it

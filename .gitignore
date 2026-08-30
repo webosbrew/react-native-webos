@@ -6,11 +6,11 @@ third-party/*.tgz
 hermes/
 codegen/
 *.ipk
-example/bundle*.js
-example/probe*.js
+examples/*/*/bundle*.js
+examples/*/*/probe*.js
 
 # Metro output used to be written into the source tree by hand and packaged from there,
-# which is how example-official came to ship a bundle sixteen hours older than the
+# which is how the `official` example came to ship a bundle sixteen hours older than the
 # JavaScript it was built from. The build owns bundling now and writes to build/bundle,
 # so there is nothing here to ignore - and nothing here to go stale.
 

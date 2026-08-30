@@ -62,7 +62,7 @@ webos_add_ipk(
 # Metro first, then hermesc. Both outputs are in the build directory, so neither can be
 # left behind by a checkout or go stale between one.
 webos_bundle_js(rn-example-bundle
-        ENTRY "${CMAKE_CURRENT_SOURCE_DIR}/../example/index.js"
+        ENTRY "${CMAKE_CURRENT_SOURCE_DIR}/../examples/apps/basic/index.js"
         OUT_DIR "${CMAKE_BINARY_DIR}/bundle/example")
 add_dependencies(rn-example-ipk rn-example-bundle)
 
@@ -127,24 +127,24 @@ webos_add_ipk(
         # platform that only works under 2 would not know it - so one of the two apps here
         # runs under each, and the difference is exercised rather than assumed.
         LIFECYCLE_VERSION 1
-        ASSETS "${CMAKE_BINARY_DIR}/bundle/example-official/assets"
+        ASSETS "${CMAKE_BINARY_DIR}/bundle/examples/apps/official/assets"
         BUNDLE_LIBS
         "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
         "${CMAKE_BINARY_DIR}/shipped/libatomic.so.1"
         "${RN_WEBOS_HERMES_VM}"
         "$<TARGET_FILE:jsi>"
-        MEDIA "${CMAKE_BINARY_DIR}/bundle/example-official/bundle.webos.js"
-        "${CMAKE_BINARY_DIR}/bundle/example-official/bundle.webos.hbc")
+        MEDIA "${CMAKE_BINARY_DIR}/bundle/examples/apps/official/bundle.webos.js"
+        "${CMAKE_BINARY_DIR}/bundle/examples/apps/official/bundle.webos.hbc")
 
 # This one shipped source until now, and paid 453 ms of parsing for it at every launch.
 webos_bundle_js(rn-official-bundle
-        ENTRY "${CMAKE_CURRENT_SOURCE_DIR}/../example-official/index.js"
-        OUT_DIR "${CMAKE_BINARY_DIR}/bundle/example-official")
+        ENTRY "${CMAKE_CURRENT_SOURCE_DIR}/../examples/apps/official/index.js"
+        OUT_DIR "${CMAKE_BINARY_DIR}/bundle/examples/apps/official")
 add_dependencies(rn-official-ipk rn-official-bundle)
 
 webos_compile_bundle(rn-official-bundle-hbc
-        "${CMAKE_BINARY_DIR}/bundle/example-official/bundle.webos.js"
-        "${CMAKE_BINARY_DIR}/bundle/example-official/bundle.webos.hbc")
+        "${CMAKE_BINARY_DIR}/bundle/examples/apps/official/bundle.webos.js"
+        "${CMAKE_BINARY_DIR}/bundle/examples/apps/official/bundle.webos.hbc")
 if (TARGET rn-official-bundle-hbc)
     add_dependencies(rn-official-bundle-hbc rn-official-bundle)
     add_dependencies(rn-official-ipk rn-official-bundle-hbc)

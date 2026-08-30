@@ -55,7 +55,7 @@ honest ledger of which is which.
 </View>
 ```
 
-That is `example/index.js`, and it draws on a television: three rectangles at 90,470,
+That is `examples/apps/basic/index.js`, and it draws on a television: three rectangles at 90,470,
 620x96, spaced 20 pixels apart.
 
 ```sh
@@ -67,7 +67,7 @@ ares-do -d <tv> screenshot shot.png               # did it draw?
 The build runs Metro itself and writes to `build/bundle/`, the way React Native's own
 Gradle plugin and Xcode build phase do. There is no bundle to build by hand and none in
 the source tree, because one that is built by hand is one that can be packaged stale -
-which is how `example-official` once shipped a bundle sixteen hours out of date and the
+which is how `examples/apps/official` once shipped a bundle sixteen hours out of date and the
 new-app screen's cards quietly stopped answering the remote.
 
 Or serve the bundle from Metro, and edit while it runs:
@@ -78,7 +78,7 @@ ares-do -d <tv> launch org.webosbrew.rn.example \
     -p devServer=<host>:8081 -p fastRefresh=true
 ```
 
-Saving `example/App.js` then changes the television without restarting the app. The entry
+Saving `examples/apps/basic/App.js` then changes the television without restarting the app. The entry
 point is one line for that reason: a module that calls `AppRegistry.registerComponent` is
 not a refresh boundary, and editing it reloads everything.
 
@@ -355,9 +355,12 @@ the real target before believing anything.
 
 ```
 app/            main.cpp            the app shell, packaged as two ipks
-example/                            a TV list - focus, press, text
-example-official/                   React Native's own new-app screen, as a test
-example-rntester/                   React Native's own gallery, 22 components + 40 APIs
+examples/       apps/               whole apps: basic, navigation, official
+                focus/              the remote: nextFocus*, trapFocus*, hasTVPreferredFocus
+                rendering/          blend, blur, border, clip, iso, outline
+                defaults/           what a control looks like unstyled: bare, alert, compare
+                conformance/        surface (RN's public API), rntester (RN's own gallery)
+                text/  media/       richtext; video
 metro-config.js                     the platform's Metro resolution, for apps to use
 qt5/            CMakeLists.txt      the TV's own Qt: upstream headers, firmware symbols
 cmake/          react-native.cmake  where RN is, and its two helper modules

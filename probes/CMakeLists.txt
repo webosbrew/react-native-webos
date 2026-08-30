@@ -59,7 +59,7 @@ add_probe(p5-mounting
         pthread atomic)
 
 # P6: React Native's JavaScript driving React Native's C++ renderer. Everything the
-# hand-written prelude in example/ faked now comes from ReactCommon.
+# hand-written prelude in examples/apps/basic/ faked now comes from ReactCommon.
 add_probe(p6-react-instance
         rrc_root rrc_view
         react_renderer_core react_renderer_graphics react_renderer_debug
