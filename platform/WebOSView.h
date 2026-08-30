@@ -307,6 +307,12 @@ private:
     std::vector<FilterFunction> filters_;
     ColorFilter colorFilter_{{}};
     std::vector<BoxShadow> shadows_;
+    // elevation is not turned into shadows here but in shadowStates(), because Android's
+    // shadow depends on WHERE THE VIEW IS: its light sits above the top of the screen, so
+    // the offset grows with distance down the screen. That position is only settled at
+    // paint time.
+    Float elevation_{};
+    SharedColor elevationShadowColor_;
     std::vector<BackgroundImage> backgroundImages_;
     std::vector<QSGGeometryNode *> gradientNodes_;
     std::vector<WebOSGradientMaterial *> gradientMaterials_;

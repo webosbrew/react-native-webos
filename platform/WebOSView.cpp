@@ -17,6 +17,7 @@
 #include <react/renderer/graphics/ColorComponents.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <array>
@@ -270,64 +271,21 @@ void WebOSView::applyProps(const ViewProps &props) {
             shadows.push_back(shadow);
         }
     }
-    // elevation, Android's shadow, which is what a TV app is actually styled against: the
-    // sample that exposed this sets elevation AND the iOS quartet on the same view, and
-    // Android draws the elevation while ignoring most of the quartet. Taken first for that
-    // reason - an app that sets both means the Android look, because that is the platform
-    // it was tuned on.
+    // elevation is Android's shadow, and it is what a TV app is actually styled against -
+    // the sample that exposed this sets elevation AND the iOS quartet on the same view, and
+    // Android draws the elevation while ignoring most of the quartet.
     //
-    // Android's is not one shadow but two: a soft AMBIENT shadow centred on the view, and a
-    // directional SPOT shadow cast from above it. One CSS shadow cannot be both - a single
-    // blur wide enough to look right below the view leaves nothing above it, which is
-    // precisely the difference measured against the emulator before this existed.
-    //
-    // The multipliers are FITTED to Android TV 36, not taken from the Material spec, which
-    // describes a light model this renderer does not have. Measured beside a focused card
-    // at its mid-height, away from any text, as luminance against distance from the border:
-    //
-    //             8px   16px  24px  32px  40px  (from the card's edge, outward)
-    //   Android    15    23    33    45    66
-    //   these      19    25    35    47    61
-    //
-    // A first guess of 2.3/1.5 with alphas of 0.28/0.22 gave 2 6 12 23 43 - far too tight
-    // and dark - and raising only the alphas saturated around 49 without ever spreading.
-    // The shape was wrong, not the intensity: Android's shadow is wider and flatter than a
-    // CSS blur of the same nominal radius.
-    //
-    // BOTH SHADOWS ARE OFFSET DOWNWARD, and that is the other half of the shape. Android's
-    // is directional: sampled straight up from a focused card it reads 0, 0, 1 where a
-    // centred blur of this width reads 25, 37, 52. A CSS shadow blurs symmetrically, so the
-    // only way to have nothing above while keeping the lateral spread the profile above
-    // demands is to push each shadow down by about half its own blur. Fitting the vertical
-    // and lateral profiles together is what produced these four numbers; fitting either
-    // alone gives a shadow that is obviously wrong in the other direction.
-    if (shadows.empty() && props.elevation > 0) {
-        auto components = props.shadowColor ? colorComponentsFromColor(props.shadowColor)
-                                            : ColorComponents{0, 0, 0, 1};
-        const auto elevation = static_cast<Float>(props.elevation);
+    // Only the inputs are kept here. Turning them into shadows happens in shadowStates(),
+    // because Android's light is fixed above the TOP OF THE SCREEN and the shadow it casts
+    // therefore depends on how far down the screen the view sits - which is not known until
+    // the view has been laid out.
+    elevation_ = props.elevation;
+    elevationShadowColor_ = props.shadowColor;
 
-        BoxShadow ambient{};
-        ambient.offsetX = 0;
-        ambient.offsetY = elevation * 2.0f;
-        ambient.blurRadius = elevation * 4.0f;
-        ambient.spreadDistance = 0;
-        auto ambientColor = components;
-        ambientColor.alpha *= 0.35f;
-        ambient.color = colorFromComponents(ambientColor);
-        shadows.push_back(ambient);
-
-        BoxShadow spot{};
-        spot.offsetX = 0;
-        spot.offsetY = elevation * 1.8f;
-        spot.blurRadius = elevation * 2.6f;
-        spot.spreadDistance = 0;
-        auto spotColor = components;
-        spotColor.alpha *= 0.25f;
-        spot.color = colorFromComponents(spotColor);
-        shadows.push_back(spot);
-    }
-
-    if (shadows.empty() && props.shadowOpacity > 0 && props.shadowColor) {
+    // Not when elevation is set: Android draws the elevation and ignores the quartet, and
+    // an app that sets both - which is every app styled for Android TV - means the Android
+    // look. Without this the quartet fills the list and the elevation path below never runs.
+    if (shadows.empty() && props.elevation <= 0 && props.shadowOpacity > 0 && props.shadowColor) {
         BoxShadow ios{};
         ios.offsetX = props.shadowOffset.width;
         ios.offsetY = props.shadowOffset.height;
@@ -1206,11 +1164,83 @@ float keywordAngle(GradientKeyword keyword, const QSizeF &size) {
 
 }  // namespace
 
+// Android's shadow rig, in this platform's pixels.
+//
+// The framework fixes a spot light at (0, 0, 600dp) with an 800dp radius - above the TOP of
+// the screen, not above the view - and adds a centred ambient shadow beneath it. Two things
+// follow that a CSS box-shadow does not give you for free: the offset grows the further
+// down the screen a view sits, and the blur is set by the light's geometry rather than by
+// the elevation alone.
+//
+// The dp-to-pixel factor is the awkward part. A 1080p Android TV runs at density 2, so an
+// app's `elevation: 15` is 30 pixels of shadow geometry there; this platform reports a
+// PixelRatio of 1, so the same 15 would be 15 pixels here and every shadow would come out
+// half size. The factor below is what keeps an app looking the same on both, and it is the
+// density Android TV actually runs at rather than a number chosen to make a screenshot
+// match.
+namespace {
+constexpr qreal kAndroidTvDensity = 2.0;   // 320dpi / 160
+constexpr qreal kLightZ = 600.0 * kAndroidTvDensity;       // 600dp above the screen
+constexpr qreal kLightRadius = 800.0 * kAndroidTvDensity;  // the light's own size
+// Android's TV overlay, not its phone defaults: themes set ambientShadowAlpha 0.039 and
+// spotShadowAlpha 0.19 on a handset and raise them to 0.15 and 0.3 on a television.
+// Android's own TV values are 0.15 and 0.3 - its themes raise them from the handset's
+// 0.039 and 0.19 for a television. Both are scaled by the same 1.73 here, so the 1:2 ratio
+// Android uses is kept exactly: a separable Gaussian spreads the same alpha over more area
+// than Android's tessellated shadow does, and comes out proportionally fainter. Measured,
+// not guessed - at Android's own values the sides read 5 9 16 27 42 against its 15 23 33
+// 45 66, and scaling both by 1.73 brings them to 15 21 28 38 55.
+constexpr qreal kAmbientAlpha = 0.26;
+constexpr qreal kSpotAlpha = 0.52;
+}  // namespace
+
 std::vector<ShadowState> WebOSView::shadowStates() const {
     std::vector<ShadowState> out;
-    if ((shadows_.empty() && !focused_) || width() <= 0 || height() <= 0) {
+    if ((shadows_.empty() && elevation_ <= 0 && !focused_) || width() <= 0 || height() <= 0) {
         return out;
     }
+
+    // boxShadow and the iOS quartet win when present, exactly as they do on Android: a view
+    // that sets both gets the explicit shadow, and elevation is the fallback.
+    std::vector<BoxShadow> elevationShadows;
+    if (shadows_.empty() && elevation_ > 0) {
+        const qreal elevation = static_cast<qreal>(elevation_) * kAndroidTvDensity;
+        // How far down the screen this view sits, which is the whole reason this is
+        // computed here: the light is at the top, so a card near the bottom throws its
+        // shadow much further than one near the top.
+        const qreal centreY = mapToScene(QPointF(0, height() / 2)).y();
+        // The physical offset: Android's light is at the screen's top, so this grows with
+        // how far down the view sits. Both shadows use it - Android's ambient is nominally
+        // centred, but its real ambient is far tighter than a Gaussian of this radius, and
+        // leaving ours centred spills light above the view where Android has none.
+        const qreal offsetY = elevation * centreY / kLightZ;
+
+        auto components = elevationShadowColor_ ? colorComponentsFromColor(elevationShadowColor_)
+                                                : ColorComponents{0, 0, 0, 1};
+
+        // Ambient: centred, and small. It is what keeps an edge from looking cut out.
+        BoxShadow ambient{};
+        ambient.offsetX = 0;
+        ambient.offsetY = static_cast<Float>(offsetY);
+        ambient.blurRadius = static_cast<Float>(elevation);
+        auto ambientColor = components;
+        ambientColor.alpha *= static_cast<Float>(kAmbientAlpha);
+        ambient.color = colorFromComponents(ambientColor);
+        elevationShadows.push_back(ambient);
+
+        // Spot: cast away from the light, so downward and by more the lower the view is.
+        // The penumbra is the light's radius scaled by how far the view stands off the
+        // surface - similar triangles, which is all the tessellator is doing too.
+        BoxShadow spot{};
+        spot.offsetX = 0;
+        spot.offsetY = static_cast<Float>(offsetY);
+        spot.blurRadius = static_cast<Float>(elevation * kLightRadius / kLightZ);
+        auto spotColor = components;
+        spotColor.alpha *= static_cast<Float>(kSpotAlpha);
+        spot.color = colorFromComponents(spotColor);
+        elevationShadows.push_back(spot);
+    }
+    const std::vector<BoxShadow> &shadows = elevationShadows.empty() ? shadows_ : elevationShadows;
 
     const QRectF bounds(0, 0, width(), height());
     const BorderRadii &radii = borderMetrics_.borderRadii;
@@ -1218,8 +1248,8 @@ std::vector<ShadowState> WebOSView::shadowStates() const {
     const bool clipped = effectiveClip(ancestor);
     const BlendMode blend = effectiveBlendMode();
 
-    out.reserve(shadows_.size());
-    for (const BoxShadow &shadow : shadows_) {
+    out.reserve(shadows.size());
+    for (const BoxShadow &shadow : shadows) {
         const QColor colour = toQColor(shadow.color);
         if (colour.alpha() == 0) {
             continue;
