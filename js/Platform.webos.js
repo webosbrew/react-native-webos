@@ -9,6 +9,10 @@
  *
  * The constants come from the native side eventually; for now they are static, and
  * isTV is the one that matters, since it changes how a good deal of RN's JS behaves.
+ *
+ * Two flags, and the pair is the point: `isTV` is true because this is a ten-foot device
+ * driven by a remote, and `isWebOS` is true for the narrower questions where the make of
+ * the television actually matters. There is no `isTVOS` - see below.
  */
 'use strict';
 
@@ -45,7 +49,25 @@ const Platform = {
     },
 
     // Every webOS device this targets is a television, and RN's JS branches on it.
+    // react-native-tvos reads this too, which is the whole reason its TV components behave
+    // here without being told where they are.
     get isTV() {
+        return true;
+    },
+
+    // Which television. isTV says "this is a ten-foot device, lay out for a remote";
+    // isWebOS says "and it is this one", for the cases where that genuinely differs - a
+    // luna call, an LG-specific key code, a workaround for a Qt version no other platform
+    // has to think about.
+    //
+    // Deliberately NOT isTVOS, even though react-native-tvos defines it and an app ported
+    // from Apple TV may check it. This is not tvOS: answering true would be a lie that
+    // buys a few working branches and then sends the app down a path expecting UIKit
+    // behaviour, Apple's focus engine and Apple's parallax - none of which exist here, and
+    // all of which fail further from the cause than the honest `undefined` does. An app
+    // that really means "TV" wants isTV, which is true; one that means "Apple TV" is
+    // asking something whose right answer is no.
+    get isWebOS() {
         return true;
     },
 

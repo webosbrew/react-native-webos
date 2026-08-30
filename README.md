@@ -194,6 +194,18 @@ is wrong, which copy is the extra one, and the exact `overrides` block to paste.
 rather than refuses - an unusual but correct layout, a monorepo or pnpm, should not be
 stopped from bundling by a guess made from a directory tree.
 
+`Platform` answers two flags here: **`Platform.isTV`** is true, because this is a ten-foot
+device driven by a remote and a great deal of React Native's own JavaScript branches on it,
+and **`Platform.isWebOS`** is true for the narrower questions where the make of the
+television actually matters - a luna call, an LG key code, a Qt-version workaround.
+
+There is deliberately no `Platform.isTVOS`, even though react-native-tvos defines it and an
+app ported from Apple TV may check it. This is not tvOS, and answering true would buy a few
+working branches before sending the app down a path that expects UIKit, Apple's focus
+engine and Apple's parallax - none of which exist here, and all of which fail further from
+the cause than an honest `undefined` does. An app that means "a television" wants `isTV`;
+one that means "an Apple TV" is asking something whose right answer is no.
+
 The JavaScript half of the platform is then a normal dependency. An app needs two files:
 
 ```js
