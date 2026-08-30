@@ -184,6 +184,10 @@ const validAttributes = {
     // nextFocus* take a native view TAG, the way android:nextFocusUp does, not a
     // direction or a coordinate. nextFocusForward is listed by the fork's own config but
     // has no counterpart in the C++ props, so it is accepted here and goes nowhere.
+    // Android's shadow prop. Named here for the same reason as the TV props above: the
+    // view config is static, so anything absent from this map is dropped in JavaScript and
+    // never reaches C++ - which is exactly how it went missing before.
+    elevation: true,
     isTVSelectable: true,
     hasTVPreferredFocus: true,
     tvParallaxProperties: true,

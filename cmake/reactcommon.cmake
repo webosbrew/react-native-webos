@@ -71,6 +71,15 @@ add_react_common_subdir(react/renderer/mapbuffer)
 add_react_common_subdir(react/renderer/telemetry)
 add_react_common_subdir(react/renderer/mounting)
 add_react_common_subdir(react/renderer/components/view)
+# Our HostPlatformViewProps, which adds `elevation`. The header shadows ReactCommon's
+# platform/cxx copy through the include path set above; the definitions have to be
+# compiled somewhere, and that copy is a `using` alias with no .cpp of its own, so its
+# target never had a source file to glob. Added to that target rather than to ours because
+# ViewProps IS this class - every ReactCommon translation unit that parses a view's props
+# needs these symbols, and putting them in the platform layer would make the dependency
+# point the wrong way.
+target_sources(rrc_view PRIVATE
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/reactnative/react/renderer/components/view/HostPlatformViewProps.cpp")
 add_react_common_subdir(react/renderer/components/root)
 add_react_common_subdir(react/renderer/textlayoutmanager)
 add_react_common_subdir(react/renderer/components/text)

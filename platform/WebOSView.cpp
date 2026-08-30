@@ -278,6 +278,55 @@ void WebOSView::applyProps(const ViewProps &props) {
             shadows.push_back(shadow);
         }
     }
+    // elevation, Android's shadow, which is what a TV app is actually styled against: the
+    // sample that exposed this sets elevation AND the iOS quartet on the same view, and
+    // Android draws the elevation while ignoring most of the quartet. Taken first for that
+    // reason - an app that sets both means the Android look, because that is the platform
+    // it was tuned on.
+    //
+    // Android's is not one shadow but two: a soft AMBIENT shadow centred on the view, and a
+    // directional SPOT shadow cast from above it. One CSS shadow cannot be both - a single
+    // blur wide enough to look right below the view leaves nothing above it, which is
+    // precisely the difference measured against the emulator before this existed.
+    //
+    // The multipliers are FITTED to Android TV 36, not taken from the Material spec, which
+    // describes a light model this renderer does not have. Measured beside a focused card
+    // at its mid-height, away from any text, as luminance against distance from the border:
+    //
+    //             8px   16px  24px  32px  40px  (from the card's edge, outward)
+    //   Android    15    23    33    45    66
+    //   these      19    25    35    47    61
+    //
+    // A first guess of 2.3/1.5 with alphas of 0.28/0.22 gave 2 6 12 23 43 - far too tight
+    // and dark - and raising only the alphas saturated around 49 without ever spreading.
+    // The shape was wrong, not the intensity: Android's shadow is wider and flatter than a
+    // CSS blur of the same nominal radius.
+    if (shadows.empty() && props.elevation > 0) {
+        auto components = props.shadowColor ? colorComponentsFromColor(props.shadowColor)
+                                            : ColorComponents{0, 0, 0, 1};
+        const auto elevation = static_cast<Float>(props.elevation);
+
+        BoxShadow ambient{};
+        ambient.offsetX = 0;
+        ambient.offsetY = 0;
+        ambient.blurRadius = elevation * 4.5f;
+        ambient.spreadDistance = 0;
+        auto ambientColor = components;
+        ambientColor.alpha *= 0.35f;
+        ambient.color = colorFromComponents(ambientColor);
+        shadows.push_back(ambient);
+
+        BoxShadow spot{};
+        spot.offsetX = 0;
+        spot.offsetY = elevation * 0.5f;
+        spot.blurRadius = elevation * 3.0f;
+        spot.spreadDistance = 0;
+        auto spotColor = components;
+        spotColor.alpha *= 0.25f;
+        spot.color = colorFromComponents(spotColor);
+        shadows.push_back(spot);
+    }
+
     if (shadows.empty() && props.shadowOpacity > 0 && props.shadowColor) {
         BoxShadow ios{};
         ios.offsetX = props.shadowOffset.width;
