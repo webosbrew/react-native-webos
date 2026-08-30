@@ -32,3 +32,14 @@ target_link_libraries(react_codegen_rncore
         glog
         jsi)
 target_compile_reactnative_options(react_codegen_rncore PRIVATE)
+# After theirs, deliberately. reactnative_FLAGS ends in -Werror and target options are
+# appended in call order, so ours has to come second to win - cmake/flags.cmake's global
+# -Wno-error lands at position 65 of the command line and React Native's -Werror at 77.
+# React Native is developed with clang and compiles clean there; GCC 14 has opinions about
+# its headers - changes-meaning, pessimizing-move, subobject-linkage - that are not this
+# port's to fix and must not stop its build.
+#
+# SHELL: because CMake DE-DUPLICATES compile options, and cmake/flags.cmake already
+# put a -Wno-error on the directory. Without the prefix this second one is dropped
+# as a duplicate and the earlier position is kept - which is the losing one.
+target_compile_options(react_codegen_rncore PRIVATE "SHELL:-Wno-error")

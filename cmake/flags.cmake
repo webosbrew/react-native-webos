@@ -50,6 +50,16 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     endif ()
 endif ()
 
+# SPIKE: react-native-tvos gates its TV props on Apple's TARGET_OS_TV, and does not include
+# TargetConditionals.h - so on any non-Apple build the block is #if 0 and nextFocusUp,
+# hasTVPreferredFocus, trapFocus*, autoFocus and the ScrollView TV props all vanish.
+#
+# Seven files in ReactCommon mention the macro; six are prop plumbing (view and scrollview
+# props, their conversions, TVParallaxProperties) and the seventh is an Objective-C++ .mm
+# this port never compiles. Nothing behind it is Apple-specific - std::optional<float>,
+# bool, Float - so turning it on is safe here even though the name is a lie on webOS.
+add_compile_definitions(TARGET_OS_TV=1)
+
 add_compile_options(
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=class-memaccess>"
