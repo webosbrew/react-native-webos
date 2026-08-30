@@ -220,6 +220,35 @@ QRectF FocusManager::absoluteRect(const WebOSView *view) const {
 }
 
 Tag FocusManager::findFirstFocusable(const QQuickItem *branch) const {
+    // hasTVPreferredFocus first, and it is not a tiebreak. An app that marks the control
+    // a screen should open on has said something reading order cannot express - the
+    // "continue watching" button is rarely the topmost-leftmost thing on the screen. Only
+    // when nothing claims it does reading order decide.
+    //
+    // Two views both claiming it is an app bug, but it must not be a bug that behaves
+    // differently on each mount: views_ is an unordered_map, so "the first one found" is
+    // whatever the hash table happens to hand back. The claimants are ranked by the same
+    // reading order used below, which at least makes the wrong app deterministic.
+    Tag preferred = 0;
+    QPointF preferredOrigin;
+    for (const auto &[tag, view] : views_) {
+        if (!view->hasTVPreferredFocus() || !view->isFocusable()) {
+            continue;
+        }
+        if (branch != nullptr && !isUnder(view, branch)) {
+            continue;
+        }
+        const QRectF rect = absoluteRect(view);
+        if (preferred == 0 || rect.y() < preferredOrigin.y() ||
+            (rect.y() == preferredOrigin.y() && rect.x() < preferredOrigin.x())) {
+            preferred = tag;
+            preferredOrigin = rect.topLeft();
+        }
+    }
+    if (preferred != 0) {
+        return preferred;
+    }
+
     // Topmost, then leftmost: reading order, which is where a viewer expects to start.
     Tag best = 0;
     QPointF bestOrigin;
@@ -501,6 +530,38 @@ bool FocusManager::handleKey(const std::string &key) {
         }
         focus(first);
         return true;
+    }
+
+    // react-native-tvos' explicit focus graph, consulted BEFORE any rectangle is scored.
+    //
+    // Geometry is the default and stays the default - an app that says nothing gets
+    // spatial navigation, which is the only thing that behaves sensibly for a list whose
+    // contents change at runtime. But geometry cannot know that a rail's visual order is
+    // not its focus order, and an app that does know should be able to say so. That is
+    // what nextFocus* is for, and it is why it is read here rather than used as a tiebreak
+    // inside the scoring: an override that only wins when geometry is undecided is not an
+    // override.
+    if (auto *focused = viewForTag(focusedTag_)) {
+        // A trap consumes the key and goes nowhere. Returning true rather than false is
+        // the whole point - false would let an ancestor act on it, which is exactly what
+        // a trap exists to prevent.
+        if (focused->trapsFocusFor(key)) {
+            return true;
+        }
+
+        if (const Tag named = focused->nextFocusFor(key); named != 0) {
+            auto *target = viewForTag(named);
+            // A tag that names nothing mounted, or something not focusable, falls through
+            // to geometry rather than swallowing the key. An app whose target is on a
+            // screen that has not mounted yet should not have a dead remote.
+            if (target != nullptr && target->isFocusable()) {
+                // NOT rememberedInsteadOf: a container's memory of where focus last was
+                // is a guess about intent, and an app naming a tag has stated its intent.
+                // The guess must not overrule the statement.
+                focus(named);
+                return true;
+            }
+        }
     }
 
     const Tag next = findInDirection(key);

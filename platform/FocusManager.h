@@ -2,9 +2,11 @@
  * Which view the remote is pointing at.
  *
  * A television has no pointer: the only way to reach anything is to move a highlight with
- * four arrow keys and activate it with one more. React Native has no focus model for that -
- * `focusable` and `nextFocusDown` are Android's, and react-native-tvos keeps its own - so
- * a webOS platform has to decide two things for itself, and this is where both are decided.
+ * four arrow keys and activate it with one more. React Native's core has no focus model
+ * for that, so a webOS platform has to decide two things for itself, and this is where
+ * both are decided. The vocabulary is not this port's invention: it builds against
+ * react-native-tvos, whose nextFocus*, hasTVPreferredFocus and trapFocus* props an app
+ * written for Apple TV or Android TV already uses.
  *
  * **What can be focused.** A view is focusable when its `accessible` prop is true. That is
  * the cross-platform prop meaning "this is an element a user interacts with", and React
@@ -14,9 +16,12 @@
  *
  * **Where a key goes.** Geometrically, from the focused view's rectangle: candidates that
  * lie in the direction pressed, scored by how far they are along that axis and how far off
- * to the side. This is spatial navigation, the same idea as Android's FocusFinder. The
- * alternative - an explicit nextFocusUp/Down graph - puts the burden on every app, and a
- * list that reorders at runtime gets it wrong.
+ * to the side. This is spatial navigation, the same idea as Android's FocusFinder, and it
+ * is the DEFAULT rather than the only rule: an explicit nextFocusUp/Down graph as the only
+ * mechanism puts the burden on every app and gets a runtime-reordering list wrong, but as
+ * an override it says the one thing geometry cannot work out - that this rail's visual
+ * order is not its focus order. So an app that says nothing is navigable anyway, and an
+ * app that knows better names a tag and is obeyed. handleKey reads the override first.
  *
  * Geometry alone is not quite enough, though. Leaving a rail at its fifth item and coming
  * back should return to the fifth item, not to whichever one happens to be nearest the

@@ -166,6 +166,44 @@ const validAttributes = {
     onPointerCancel: true,
     onPointerOver: true,
     onPointerOut: true,
+
+    // The TV props react-native-tvos adds to BaseViewProps behind Apple's TARGET_OS_TV,
+    // which cmake/flags.cmake defines so the C++ half of them exists. Both halves are
+    // needed and neither is sufficient: js/setup.js declares view configs STATIC, so
+    // nothing ever asks the native side what a <View> accepts, and a prop missing from
+    // this map is dropped in JavaScript before it reaches the shadow tree - silently,
+    // with no warning at all. That is how fadeDuration was a no-op on <Image> until it
+    // was noticed by accident, and it is the failure this list exists to prevent.
+    //
+    // Copied from the fork's Libraries/NativeComponent/TVViewConfig.js rather than
+    // imported from it, because stock react-native does not ship that module and Metro
+    // resolves imports when it bundles: importing it would turn a missing TV feature into
+    // a bundle that does not build for anyone still on stock react-native. Listing a prop
+    // the native side does not parse costs nothing - C++ ignores what it does not know.
+    //
+    // nextFocus* take a native view TAG, the way android:nextFocusUp does, not a
+    // direction or a coordinate. nextFocusForward is listed by the fork's own config but
+    // has no counterpart in the C++ props, so it is accepted here and goes nowhere.
+    isTVSelectable: true,
+    hasTVPreferredFocus: true,
+    tvParallaxProperties: true,
+    tvFocusable: true,
+    destinations: true,
+    enabled: true,
+    autoFocus: true,
+    safePadding: true,
+    focusable: true,
+    nextFocusDown: true,
+    nextFocusForward: true,
+    nextFocusLeft: true,
+    nextFocusRight: true,
+    nextFocusUp: true,
+    trapFocusLeft: true,
+    trapFocusRight: true,
+    trapFocusDown: true,
+    trapFocusUp: true,
+    scrollSnapAlign: true,
+    scrollSnapOffset: true,
 };
 
 const PlatformBaseViewConfig: PartialViewConfigWithoutName = {

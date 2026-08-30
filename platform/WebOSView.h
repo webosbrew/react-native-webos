@@ -81,6 +81,17 @@ public:
     // isVisible() accounts for ancestors, so hiding a screen hides everything in it.
     bool isFocusable() const { return focusable_ && isVisible(); }
     bool focusIsModal() const { return focusIsModal_; }
+
+    // react-native-tvos' explicit focus graph, asked for by the arrow key KeyInput names
+    // ("ArrowUp" and the rest). nextFocusFor returns a native view TAG - the same thing
+    // android:nextFocusUp holds, not a direction or a coordinate - and 0 for "not set",
+    // which is what lets geometry stay in charge unless an app says otherwise.
+    Tag nextFocusFor(const std::string &arrowKey) const;
+    // trapFocus* on this view: the key is consumed and focus does not leave. A rail that
+    // must not be escaped sideways says so here rather than by arranging its geometry.
+    bool trapsFocusFor(const std::string &arrowKey) const;
+    // Where focus should start when a screen has just appeared and nothing holds it.
+    bool hasTVPreferredFocus() const { return hasTVPreferredFocus_; }
     const QString &accessibilityLabel() const { return accessibilityLabel_; }
     const QString &testId() const { return testId_; }
 
@@ -277,6 +288,16 @@ private:
     QString accessibilityLabel_;
     QString testId_;
     bool focusable_{false};
+    // 0 is "not set": Fabric tags start at 1, so no real view can be mistaken for absent.
+    Tag nextFocusUp_{};
+    Tag nextFocusDown_{};
+    Tag nextFocusLeft_{};
+    Tag nextFocusRight_{};
+    bool trapFocusUp_{false};
+    bool trapFocusDown_{false};
+    bool trapFocusLeft_{false};
+    bool trapFocusRight_{false};
+    bool hasTVPreferredFocus_{false};
     bool focused_{false};
     bool nodeWasRebuilt_{false};
     // Held rather than found by walking the root's children: which child is which depends
