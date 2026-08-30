@@ -120,14 +120,30 @@ jobs:
       # The long one. Two builds - host compilers, then the armv7 VM - and the key covers
       # everything that decides what comes out: the script, the patches applied to Hermes,
       # and the lockfile that pins which Hermes.
+      #
+      # hermes/src is cached with them, and leaving it out is what made every run after the
+      # first one red. build-hermes.sh clones the pinned tag into hermes/src and patches it
+      # there, so a cache hit - which skips that script entirely - left the checkout absent
+      # while the build output was present. It is not only the build that needs the source:
+      # cmake/hermes.cmake points hermes-engine::hermesvm's include directories at
+      # hermes/src/API, /API/jsi, /public and /include, and ReactCommon compiles against
+      # them, so a restored build with no source fails at generate time in four of React
+      # Native's own CMakeLists at once. The key covers the checkout too - the tag comes
+      # from the lockfile's react-native, the patches are hashed - so the source and the
+      # build it produced are cached as the single artefact they actually are.
+      #
+      # The v2 in the key is deliberate: the paths changed but nothing else did, and
+      # without it a run would restore last week's entry, which has no hermes/src in it,
+      # and fail exactly as before.
       - name: Restore Hermes
         id: hermes-cache
         uses: actions/cache/restore@v4
         with:
           path: |
+            hermes/src
             hermes/build-webos
             hermes/build-host
-          key: hermes-${{ env.NDK_TAG }}-${{ steps.tools.outputs.clang }}-${{ hashFiles('scripts/build-hermes.sh', 'patches/hermes-*.patch', 'package-lock.json') }}
+          key: hermes-v2-${{ env.NDK_TAG }}-${{ steps.tools.outputs.clang }}-${{ hashFiles('scripts/build-hermes.sh', 'patches/hermes-*.patch', 'package-lock.json') }}
       - name: Build Hermes for armv7
         if: steps.hermes-cache.outputs.cache-hit != 'true'
         run: npm run hermes
@@ -135,6 +151,7 @@ jobs:
         if: steps.hermes-cache.outputs.cache-hit != 'true'
         with:
           path: |
+            hermes/src
             hermes/build-webos
             hermes/build-host
           key: ${{ steps.hermes-cache.outputs.cache-primary-key }}

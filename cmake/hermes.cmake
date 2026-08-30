@@ -23,6 +23,23 @@ if (NOT EXISTS "${HERMES_BUILD_DIR}/lib/libhermesvm.so")
             "Run:  npm run hermes\n")
 endif ()
 
+# The source is checked as explicitly as the build, because the two can be present
+# separately and the failure when they are is unreadable. Nothing below reads
+# HERMES_SRC_DIR at configure time - it only goes into an imported target's include
+# directories - and a directory that does not exist there is not an error until the
+# generate step, which then reports it once per consumer - six times in the cross build,
+# four of them inside React Native's own CMakeLists - as "the installation package was
+# faulty and references files it does not provide", naming Hermes rather than the checkout
+# nobody made. build.yml cached the build output without the source on the strength of
+# that message and stayed red for four commits.
+if (NOT EXISTS "${HERMES_SRC_DIR}/API/jsi")
+    message(FATAL_ERROR
+            "No Hermes checkout at ${HERMES_SRC_DIR}.\n"
+            "The build in ${HERMES_BUILD_DIR} is not enough on its own: ReactCommon "
+            "compiles against Hermes' headers, which live in the source tree.\n"
+            "Run:  npm run hermes\n")
+endif ()
+
 # Hermes compiles itself with a set of HERMESVM_* macros - which GC, whether the heap is
 # contiguous, the segment size - and several of them change the layout of the very structs
 # a consumer passes in, RuntimeConfig and GCConfig among them. Compiling against the
