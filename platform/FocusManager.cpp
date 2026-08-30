@@ -336,6 +336,18 @@ Tag FocusManager::findInDirection(const std::string &key) const {
     return best;
 }
 
+WebOSView *FocusManager::trappingAncestor(WebOSView *from, const std::string &key) const {
+    // Innermost first, so a row inside a trapping page is the one that answers for a key
+    // the row itself traps. `from` is included: a view may trap on its own account.
+    for (QQuickItem *walk = from; walk != nullptr; walk = walk->parentItem()) {
+        auto *view = dynamic_cast<WebOSView *>(walk);
+        if (view != nullptr && view->trapsFocusFor(key)) {
+            return view;
+        }
+    }
+    return nullptr;
+}
+
 Tag FocusManager::rememberedInsteadOf(Tag tag) const {
     auto *view = viewForTag(tag);
     if (view == nullptr) {
@@ -542,13 +554,6 @@ bool FocusManager::handleKey(const std::string &key) {
     // inside the scoring: an override that only wins when geometry is undecided is not an
     // override.
     if (auto *focused = viewForTag(focusedTag_)) {
-        // A trap consumes the key and goes nowhere. Returning true rather than false is
-        // the whole point - false would let an ancestor act on it, which is exactly what
-        // a trap exists to prevent.
-        if (focused->trapsFocusFor(key)) {
-            return true;
-        }
-
         if (const Tag named = focused->nextFocusFor(key); named != 0) {
             auto *target = viewForTag(named);
             // A tag that names nothing mounted, or something not focusable, falls through
@@ -558,6 +563,11 @@ bool FocusManager::handleKey(const std::string &key) {
                 // NOT rememberedInsteadOf: a container's memory of where focus last was
                 // is a guess about intent, and an app naming a tag has stated its intent.
                 // The guess must not overrule the statement.
+                //
+                // A trap does not stop this either, and the order is deliberate: naming a
+                // target outside a container that traps in the same direction is a
+                // contradiction only the app could have written, and the specific
+                // statement beats the general one.
                 focus(named);
                 return true;
             }
@@ -569,6 +579,23 @@ bool FocusManager::handleKey(const std::string &key) {
         // Nothing that way. Not consumed, so that a container above could act on it.
         return false;
     }
+
+    // A trap keeps focus inside a CONTAINER, which is why it is checked here against the
+    // candidate rather than on the focused view before one exists. trapFocusRight is a
+    // statement a row makes about itself - "the remote does not leave me sideways" - and
+    // the view actually holding focus is one of its buttons, which knows nothing about it.
+    // Checking only the focused view would have made the prop work solely when a trapping
+    // view held focus directly, which for every real use is never.
+    //
+    // Consumed rather than declined, and that is the whole point: returning false would
+    // let a container further up act on the key, which is exactly what a trap prevents.
+    if (auto *focused = viewForTag(focusedTag_)) {
+        if (auto *barrier = trappingAncestor(focused, key);
+            barrier != nullptr && !isUnder(viewForTag(next), barrier)) {
+            return true;
+        }
+    }
+
     focus(rememberedInsteadOf(next));
     return true;
 }

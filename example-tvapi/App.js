@@ -69,12 +69,20 @@ export default function App() {
       </View>
 
       <Text style={{color: '#b3b3b3', fontSize: 27, marginBottom: 12}}>
-        right from “first” must skip “second” and land on “third” — nextFocusRight
+        right from “first” skips “second” and lands on “third” — nextFocusRight.
+        right from “third” stays put — trapFocusRight on the row.
       </Text>
       <View style={{flexDirection: 'row', marginBottom: 8}}>
-        {button('first', {nextFocusRight: thirdTag ?? undefined})}
-        {button('second', {})}
-        {button('third', {ref: thirdRef})}
+        {/* The trap is on the ROW, not on any button in it - which is the whole point:
+            a container says the remote does not leave it sideways, and the button holding
+            focus knows nothing about that. "outside" sits beyond the row and is reachable
+            by geometry, so if it ever lights up the trap is not working. */}
+        <View style={{flexDirection: 'row'}} trapFocusRight>
+          {button('first', {nextFocusRight: thirdTag ?? undefined})}
+          {button('second', {})}
+          {button('third', {ref: thirdRef})}
+        </View>
+        {button('outside', {})}
       </View>
       <Text style={{color: '#ffffff', fontSize: 24, marginBottom: 30}}>
         focus is on: {landedOn}

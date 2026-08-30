@@ -92,6 +92,9 @@ private:
     // buried under the one being looked at.
     Tag findFirstFocusable(const QQuickItem *branch = nullptr) const;
     Tag findInDirection(const std::string &key) const;
+    // The innermost view at or above `from` that declares trapFocus<direction>. Focus may
+    // not leave it in that direction. Null when nothing traps.
+    WebOSView *trappingAncestor(WebOSView *from, const std::string &key) const;
     QQuickItem *rootItem_{nullptr};
     // If `tag` sits inside a container that remembers a different child, that child.
     Tag rememberedInsteadOf(Tag tag) const;
