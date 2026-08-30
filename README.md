@@ -130,8 +130,63 @@ So an app needs an `.npmrc` beside its package.json:
 with `GITHUB_TOKEN` a personal access token carrying `read:packages`. Then:
 
 ```sh
-npm install @webosbrew/react-native-webos
+npm install '@webosbrew/react-native-webos'
 ```
+
+**React Native has to be react-native-tvos**, installed under the `react-native` name:
+
+```json
+{
+  "dependencies": {
+    "react-native": "npm:react-native-tvos@0.86.2-0"
+  }
+}
+```
+
+This is the fork's own documented usage, and it is an alias rather than a rename: every
+`react-native/Libraries/...` import, every Metro redirect and every CMake path keeps
+working, because what lands in `node_modules/react-native` really is called that.
+
+It is not optional, and it is not a preference. The TV props an app writes on a
+television - `nextFocusUp` and its three siblings, `hasTVPreferredFocus`, `trapFocus*`,
+`isTVSelectable`, and the ScrollView focus-scroll props - live on the fork's copy of
+ReactCommon's prop structs and nowhere else. Without them this platform's native half does
+not compile, so `peerDependencies` names the fork exactly: an install against stock
+react-native is refused with ERESOLVE rather than accepted and then failing at build time.
+
+The version is pinned rather than ranged on purpose. Every release the fork publishes is a
+semver prerelease (`-0`, `-1`, `-0rc3`), which no caret or `>=` range matches in a way
+anyone can predict from reading it; and the version decides which Hermes this port builds,
+because the bytecode the prebuilt compiler emits and the bytecode the VM reads have to be
+the same.
+
+One more entry is needed, and leaving it out breaks the app at runtime rather than at
+install:
+
+```json
+{
+  "overrides": {
+    "react-native": "npm:react-native-tvos@0.86.2-0",
+    "@react-native-tvos/virtualized-lists": {
+      "react-native": "npm:react-native-tvos@0.86.2-0"
+    }
+  }
+}
+```
+
+The fork's own `@react-native-tvos/virtualized-lists` peer-depends on **stock**
+`react-native@0.86.2`, which the fork installed above can never satisfy - a prerelease does
+not match a plain version. npm resolves that the way it resolves any unsatisfiable peer: it
+installs a second, stock react-native nested inside the first. Both copies then load, and
+React Native's view-config registry exists twice - `<Text>` registers `RCTText` into one
+copy while the renderer looks it up in the other, and the app dies on its first line of
+text with "View config getter callback for component `RCTText` must be a function
+(received `undefined`)". Nothing in that message points at a duplicated package.
+
+The override is what keeps there being one react-native. After changing it, delete
+`node_modules` and `package-lock.json` and install again - npm does not prune a nested copy
+it has already placed, so an incremental install will leave the problem in place and the
+error with it.
 
 The JavaScript half of the platform is then a normal dependency. An app needs two files:
 
