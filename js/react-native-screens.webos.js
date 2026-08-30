@@ -55,7 +55,112 @@ export const Screen = React.forwardRef(function Screen(
     );
 });
 
-export const ScreenStack = ScreenContainer;
-export const ScreenStackHeaderConfig = () => null;
+// The native stack, which turned out to need far less than its name suggests.
+//
+// createNativeStackNavigator exists to hand each screen to a platform navigator -
+// UINavigationController, a Fragment - and on a television none of what that buys is
+// wanted: there is no swipe-back gesture, no system navigation bar, no OS transition. What
+// @react-navigation/native-stack actually asks of the package is a container that stacks
+// its children, a per-screen wrapper that reports when it appears and disappears, and a set
+// of header slots that a TV app replaces with its own chrome anyway.
+//
+// All of that is <View>s and lifecycle, so it lives here rather than in C++. If the
+// transitions ever need to be more than an instant cut, THAT is the point to give
+// ScreenStackItem a real component with the scene graph behind it.
 
-export default {enableScreens, screensEnabled, enableFreeze, ScreenContainer, Screen};
+// Read, not called: NativeStackView does
+//     'usesNewAndroidHeaderHeightImplementation' in compatibilityFlags
+// and `in` on undefined is a TypeError - which is exactly how this package's absence used
+// to surface, as "right operand of 'in' is not an object" from inside SceneView, naming
+// nothing that was actually missing.
+export const compatibilityFlags = {};
+
+export const ScreenStack = React.forwardRef(function ScreenStack({children, ...rest}, ref) {
+    // Children arrive in stack order, and later siblings paint over earlier ones, so
+    // nothing has to be reordered - the top of the stack is already on top.
+    return <View ref={ref} {...rest}>{children}</View>;
+});
+
+export const ScreenStackItem = React.forwardRef(function ScreenStackItem(
+    {
+        children,
+        style,
+        activityState,
+        screenId,
+        onAppear,
+        onDisappear,
+        onDismissed,
+        onHeaderBackButtonClicked,
+        headerConfig,
+        shouldFreeze,
+        ...rest
+    },
+    ref,
+) {
+    const active = activityState !== 0;
+    const wasActive = React.useRef(false);
+
+    // The navigator waits on these: it settles its transition state when a screen says it
+    // has appeared, and reports a pop through onDismissed. Nothing here animates, so they
+    // fire as soon as the screen is mounted and active - an instant transition is still a
+    // transition, and a navigator left waiting for a callback that never comes is a screen
+    // that never becomes interactive.
+    React.useEffect(() => {
+        if (active && !wasActive.current) {
+            wasActive.current = true;
+            onAppear?.({nativeEvent: {}});
+        } else if (!active && wasActive.current) {
+            wasActive.current = false;
+            onDisappear?.({nativeEvent: {}});
+        }
+    }, [active, onAppear, onDisappear]);
+
+    React.useEffect(() => {
+        return () => {
+            // Unmounting IS the dismissal here: there is no native container to outlive
+            // the React tree and report it separately.
+            onDismissed?.({nativeEvent: {dismissCount: 1}});
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    return (
+        <View
+            ref={ref}
+            style={[style, !active && {display: 'none'}]}
+            pointerEvents={active ? undefined : 'none'}
+            {...rest}>
+            {active ? children : null}
+        </View>
+    );
+});
+
+// Header slots. A television app draws its own chrome - there is no back button to press
+// and no title bar the viewer can reach - so these render their children where they have
+// any and nothing where they do not, rather than pretending to a native header.
+const passthrough = name =>
+    Object.assign(
+        function HeaderSlot({children}) {
+            return children ?? null;
+        },
+        {displayName: name},
+    );
+
+export const ScreenStackHeaderConfig = () => null;
+export const ScreenStackHeaderCenterView = passthrough('ScreenStackHeaderCenterView');
+export const ScreenStackHeaderLeftView = passthrough('ScreenStackHeaderLeftView');
+export const ScreenStackHeaderRightView = passthrough('ScreenStackHeaderRightView');
+export const ScreenStackHeaderSearchBarView = passthrough('ScreenStackHeaderSearchBarView');
+export const ScreenStackHeaderBackButtonImage = () => null;
+export const ScreenStackHeaderSubview = passthrough('ScreenStackHeaderSubview');
+
+export default {
+    enableScreens,
+    screensEnabled,
+    enableFreeze,
+    compatibilityFlags,
+    ScreenContainer,
+    Screen,
+    ScreenStack,
+    ScreenStackItem,
+};
