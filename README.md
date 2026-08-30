@@ -188,6 +188,12 @@ The override is what keeps there being one react-native. After changing it, dele
 it has already placed, so an incremental install will leave the problem in place and the
 error with it.
 
+You do not have to remember any of this. `withWebOS` checks the installed tree every time
+Metro starts, and the packager checks again before it writes an ipk; either will print what
+is wrong, which copy is the extra one, and the exact `overrides` block to paste. It warns
+rather than refuses - an unusual but correct layout, a monorepo or pnpm, should not be
+stopped from bundling by a guess made from a directory tree.
+
 The JavaScript half of the platform is then a normal dependency. An app needs two files:
 
 ```js

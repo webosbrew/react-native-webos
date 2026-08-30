@@ -16,6 +16,7 @@
 //     module.exports = withWebOS(getDefaultConfig(__dirname));
 //
 const path = require('path');
+const {warnAboutReactNativeInstall} = require('./scripts/check-react-native-install');
 
 // React Native module path (as imported) -> our implementation.
 const PLATFORM_MODULES = {
@@ -101,6 +102,14 @@ const PLATFORM_PACKAGES = {
 // An existing `resolveRequest` is kept and called for anything this does not answer, so
 // a project that already has one does not lose it.
 function withWebOS(config = {}) {
+    // Here because it is the earliest thing a consumer runs, and because both problems it
+    // reports are silent: two React Natives kill the app on its first <Text> with a message
+    // that names nothing wrong, and stock react-native accepts the TV props and ignores
+    // them. Warns, never throws - a monorepo or a pnpm layout can look unusual from a
+    // directory tree and still be perfectly correct, and refusing to bundle over that would
+    // be worse than the thing it guards against.
+    warnAboutReactNativeInstall(config.projectRoot || process.cwd());
+
     const resolver = config.resolver || {};
     const inner = resolver.resolveRequest;
 
