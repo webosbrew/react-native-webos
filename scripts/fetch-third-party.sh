@@ -73,12 +73,9 @@ cp "$tp/fmt/CMakeLists.txt" "$src/fmt/"
 tar xzf "$out/fast_float.tgz" -C "$src" && mv "$src/fast_float-$ff_version" "$src/fast_float"
 cp "$tp/fast_float/CMakeLists.txt" "$src/fast_float/"
 
-# RN compiles with -Werror, calibrated for clang. Every module includes this file itself,
-# so overriding the function from a parent scope does not stick.
-flags="$rn/ReactCommon/cmake-utils/react-native-flags.cmake"
-if grep -q '^\s*-Werror$' "$flags"; then
-    sed -i '/^\s*-Werror$/d' "$flags"
-    echo "patched out -Werror in $flags"
-fi
+# React Native's -Werror, which npm's `prepare` hook also takes out after every install.
+# Kept here too because this script is what a checkout runs first, and because it is
+# idempotent - see scripts/patch-react-native.sh for why it has to be done to the file.
+bash "$(dirname "$0")/patch-react-native.sh"
 
 echo "third-party sources ready in $src"

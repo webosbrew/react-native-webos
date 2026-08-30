@@ -53,7 +53,6 @@ function(rn_webos_seal_half OUT_VAR NAME ABI LAYER ENTRY)
             # fails on every one of them.
             -fno-gnu-unique)
     target_compile_reactnative_options(${NAME}-entry PRIVATE)
-    target_compile_options(${NAME}-entry PRIVATE "SHELL:-Wno-error" "SHELL:-Wdeprecated-declarations")
 
     set(_merged "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.merged.o")
     set(_sealed "${CMAKE_CURRENT_BINARY_DIR}/${NAME}.sealed.o")

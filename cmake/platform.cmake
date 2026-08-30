@@ -72,17 +72,6 @@ target_link_libraries(react_webos_platform
         glog)
 
 target_compile_reactnative_options(react_webos_platform PRIVATE)
-# After theirs, deliberately. reactnative_FLAGS ends in -Werror and target options are
-# appended in call order, so ours has to come second to win - cmake/flags.cmake's global
-# -Wno-error lands at position 65 of the command line and React Native's -Werror at 77.
-# React Native is developed with clang and compiles clean there; GCC 14 has opinions about
-# its headers - changes-meaning, pessimizing-move, subobject-linkage - that are not this
-# port's to fix and must not stop its build.
-#
-# SHELL: because CMake DE-DUPLICATES compile options, and cmake/flags.cmake already
-# put a -Wno-error on the directory. Without the prefix this second one is dropped
-# as a duplicate and the earlier position is kept - which is the losing one.
-target_compile_options(react_webos_platform PRIVATE "SHELL:-Wno-error" "SHELL:-Wdeprecated-declarations")
 
 # Qt symbols older firmware never exported, compiled ONCE for the whole binary - not per
 # ABI half, because they are ABI-neutral and one definition serves both. Its own target
@@ -212,9 +201,6 @@ target_link_libraries(${TARGET}
         glog)
 
 target_compile_reactnative_options(${TARGET} PRIVATE)
-    # See the note above react_webos_platform: ours must follow theirs, and needs
-    # SHELL: so CMake does not drop it as a duplicate.
-    target_compile_options(${TARGET} PRIVATE "SHELL:-Wno-error" "SHELL:-Wdeprecated-declarations")
     target_compile_definitions(${TARGET} PRIVATE RN_WEBOS_HAVE_VIDEO=${_have_video})
 
     # Hidden by default, so that the sealing pass in app/CMakeLists.txt can localise every

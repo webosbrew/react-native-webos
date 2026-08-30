@@ -23,6 +23,7 @@
     "docs/PORTING.md"
   ],
   "scripts": {
+    "prepare": "bash scripts/patch-react-native.sh",
     "third-party": "bash scripts/fetch-third-party.sh",
     "hermes": "bash scripts/build-hermes.sh",
     "codegen": "node scripts/run-codegen.js"
