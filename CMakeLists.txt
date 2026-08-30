@@ -102,9 +102,13 @@ include(Runtime)
 
 if (RN_WEBOS_HOST)
     # No app/, because an ipk is a television's idea and ares-package is not on a desktop.
-    # No tests/ or probes/ either: both are about what a TV does, and both link things
-    # this build deliberately does not have.
+    # No tests/ either: they are about what a TV does and link things this build does not
+    # have. probes/ is included, but it adds only the ones that are not about a television -
+    # see the guard there. A probe that checks how React Native parses props is answering
+    # the same question on either machine, and the host is the machine where it can be RUN:
+    # the cross build can compile an armv7 probe but a runner cannot execute it.
     add_subdirectory(host)
+    add_subdirectory(probes)
 else ()
     add_subdirectory(app)
 

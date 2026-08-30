@@ -14,6 +14,11 @@ function(add_probe name)
     target_link_libraries(${name} PRIVATE ${ARGN})
 endfunction()
 
+# Everything from here to the host-safe probes below is about a television - a shipped
+# libstdc++, Hermes on armv7, the mounting layer against real Qt - and either links what a
+# desktop build does not have or proves nothing when run on one.
+if (NOT RN_WEBOS_HOST)
+
 # P1: C++20 with a shipped libstdc++. Needs nothing from React Native.
 add_probe(p1-cxx20 pthread)
 
@@ -93,3 +98,20 @@ target_link_options(p7-hermes-crash PRIVATE -rdynamic)
 # Same reason: the terminate handler prints a backtrace, and -rdynamic keeps the names.
 target_link_options(p6-react-instance PRIVATE -rdynamic)
 
+endif ()
+
+# P8: the TV focus props survive parsing into ViewProps. Small on purpose - it needs the
+# view component descriptor and nothing else - and it ASSERTS, because the failure it
+# guards against (TARGET_OS_TV undefined, or a react-native without the fork) produces no
+# error of its own, only props that quietly do not exist.
+add_probe(p8-tv-focus
+        rrc_root rrc_view
+        react_renderer_core react_renderer_graphics react_renderer_debug
+        react_renderer_attributedstring react_renderer_mounting
+        react_renderer_componentregistry react_renderer_telemetry
+        react_utils react_debug react_featureflags react_timing
+        yogacore folly_runtime glog double-conversion fmt fast_float
+        jsi reactperflogger logger
+        jsinspector jsinspector_tracing jsinspector_cdp jsinspector_network
+        oscompat rrc_legacyviewmanagerinterop
+        pthread atomic)
