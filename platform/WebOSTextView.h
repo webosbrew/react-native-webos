@@ -15,11 +15,13 @@
 #include "WebOSView.h"
 
 #include "WebOSImageMaterial.h"
+#include "WebOSBlurPass.h"
 
 #include <QtQuick/QSGGeometryNode>
 
 #include <memory>
 
+#include <QtGui/QImage>
 #include <QtGui/QTextLayout>
 
 #include <react/renderer/attributedstring/AttributedString.h>
@@ -57,6 +59,26 @@ private:
     // simple node's material has nowhere to put a mask.
     QSGGeometryNode *textureNode_{nullptr};
     WebOSImageMaterial *material_{nullptr};
+
+    // textShadow*, as its own node UNDER the glyphs.
+    //
+    // It cannot be part of the glyph image: the shadow is blurred and the text on top of it
+    // is not, and one texture cannot be both. It cannot be a QTextCharFormat either - Qt
+    // has no shadow there - so the layout is painted a second time, recoloured, blurred by
+    // the same separable pass <Image blurRadius> uses, and drawn beneath.
+    //
+    // The shadow reaches OUTSIDE the item: an offset of 2 with a radius of 12 lands twelve
+    // pixels past every edge, and a texture the size of the item would cut it off square.
+    // Hence a padded image and a node whose geometry is the padded rectangle.
+    QSGGeometryNode *shadowNode_{nullptr};
+    WebOSImageMaterial *shadowMaterial_{nullptr};
+    WebOSBlurPass shadowBlur_;
+    QColor textShadowColor_{Qt::transparent};
+    QPointF textShadowOffset_;
+    qreal textShadowRadius_{0};
+    int shadowPadding_{0};
+    // Handed from the raster block to the node block below it, both inside updatePaintNode.
+    QImage shadowImageForUpload_;
 };
 
 }  // namespace facebook::react::webos

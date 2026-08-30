@@ -10,6 +10,7 @@
 #include <QtQuick/QQuickWindow>
 #include <QtQuick/QSGSimpleTextureNode>
 
+#include <cmath>
 #include <memory>
 
 namespace facebook::react::webos {
@@ -75,6 +76,8 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
     if (nodeWasRebuilt()) {
         textureNode_ = nullptr;
         material_ = nullptr;
+        shadowNode_ = nullptr;
+        shadowMaterial_ = nullptr;
     }
 
     const bool hasText = !attributedString_.isEmpty() && width() > 0 && height() > 0;
@@ -121,6 +124,56 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
         layout.draw(&painter, QPointF(0, 0));
         painter.end();
 
+        // The shadow, from the SAME layout - a second QTextLayout could wrap differently
+        // and the shadow would then be under text that is not there.
+        //
+        // textShadowRadius is a blur radius on both platforms that define it, so it goes
+        // to the blur pass unchanged; the padding is what keeps the result from being cut
+        // off at the item's edge.
+        textShadowColor_ = Qt::transparent;
+        textShadowRadius_ = 0;
+        textShadowOffset_ = QPointF();
+        shadowPadding_ = 0;
+        if (attributes.textShadowColor) {
+            const auto shadow = colorComponentsFromColor(attributes.textShadowColor);
+            const qreal radius = std::isnan(attributes.textShadowRadius)
+                                         ? 0.0
+                                         : static_cast<qreal>(attributes.textShadowRadius);
+            const QPointF offset =
+                    attributes.textShadowOffset
+                            ? QPointF(attributes.textShadowOffset->width,
+                                      attributes.textShadowOffset->height)
+                            : QPointF();
+            if (shadow.alpha > 0) {
+                textShadowColor_ = QColor::fromRgbF(shadow.red, shadow.green, shadow.blue,
+                                                    shadow.alpha);
+                textShadowRadius_ = radius;
+                textShadowOffset_ = offset;
+                shadowPadding_ = static_cast<int>(std::ceil(
+                        radius * 2 + std::max(std::abs(offset.x()), std::abs(offset.y()))));
+            }
+        }
+
+        if (textShadowColor_.alpha() > 0) {
+            QImage shadowImage(static_cast<int>(width()) + shadowPadding_ * 2,
+                               static_cast<int>(height()) + shadowPadding_ * 2,
+                               QImage::Format_ARGB32_Premultiplied);
+            shadowImage.fill(Qt::transparent);
+            QPainter shadowPainter(&shadowImage);
+            shadowPainter.setRenderHint(QPainter::Antialiasing, true);
+            shadowPainter.setRenderHint(QPainter::TextAntialiasing, true);
+            layout.draw(&shadowPainter, QPointF(shadowPadding_, shadowPadding_));
+            // Recoloured in one composition rather than by walking pixels: SourceIn keeps
+            // the glyph coverage and replaces the colour, which is exactly what a shadow
+            // of this text is.
+            shadowPainter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            shadowPainter.fillRect(shadowImage.rect(), textShadowColor_);
+            shadowPainter.end();
+            shadowImageForUpload_ = shadowImage;
+        } else {
+            shadowImageForUpload_ = QImage();
+        }
+
         // onTextLayout, from the layout that was just painted rather than a second one -
         // the two could disagree about wrapping, and a component that positions itself from
         // these numbers would then be positioning against something invisible.
@@ -135,6 +188,62 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
         material_->setOwnedTexture(window()->createTextureFromImage(image));
         material_->setTexture(material_->ownedTexture());
         textDirty_ = false;
+    }
+
+    // The shadow node, kept in step with the glyph node above it. Created only when there
+    // is a shadow to draw, and torn down when a prop change removes one, so an app that
+    // never sets textShadow pays nothing.
+    if (textShadowColor_.alpha() > 0) {
+        if (shadowNode_ == nullptr) {
+            shadowNode_ = new QSGGeometryNode();
+            auto *geometry = new QSGGeometry(maskedAttributes(), 4);
+            geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
+            shadowNode_->setGeometry(geometry);
+            shadowNode_->setFlag(QSGNode::OwnsGeometry, true);
+            shadowMaterial_ = new WebOSImageMaterial();
+            shadowNode_->setMaterial(shadowMaterial_);
+            shadowNode_->setFlag(QSGNode::OwnsMaterial, true);
+            insertContentNode(root, shadowNode_);
+        }
+        // BEFORE the glyphs, every frame: insertContentNode appends, and a shadow drawn
+        // after the text it belongs to would sit on top of it.
+        if (shadowNode_->parent() == root && textureNode_->parent() == root) {
+            root->removeChildNode(shadowNode_);
+            root->insertChildNodeBefore(shadowNode_, textureNode_);
+        }
+        if (!shadowImageForUpload_.isNull()) {
+            shadowMaterial_->setOwnedTexture(
+                    window()->createTextureFromImage(shadowImageForUpload_));
+            shadowMaterial_->setTexture(shadowMaterial_->ownedTexture());
+            shadowBlur_.invalidate();
+            shadowImageForUpload_ = QImage();
+        }
+        if (shadowMaterial_->ownedTexture() != nullptr && textShadowRadius_ > 0) {
+            if (QSGTexture *blurred = shadowBlur_.apply(window(), shadowMaterial_->ownedTexture(),
+                                                        textShadowRadius_)) {
+                shadowMaterial_->setTexture(blurred);
+            }
+        }
+        shadowMaterial_->setColorFilter(colorFilter());
+        RoundedRect shadowAncestor;
+        shadowMaterial_->setClip(effectiveClip(shadowAncestor), shadowAncestor);
+        shadowNode_->markDirty(QSGNode::DirtyMaterial);
+
+        const QRectF shadowBox = boundingRect()
+                                         .adjusted(-shadowPadding_, -shadowPadding_,
+                                                   shadowPadding_, shadowPadding_)
+                                         .translated(textShadowOffset_);
+        auto *sv = static_cast<MaskedVertex *>(shadowNode_->geometry()->vertexData());
+        sv[0].set(static_cast<float>(shadowBox.left()), static_cast<float>(shadowBox.top()), 0, 0);
+        sv[1].set(static_cast<float>(shadowBox.right()), static_cast<float>(shadowBox.top()), 1, 0);
+        sv[2].set(static_cast<float>(shadowBox.left()), static_cast<float>(shadowBox.bottom()), 0, 1);
+        sv[3].set(static_cast<float>(shadowBox.right()), static_cast<float>(shadowBox.bottom()), 1, 1);
+        shadowNode_->markDirty(QSGNode::DirtyGeometry);
+    } else if (shadowNode_ != nullptr) {
+        root->removeChildNode(shadowNode_);
+        delete shadowNode_;
+        shadowNode_ = nullptr;
+        shadowMaterial_ = nullptr;
     }
 
     material_->setColorFilter(colorFilter());
