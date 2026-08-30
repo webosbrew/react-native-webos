@@ -87,8 +87,10 @@ public:
     // android:nextFocusUp holds, not a direction or a coordinate - and 0 for "not set",
     // which is what lets geometry stay in charge unless an app says otherwise.
     Tag nextFocusFor(const std::string &arrowKey) const;
-    // trapFocus* on this view: the key is consumed and focus does not leave. A rail that
-    // must not be escaped sideways says so here rather than by arranging its geometry.
+    // trapFocus* on this view. It is a statement a CONTAINER makes about itself - "the
+    // remote does not leave me sideways" - so FocusManager asks it of every ancestor of
+    // whatever holds focus, not only of the focused view, which is usually a button that
+    // knows nothing about the row it sits in.
     bool trapsFocusFor(const std::string &arrowKey) const;
     // Where focus should start when a screen has just appeared and nothing holds it.
     bool hasTVPreferredFocus() const { return hasTVPreferredFocus_; }

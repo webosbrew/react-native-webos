@@ -27,6 +27,13 @@ include_directories("${REACT_COMMON_DIR}/jsi")
 # linking the target that produces it. cmake/codegen.cmake builds it.
 include_directories("${CMAKE_CURRENT_LIST_DIR}/../codegen")
 include_directories("${REACT_COMMON_DIR}/yoga")
+# BEFORE the platform/cxx directories below, because it replaces one of their headers by
+# name. platform/cxx's HostPlatformViewTraitsInitializer answers "false" to every question,
+# which flattens away a <View> carrying nothing but trapFocusRight - and a flattened view
+# is not in the tree FocusManager walks, so the trap does nothing at all. See the header
+# for why the fork's own platform/tvos copy could not be used instead.
+include_directories("${CMAKE_CURRENT_LIST_DIR}/../platform/reactnative")
+
 foreach (_module
         react/renderer/components/view react/renderer/components/text
         react/renderer/components/scrollview react/renderer/components/modal
