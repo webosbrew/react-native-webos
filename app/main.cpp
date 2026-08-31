@@ -173,12 +173,37 @@ RN_WEBOS_MAIN {
     // appId[undefined]`, after which nothing is punched through and the picture has nowhere
     // to go. LG's own QtQuick video sample sets it as its second statement, which is the
     // clue that it matters.
-    {
-        const QByteArray launchedAs = qgetenv("APPID");
-        app.setApplicationName(launchedAs.isEmpty()
-                                       ? QStringLiteral("org.webosbrew.rn.example")
-                                       : QString::fromUtf8(launchedAs));
+    //
+    // Absent, this stops rather than guessing. The id reaches three places that all have to
+    // agree - Qt's application name, the surface SAM watches, and every luna call this app
+    // makes - and the old fallback was the literal id of one of this repository's examples.
+    // A third-party app that started without APPID would have registered on the service bus
+    // as org.webosbrew.rn.example, stamped another app's id on its own surface, and been
+    // very hard to explain. Refusing is the smaller failure, and it names the cause.
+    // APPID is what SAM sets when it launches a native app - verified on a uh6100, where
+    // the running process has APPID=org.webosbrew.rn.tvapi in its environment.
+    //
+    // Absent, this stops rather than guessing. The id reaches three places that must agree:
+    // Qt's application name, which the media pipeline reads when it builds a video
+    // connector; the surface SAM watches, which it expires after 30 seconds if unstamped;
+    // and every luna call this app makes. The old fallback was the literal id of one of
+    // this repository's examples, so an app that lost its id would have registered on the
+    // service bus as org.webosbrew.rn.example and answered for another app entirely.
+    // Refusing is the smaller failure, and it names the cause.
+    const QByteArray launchedAs = qgetenv("APPID");
+    if (launchedAs.isEmpty()) {
+        fprintf(stderr,
+                "No APPID in the environment, which is what the application manager sets\n"
+                "when it launches an app. Nothing here can invent it: the id names this app\n"
+                "on the luna service bus and stamps the surface SAM watches, so guessing\n"
+                "would mean answering for some other app.\n"
+                "\n"
+                "  ares-launch -d <device> <your.app.id>\n"
+                "\n"
+                "or set APPID to the id in appinfo.json to run it by hand for debugging.\n");
+        return 1;
     }
+    app.setApplicationName(QString::fromUtf8(launchedAs));
 
     QQuickWindow window;
     // On the render thread with the context current, which is the only place the driver
@@ -206,9 +231,8 @@ RN_WEBOS_MAIN {
     window.create();
     // The same id SAM launched this binary under; the surface and the service bus must
     // agree, and hard-coding one of them makes a second app in the same tree wrong.
-    const QByteArray appId = qgetenv("APPID");
-    webos::setAppId(&window, appId.isEmpty() ? QStringLiteral("org.webosbrew.rn.example")
-                                             : QString::fromUtf8(appId));
+    // Cannot be empty: main() refused to start without it.
+    webos::setAppId(&window, QString::fromUtf8(launchedAs));
     webos::setKeyMask(&window, webos::KeyMaskDefault);
     // Back, claimed before the surface is mapped - the same point in a window's life at
     // which SDL's webOS driver sets it. Without it LSM answers the Back button itself, with
@@ -312,7 +336,8 @@ RN_WEBOS_MAIN {
     if (appinfo.open(QIODevice::ReadOnly)) {
         const QJsonObject info =
                 QJsonDocument::fromJson(appinfo.readAll()).object();
-        const QString named = info.value(QStringLiteral("rnComponent")).toString();
+        // toString(QString()) - see the note on the id above.
+        const QString named = info.value(QStringLiteral("rnComponent")).toString(QString());
         if (!named.isEmpty()) {
             component = named;
         }
