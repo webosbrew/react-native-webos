@@ -79,7 +79,9 @@ jobs:
           node -e "require('./react-native.config.js')"
           node -e "require('./metro-config.js')"
           python3 -c "import ast,sys; ast.parse(open('scripts/check-compat.py').read())"
+          python3 -c "import ast,sys; ast.parse(open('tools/limestone-compare/measure.py').read())"
           bash -n scripts/pack-runtime.sh
+          bash -n tools/limestone-compare/cycle.sh
 
   # Whether what is already published still runs on the televisions that exist.
   #

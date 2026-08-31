@@ -3356,7 +3356,9 @@ The "the platform is dark, so text should be light" argument is simply false her
 **An unstyled `TextInput` is 306 wide where Limestone's is 600.** Ours is content-driven with
 a floor of ten characters of its own font; Limestone's is fixed. A 600px minimum would fight
 every flex layout an app writes, and React Native inputs take their width from the layout
-around them. *Leaning: keep ours.*
+around them. *Leaning: keep ours.* The 306 against 600 is measured rather than read - see
+`tools/limestone-compare`, which puts both toolkits on the same panel and prints the
+difference, and which found three geometry errors that reading Limestone's LESS had not.
 
 **The Alert's message font size is 30, and now measured.** It used to be 24 and guessed. The
 number is `@lime-alert-overlay-font-size`, `--primitive-font-size-60`, halved - applied

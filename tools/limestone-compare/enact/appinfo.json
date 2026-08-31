@@ -1,0 +1,9 @@
+{
+    "id": "org.webosbrew.enact.sample",
+    "version": "1.0.0",
+    "vendor": "webosbrew",
+    "type": "web",
+    "main": "index.html",
+    "title": "Enact Sample",
+    "icon": "icon.png"
+}
