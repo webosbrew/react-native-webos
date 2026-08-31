@@ -95,6 +95,12 @@ int main(int argc, char *argv[]) {
                                              QStringLiteral("20"));
     // Frames are buffered until the sequence ends, so this is what keeps a long capture out
     // of swap: a 1920x1080 frame is 8MB, and 0.5 takes that to 2.
+    // The root component's name, as passed to AppRegistry.registerComponent. Defaults to
+    // this repository's examples so nothing here needs a flag.
+    const QCommandLineOption componentOption("component", "Registered component to start.",
+                                             "name", QStringLiteral("WebOSExample"));
+    parser.addOption(componentOption);
+
     const QCommandLineOption grabScaleOption("grab-scale", "Scale each frame by this before "
                                              "keeping it (0-1).", "factor",
                                              QStringLiteral("1.0"));
@@ -189,7 +195,9 @@ int main(int argc, char *argv[]) {
     window.show();
 
     // The same surface name the television starts, so an app needs no host-specific entry.
-    host.startSurface("WebOSExample", width, height);
+    // Matches the packaged runtime, which reads this from appinfo.json - see app/main.cpp.
+    // Here it is a flag, because the desktop host has no appinfo to read.
+    host.startSurface(parser.value(componentOption).toStdString(), width, height);
     host.enableFastRefresh();
 
     if (parser.isSet(crashOption)) {

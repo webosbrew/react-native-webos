@@ -13,6 +13,9 @@
 #include <QtCore/QEvent>
 #include <QtCore/QFileInfo>
 #include <QtCore/QTimer>
+#include <QtCore/QFile>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QSurfaceFormat>
 #include <QtQuick/QQuickItem>
@@ -296,7 +299,25 @@ RN_WEBOS_MAIN {
     // React's work arrives on the event loop by itself - the RuntimeScheduler posts through
     // the message queue, and timers are Qt timers. What still needs asking for is the
     // microtask checkpoint React 19 renders inside, so that happens once a frame.
-    host.startSurface("WebOSExample", 1920, 1080);
+    // The registered component's name, which is the app's to choose rather than this
+    // runtime's. It used to be hardcoded to "WebOSExample", so every consumer had to
+    // register their root under the name of one of this repository's examples - an
+    // internal detail leaking into every app built on the platform.
+    //
+    // appinfo.json is where a webOS app already describes itself, so the name lives there
+    // too, under "rnComponent". scripts/package-webos.js writes it. Absent, it is the old
+    // name, so an app packaged before this keeps working.
+    QString component = QStringLiteral("WebOSExample");
+    QFile appinfo(bundlePath(QStringLiteral("appinfo.json")));
+    if (appinfo.open(QIODevice::ReadOnly)) {
+        const QJsonObject info =
+                QJsonDocument::fromJson(appinfo.readAll()).object();
+        const QString named = info.value(QStringLiteral("rnComponent")).toString();
+        if (!named.isEmpty()) {
+            component = named;
+        }
+    }
+    host.startSurface(component.toStdString(), 1920, 1080);
     host.enableFastRefresh();
 
     const int status = app.exec();

@@ -145,6 +145,9 @@ function packageApp(argv) {
         icon,
         runtime = 'full',
         lifecycle = '2',
+        // Whatever the entry file passed to AppRegistry.registerComponent. The old
+        // hardcoded name is the default so apps packaged before this keep working.
+        component = 'WebOSExample',
         dev = false,
     } = argv;
 
@@ -221,6 +224,10 @@ function packageApp(argv) {
                     noSplashOnLaunch: true,
                     nativeLifeCycleInterfaceVersion: Number(lifecycle),
                     bgColor: color,
+                    // The name the app registered with AppRegistry.registerComponent. The
+                    // runtime reads it from here, so an app picks its own rather than
+                    // having to use the name of one of this platform's examples.
+                    rnComponent: component,
                 },
                 null,
                 2,
