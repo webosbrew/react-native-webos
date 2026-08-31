@@ -3358,9 +3358,24 @@ a floor of ten characters of its own font; Limestone's is fixed. A 600px minimum
 every flex layout an app writes, and React Native inputs take their width from the layout
 around them. *Leaning: keep ours.*
 
-**The Alert's message font size is 24 and unverified.** Limestone's resolves through a LESS
-`#guide` indirection that was not chased. The number looks right on screen; it is simply not
-known to be theirs.
+**The Alert's message font size is 30, and now measured.** It used to be 24 and guessed. The
+number is `@lime-alert-overlay-font-size`, `--primitive-font-size-60`, halved - applied
+through `.lime-alert-overlay-content()`, the mixin `Alert.module.less` puts on `.content`
+under `&.overlay`. The same mixin is where the message's semibold weight comes from. Its
+`line-height: 1.34em` is deliberately NOT applied, because `lineHeight` is one of the text
+props this renderer still drops.
+
+The `#guide` indirection that had not been chased resolves too, and it is worth writing down
+because several other numbers go through it: `#guide.header[standard-title-font-size]` is
+108px and `[standard-subtitle-font-size]` is 54px, so halved they are 54 and 27.
+
+One thing found on the way. Limestone would not draw a title on this dialog at all -
+`Alert.js` gates it on `fullscreen || size === 'large'`, and ours is a default-size overlay.
+A React Native `Alert` has a title whether or not Enact would show one, so it is drawn at
+the size Limestone gives the component it uses for titles: a `<Heading size="title">`, whose
+`@lime-heading-title-font-size` is that same 108px guide entry. 54 either way, but reached
+correctly now rather than through `@lime-alert-title-font-size`, which only applies to
+`.title` under `.fullscreen`.
 
 **`Sandstone_Icons.ttf` is on the set**, in a 1.2 MB fonts directory beside Miso and
 MuseoSans. If an `Icon` component is ever wanted, the glyphs exist - but shipping a font off

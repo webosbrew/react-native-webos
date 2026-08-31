@@ -145,16 +145,37 @@ export function AlertHost() {
                     borderRadius: radius.popup,
                     backgroundColor: colors.popupBackground,
                 }}>
+                {/* 54 is #guide.header[standard-title-font-size], 108, halved. Reached the
+                    long way round, and worth writing down: Limestone renders this title as
+                    a <Heading size="title">, and @lime-heading-title-font-size resolves to
+                    that guide entry. @lime-alert-title-font-size is also 108, but it only
+                    applies to `.title` under `.fullscreen`, which this is not.
+
+                    Limestone would not draw a title here at all - Alert.js gates it on
+                    `fullscreen || size === 'large'`, and this is a default-size overlay. A
+                    React Native Alert has a title whether or not Enact would show one, so
+                    it is drawn at the size Limestone gives the component it uses for it. */}
                 {current.title ? (
                     <Text style={{fontSize: 54, color: colors.onPopup, marginBottom: 12}}>
                         {current.title}
                     </Text>
                 ) : null}
-                {/* marginBottom is @lime-alert-overlay-buttons-margin-top, 72 halved. The
-                    message's own size is left alone: its variable resolves through a LESS
-                    #guide indirection that was not chased. */}
+                {/* marginBottom is @lime-alert-overlay-buttons-margin-top, 72 halved.
+                    fontSize is @lime-alert-overlay-font-size, --primitive-font-size-60,
+                    halved - reached through .lime-alert-overlay-content(), the mixin
+                    Alert.module.less applies to `.content` under `&.overlay`. It was 24
+                    here, guessed, and 24 is not a Limestone number.
+
+                    The same mixin sets @lime-alert-font-weight, semibold, which is why the
+                    weight is stated rather than left to default: a dialog's message is
+                    heavier than body text in this theme.
+
+                    It also sets line-height 1.34em, which is NOT applied: lineHeight is one
+                    of the text props this renderer still drops on the floor. Writing it
+                    here would look like it did something. */}
                 {current.message ? (
-                    <Text style={{fontSize: 24, color: colors.onPopupSub, marginBottom: 36}}>
+                    <Text style={{fontSize: 30, fontWeight: '600', color: colors.onPopupSub,
+                                  marginBottom: 36}}>
                         {current.message}
                     </Text>
                 ) : null}
