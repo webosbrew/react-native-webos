@@ -1,7 +1,7 @@
 # Two of the three questions asked of every commit - the two that need no toolchain:
 #
 #   1. does it build as the libraries we ship?   -> `libs`      (build.yml)
-#   2. is the API wiring actually behaving?      -> `behaviour`  (build.yml)
+#   2. is the API wiring actually behaving?      -> `behaviour`  (test.yml)
 #   3. do apps built ON it still build?          -> `consumer`   (here)
 #
 # What a hosted runner can check on every push.

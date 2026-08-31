@@ -1,0 +1,231 @@
+# Does the platform still BEHAVE?
+#
+# The third of the three questions asked of every commit, and the only one that can fail for
+# a reason other than "it did not compile":
+#
+#   1. does it build as the libraries we ship?   -> `libs`      (build.yml)
+#   2. is the API wiring actually behaving?      -> `behaviour`  (here)
+#   3. do apps built ON it still build?          -> `consumer`   (ci.yml)
+#
+# It lives in a file of its own because it is a test rather than a build. It compiles
+# rn-host only as the means to an end: the point is that the app RUNS and that a list of
+# assertions about its behaviour hold.
+name: Test
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**/*.md', 'assets/**']
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md', 'assets/**']
+  workflow_dispatch:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Into the Hermes cache key below, and it MUST be the same value build.yml uses: caches are
+  # shared across workflows by key, so a different value here would mean this job never sees
+  # the entry that job saved and rebuilds Hermes on every run.
+  NDK_TAG: webos-a38c582
+
+jobs:
+  # Nothing else asks whether the app RUNS.
+  #
+  # ci.yml bundles every example, and a bundle that builds says nothing about whether it
+  # runs. build.yml cross-compiles, seals, and checks every symbol against LG's firmware
+  # dumps, and not one of those steps executes a line of JavaScript. A duplicated
+  # react-native in node_modules once split the view-config registry so that every bundle
+  # died on its first <Text>, and every workflow was green on it; it was found by starting
+  # rn-host by hand on a desktop.
+  #
+  # So this starts it. rn-host is the same React instance, the same Fabric mounting and the
+  # same QQuickItems as the television build - everything in platform/ except LunaService.
+  # --smoke runs it and then asks three things: did JavaScript report an error, did anything
+  # mount, and did any command reach no handler. Any one alone can be passed by an app that
+  # is broken.
+  #
+  # Under QT_QPA_PLATFORM=offscreen, so it needs no display and no xvfb. It cannot grab a
+  # frame that way, which is fine: --smoke counts the mounting tree rather than looking at it.
+  #
+  # QUESTION 2: is the API wiring actually behaving?
+  #
+  # The only job that can fail for a reason other than "it did not compile". It builds
+  # rn-host - the same React instance, the same Fabric mounting and the same QQuickItems as
+  # the television build, everything in platform/ except LunaService - and runs the app.
+  #
+  # NOT needs: libs, deliberately. This is the only job that can say a feature stopped
+  # WORKING rather than that the build stopped compiling, and it used to wait for a cross
+  # build and an armv7 Hermes to finish first - so the fastest signal arrived last. It runs
+  # in parallel now.
+  #
+  # What made that safe is HERMES_HOST_ONLY below. This job installs no NDK and needs none:
+  # it builds rn-host and nothing for a television. On a cache miss it now builds the host
+  # half of Hermes alone, rather than running a script that dies on a missing cross
+  # toolchain. It still only RESTORES the Hermes cache - the libs job owns that key and saves it -
+  # so a miss costs this job one host build and nothing afterwards.
+  #
+  # Its ccache is its own key: a different compiler and a different architecture, and sharing
+  # one with the cross build would evict it every run.
+  #
+  # It found a bug the first time it was run: a render that threw took the process down with
+  # SIGSEGV inside ExceptionsManager, so the one report that would have explained the failure
+  # never printed. See platform/ExceptionsManager.h.
+  behaviour:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # A runner has no display and no GPU, and this port's renderer is a real OpenGL scene
+      # graph. Two things follow, and both were learnt the hard way.
+      #
+      # It needs an X SERVER, which is why every run below goes through xvfb-run. Qt's
+      # `offscreen` platform sounds like the answer and is not: on Linux it provides OpenGL
+      # only through GLX on an X display, so with no display there is no GL path at all, the
+      # context fails to create, and QSGRenderLoop::handleContextCreationFailure calls
+      # abort() - the app dies with signal 6 before a line of it runs. Three attempts under
+      # act failed exactly there. It works on a developer's machine because there IS a
+      # display: under WSLg, DISPLAY is set even when the platform is `offscreen`.
+      #
+      # It needs a software DRIVER: a container with libGL but no libgl1-mesa-dri cannot
+      # create a context either. LIBGL_ALWAYS_SOFTWARE makes mesa's choice deterministic
+      # rather than leaving it to decide there is no hardware.
+      #
+      # QT_QUICK_BACKEND=software is deliberately NOT used. The software scene graph cannot
+      # run a custom QSGMaterial, and this port draws its backgrounds, shadows, gradients and
+      # image effects with them - it would test a renderer nobody ships.
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+
+      # The desktop's own Qt, which qt5/CMakeLists.txt uses in place of the television's when
+      # RN_WEBOS_HOST is on. Multimedia is optional there and installed anyway, so that <Video>
+      # is compiled in rather than quietly absent - a smoke run against a build missing half
+      # the components would be a weaker check than it looks.
+      - name: Qt and Ninja
+        id: tools
+        run: |
+          sudo apt-get update
+          # cmake and libboost-dev are named rather than assumed, and both were found the
+          # same way: by running this workflow locally under act, whose runner image is not
+          # GitHub's. cmake was missing and Hermes died with "command not found"; then folly
+          # failed on boost/preprocessor/control/expr_iif.hpp.
+          #
+          # boost is the more interesting of the two. cmake/third-party.cmake declares
+          # `add_library(boost INTERFACE)` - an empty target - so folly takes boost from the
+          # SYSTEM include path. The cross build finds it in the NDK's sysroot; the host
+          # build has only what this line installs. Headers alone, which is all folly wants.
+          sudo apt-get install -y cmake libboost-dev ninja-build ccache clang \
+            qtbase5-dev qtdeclarative5-dev qtmultimedia5-dev libqt5multimedia5-plugins \
+            libgl1-mesa-dri libglx-mesa0 libegl-mesa0 xvfb
+          # libqt5multimedia5-plugins is what carries the gstreamer mediaservice. Without it
+          # Qt finds no service for org.qt-project.qt.mediaplayer and <Video> does nothing at
+          # all on the host - which is a silent gap, since the component still mounts.
+          # Into the Hermes key below, exactly as in native - the two jobs must compute the
+          # same key or this one restores nothing and rebuilds Hermes for no reason. clang
+          # itself is only needed on that miss path, since build-hermes.sh builds with it.
+          echo "clang=$(clang --version | head -1 | tr -cd 'A-Za-z0-9.')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore third-party sources
+        uses: actions/cache/restore@v4
+        with:
+          path: third-party
+          key: third-party-${{ hashFiles('scripts/fetch-third-party.sh', 'package-lock.json') }}
+      - name: Fetch third-party sources if that missed
+        run: '[ -d third-party/folly ] || npm run third-party'
+
+      # Restore-only, and the same key native uses. This job needs hermes/build-host, which
+      # scripts/build-hermes.sh builds first and native has already saved. On a miss - the
+      # cache evicted between the two jobs - building it here is right, but saving it is not:
+      # native owns that key.
+      - name: Restore Hermes
+        id: hermes-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            hermes/src
+            hermes/build-webos
+            hermes/build-host
+          key: hermes-v2-${{ env.NDK_TAG }}-${{ steps.tools.outputs.clang }}-${{ hashFiles('scripts/build-hermes.sh', 'patches/hermes-*.patch', 'package-lock.json') }}
+          # Broad, because this job no longer runs after libs and may see a key that job
+          # has not saved yet. Any hermes-v2- entry carries a usable host build.
+          restore-keys: hermes-v2-
+      # HERMES_HOST_ONLY, because this job installs no NDK and has no reason to: it builds
+      # rn-host and nothing for a television. Without it the fallback ran the whole script
+      # and died on "No webOS NDK", which is a confusing way to say "the cache missed".
+      #
+      # It should not normally run at all - needs: libs would have meant that job had already built
+      # and saved this - so reaching it means the cache was evicted between the two jobs.
+      - name: Build Hermes for the host if that missed
+        env:
+          HERMES_HOST_ONLY: '1'
+        run: '[ -f hermes/build-host/lib/libhermesvm.so ] || ./scripts/build-hermes.sh'
+
+      - run: npm run codegen
+
+      - name: Restore compiled objects
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-host-${{ github.sha }}
+          restore-keys: ccache-host-
+
+      - name: Build the host renderer
+        run: |
+          cmake -B build-host -G Ninja -DRN_WEBOS_HOST=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build-host --target rn-host
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.ccache
+          key: ccache-host-${{ github.sha }}
+
+      # The behavioural suite first, because it is the only one that can fail for a reason
+      # other than a crash. Every other check here asks whether the app STARTS; this one
+      # asks whether it WORKS, and each of its assertions stands for something that broke
+      # silently once - a text input that could not be focused, a list that would not
+      # scroll, a newline that vanished. Failures are console.error, which --smoke already
+      # treats as a failed run, so there is no runner and no reporting protocol.
+      #
+      # --type delivers a key, because two of the assertions are about the remote reaching
+      # JavaScript, and 20 seconds because the assertions wait for conditions rather than
+      # sleeping - a slow runner should make this take longer, not make it flaky.
+      - name: The platform still behaves
+        run: |
+          npx react-native bundle --platform webos \
+            --entry-file examples/conformance/behaviour/index.js \
+            --dev false --bundle-output /tmp/behaviour.js > /dev/null
+          xvfb-run -a ./build-host/host/rn-host --bundle /tmp/behaviour.js \
+            --smoke 20000 --type "{play}" --type-after 2000
+
+      # More than one, because they fail differently. basic is the smallest thing that mounts
+      # anything at all; navigation drives the JavaScript native-stack, which is where a
+      # missing shim shows up; surface is the example that touches the most of the platform,
+      # which is why ci.yml singles it out too; tvapi carries every TV focus prop, whose
+      # C++ is the part of this port with no equivalent anywhere upstream.
+      - name: Every one of them starts
+        run: |
+          status=0
+          for entry in examples/apps/basic examples/apps/navigation examples/conformance/surface examples/focus/tvapi; do
+            echo "== $entry"
+            npx react-native bundle --platform webos --entry-file "$entry/index.js" \
+              --dev false --bundle-output /tmp/smoke.js > /dev/null
+            if timeout 120 xvfb-run -a ./build-host/host/rn-host --bundle /tmp/smoke.js --smoke 5000; then
+              printf '  ok    %s\n' "$entry"
+            else
+              printf '  FAIL  %s\n' "$entry"
+              status=1
+            fi
+          done
+          exit $status
