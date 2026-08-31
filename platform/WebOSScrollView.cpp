@@ -110,6 +110,17 @@ void WebOSScrollView::applyScrollProps(const ScrollViewProps &props) {
     snapToStart_ = props.snapToStart;
     snapToEnd_ = props.snapToEnd;
     decelerationRate_ = props.decelerationRate > 0 ? props.decelerationRate : 0.998;
+    // react-native-tvos' two focus-scroll knobs, both on BaseScrollViewProps now that this
+    // builds against the fork - so there is no prop plumbing to invent, only behaviour to
+    // attach. scrollAnimationDuration and scrollAnimationEasing, which the notes for this
+    // also named, do not exist in the fork at this version in C++ or in JavaScript.
+    scrollAnimationEnabled_ = props.scrollAnimationEnabled;
+    // 0 is the fork's default and means "unset" rather than "no padding at all": the
+    // breathing room around a newly focused item is a property of the platform, and an app
+    // that says nothing should keep getting this port's own. A dense grid can ask for less
+    // by naming a small number; it cannot ask for none, which is a limit worth having on a
+    // television where a control flush against the bezel reads as cut off.
+    snapToItemPadding_ = props.snapToItemPadding > 0 ? props.snapToItemPadding : kRevealMargin;
     disableIntervalMomentum_ = props.disableIntervalMomentum;
 
     // A throttle of zero means every event, which is also what React Native means by it.
@@ -409,15 +420,16 @@ bool WebOSScrollView::revealRect(const QRectF &rect) {
     qreal newOffsetX = offsetX;
 
     // rect is in this item's coordinates, so it already includes the current offset.
-    if (rect.top() < kRevealMargin) {
-        newOffsetY = offsetY - rect.top() + kRevealMargin;
-    } else if (rect.bottom() > height() - kRevealMargin) {
-        newOffsetY = offsetY - (rect.bottom() - height() + kRevealMargin);
+    const qreal margin = snapToItemPadding_;
+    if (rect.top() < margin) {
+        newOffsetY = offsetY - rect.top() + margin;
+    } else if (rect.bottom() > height() - margin) {
+        newOffsetY = offsetY - (rect.bottom() - height() + margin);
     }
-    if (rect.left() < kRevealMargin) {
-        newOffsetX = offsetX - rect.left() + kRevealMargin;
-    } else if (rect.right() > width() - kRevealMargin) {
-        newOffsetX = offsetX - (rect.right() - width() + kRevealMargin);
+    if (rect.left() < margin) {
+        newOffsetX = offsetX - rect.left() + margin;
+    } else if (rect.right() > width() - margin) {
+        newOffsetX = offsetX - (rect.right() - width() + margin);
     }
 
     // Never past the ends. contentInset widens the range at both ends, which is how React
@@ -429,6 +441,18 @@ bool WebOSScrollView::revealRect(const QRectF &rect) {
 
     if (qFuzzyCompare(newOffsetY, offsetY) && qFuzzyCompare(newOffsetX, offsetX)) {
         return false;
+    }
+    // Animated, which is what scrollAnimationEnabled being true by default asks for and
+    // what every other television platform does - a rail that jumps under a moving
+    // highlight loses the viewer's place. This was an unconditional jump before the prop
+    // existed to say otherwise, so an app that wants the old behaviour back now has a way
+    // to ask: scrollAnimationEnabled={false}.
+    //
+    // animateTo emits the scroll events and updates the indicators as it goes, so the
+    // immediate path below is the one that has to do it by hand.
+    if (scrollAnimationEnabled_) {
+        animateTo(QPointF(newOffsetX, newOffsetY));
+        return true;
     }
     content_->setY(newOffsetY);
     content_->setX(newOffsetX);

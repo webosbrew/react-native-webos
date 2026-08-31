@@ -133,6 +133,11 @@ private:
     bool disableIntervalMomentum_{false};
     QVariantAnimation settle_;
     QColor indicatorColor_{0, 0, 0, 128};
+    // react-native-tvos' focus-scroll knobs. See applyProps for what the defaults mean.
+    bool scrollAnimationEnabled_{true};
+    // 24 here must stay equal to kRevealMargin in the .cpp, which is where the value is
+    // explained; this is only the value before any props have been applied.
+    qreal snapToItemPadding_{24};
     QMarginsF contentInset_;
     QMarginsF indicatorInsets_;
     // Milliseconds React Native asked for between onScroll events. Zero means every one.

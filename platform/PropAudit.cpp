@@ -265,6 +265,10 @@ void auditScrollViewProps(const char *component, const ScrollViewProps &props) {
     AUDIT(snapToAlignment, Status::Handled);
     AUDIT(snapToEnd, Status::Handled);
     AUDIT(snapToInterval, Status::Handled);
+    // react-native-tvos' focus-scroll knobs, on BaseScrollViewProps rather than a TV-only
+    // header - so they reach every ScrollView, and this port answers both.
+    AUDIT(scrollAnimationEnabled, Status::Handled);
+    AUDIT(snapToItemPadding, Status::Handled);
     AUDIT(snapToOffsets, Status::Handled);
     AUDIT(snapToStart, Status::Handled);
 
