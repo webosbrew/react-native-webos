@@ -6,7 +6,7 @@
 // Animated - both of which this platform has - so it is the one that can work here.
 import React from 'react';
 import {Pressable, Text, View, useWindowDimensions} from 'react-native';
-import {NavigationContainer} from '@react-navigation/native';
+import {NavigationContainer, DarkTheme} from '@react-navigation/native';
 import {createStackNavigator} from '@react-navigation/stack';
 
 const Stack = createStackNavigator();
@@ -64,7 +64,7 @@ function Details({navigation}) {
 
 export default function App() {
     return (
-        <NavigationContainer>
+        <NavigationContainer theme={DarkTheme}>
             <Stack.Navigator screenOptions={{headerShown: false}}>
                 <Stack.Screen name="Home" component={Home} />
                 <Stack.Screen name="Details" component={Details} />

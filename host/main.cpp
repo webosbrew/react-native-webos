@@ -20,6 +20,8 @@
 //   ./build-host/host/rn-host --bundle build/bundle/example/bundle.webos.js
 //
 #include <QtCore/QCommandLineParser>
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QVector>
 #include <QtCore/QTimer>
 #include <QtCore/QMap>
 #include "CrashHandler.h"
@@ -75,6 +77,30 @@ int main(int argc, char *argv[]) {
                                              "ms", QStringLiteral("2000"));
     parser.addOption(grabOption);
     parser.addOption(grabAfterOption);
+
+    // A sequence of grabs rather than one, for the things a single frame cannot show: a
+    // transition, a fade, anything that is only wrong while it is moving. --grab then names
+    // a pattern, %1 being the frame number.
+    //
+    // It has to be Qt doing the grabbing. An external recorder cannot see this window at
+    // all - the scene graph draws through OpenGL, and a GL surface does not appear in an
+    // X11 screen capture, which is how an afternoon went into an ffmpeg recording that
+    // turned out to be six seconds of black. Stitching separate runs together does not work
+    // either: each process starts a few milliseconds differently and the frames do not
+    // belong to one animation, which looks convincing and is not.
+    const QCommandLineOption grabEveryOption("grab-every",
+                                             "With --grab as a %1 pattern: grab a frame this "
+                                             "often, in milliseconds.", "ms");
+    const QCommandLineOption grabCountOption("grab-count", "How many frames to grab.", "n",
+                                             QStringLiteral("20"));
+    // Frames are buffered until the sequence ends, so this is what keeps a long capture out
+    // of swap: a 1920x1080 frame is 8MB, and 0.5 takes that to 2.
+    const QCommandLineOption grabScaleOption("grab-scale", "Scale each frame by this before "
+                                             "keeping it (0-1).", "factor",
+                                             QStringLiteral("1.0"));
+    parser.addOption(grabEveryOption);
+    parser.addOption(grabCountOption);
+    parser.addOption(grabScaleOption);
 
     // Typing, for the same reason as --grab: a text input cannot be checked by looking at
     // it. autoCapitalize, maxLength and readOnly are all rules about what happens to a
@@ -268,7 +294,50 @@ int main(int argc, char *argv[]) {
         });
     }
 
-    if (parser.isSet(grabOption)) {
+    if (parser.isSet(grabOption) && parser.isSet(grabEveryOption)) {
+        const QString pattern = parser.value(grabOption);
+        const int every = parser.value(grabEveryOption).toInt();
+        const int count = parser.value(grabCountOption).toInt();
+        const int start = parser.value(grabAfterOption).toInt();
+        // Encoding is what costs, not grabbing: measured on this desktop, grabWindow() is
+        // 5-7ms and writing the PNG is 32. Doing both inside the timer put a floor of about
+        // 50ms on the interval, which is too sparse to resolve a 100ms transition - and
+        // worse, the encode starves the very animation being measured, so asking for 20ms
+        // produced ninety identical frames rather than a faster capture.
+        //
+        // So the frames are held in memory and written after the last one. That takes the
+        // per-frame cost down to the grab alone, which fits inside a 16ms frame.
+        const double scale = parser.value(grabScaleOption).toDouble();
+        auto *buffer = new QVector<QImage>();
+        buffer->reserve(count);
+        auto *remaining = new int(count);
+        for (int i = 0; i < count; ++i) {
+            QTimer::singleShot(start + i * every, &window,
+                               [&window, pattern, buffer, remaining, scale]() {
+                QImage image = window.grabWindow();
+                // Scaled here rather than on the way out: a full-resolution frame is 8MB,
+                // and sixty of them is half a gigabyte held while the capture runs.
+                if (scale > 0 && scale < 1.0) {
+                    image = image.scaled(image.size() * scale, Qt::IgnoreAspectRatio,
+                                         Qt::FastTransformation);
+                }
+                buffer->append(image);
+                if (--*remaining == 0) {
+                    QElapsedTimer t;
+                    t.start();
+                    for (int n = 0; n < buffer->size(); ++n) {
+                        const QString path = pattern.contains(QStringLiteral("%1"))
+                                                     ? pattern.arg(n, 3, 10, QChar('0'))
+                                                     : pattern;
+                        buffer->at(n).save(path);
+                    }
+                    fprintf(stderr, "[host] grabbed %d frames, written in %lldms\n",
+                            buffer->size(), t.elapsed());
+                    QCoreApplication::quit();
+                }
+            });
+        }
+    } else if (parser.isSet(grabOption)) {
         const QString path = parser.value(grabOption);
         QTimer::singleShot(parser.value(grabAfterOption).toInt(), &window, [&window, path]() {
             // grabWindow renders the scene into an image, which is the material's real
