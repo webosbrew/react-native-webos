@@ -33,6 +33,7 @@
 #include <QtQuick/QQuickWindow>
 
 #include "DevServer.h"
+#include "MountingManager.h"
 #include "ReactHost.h"
 
 #include <cstdio>
@@ -406,8 +407,21 @@ int main(int argc, char *argv[]) {
             };
             const int views = count(window.contentItem());
             const int errors = facebook::react::webos::ReactHost::jsErrorCount();
-            fprintf(stderr, "[host] smoke: %d mounted item(s), %d JavaScript error(s)\n",
-                    views, errors);
+            const int unhandled =
+                    facebook::react::webos::MountingManager::unhandledCommandCount();
+            fprintf(stderr,
+                    "[host] smoke: %d mounted item(s), %d JavaScript error(s), "
+                    "%d unhandled command(s)\n",
+                    views, errors, unhandled);
+            // A command nothing handled is a feature doing nothing in silence, and this is
+            // the one failure here that needs no test written for it: scrollTo,
+            // requestTVFocus, setDestinations and seek were all found this way.
+            if (unhandled > 0) {
+                fprintf(stderr,
+                        "[host] smoke FAILED: %d command(s) reached no handler - see the "
+                        "[mount] lines above.\n", unhandled);
+                ::exit(1);
+            }
             if (errors > 0) {
                 fprintf(stderr, "[host] smoke FAILED: JavaScript reported an error above.\n");
                 ::exit(1);

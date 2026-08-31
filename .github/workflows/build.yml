@@ -331,6 +331,26 @@ jobs:
           path: ~/.ccache
           key: ccache-host-${{ github.sha }}
 
+      # The behavioural suite first, because it is the only one that can fail for a reason
+      # other than a crash. Every other check here asks whether the app STARTS; this one
+      # asks whether it WORKS, and each of its assertions stands for something that broke
+      # silently once - a text input that could not be focused, a list that would not
+      # scroll, a newline that vanished. Failures are console.error, which --smoke already
+      # treats as a failed run, so there is no runner and no reporting protocol.
+      #
+      # --type delivers a key, because two of the assertions are about the remote reaching
+      # JavaScript, and 20 seconds because the assertions wait for conditions rather than
+      # sleeping - a slow runner should make this take longer, not make it flaky.
+      - name: The platform still behaves
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          npx react-native bundle --platform webos \
+            --entry-file examples/conformance/behaviour/index.js \
+            --dev false --bundle-output /tmp/behaviour.js > /dev/null
+          ./build-host/host/rn-host --bundle /tmp/behaviour.js \
+            --smoke 20000 --type "{play}" --type-after 2000
+
       # More than one, because they fail differently. basic is the smallest thing that mounts
       # anything at all; navigation drives the JavaScript native-stack, which is where a
       # missing shim shows up; surface is the example that touches the most of the platform,

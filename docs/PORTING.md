@@ -3335,6 +3335,47 @@ platforms as entries in a `platforms` map, with `projectConfig`/`dependencyConfi
 from a CLI platform package - neither is implemented here yet, so Metro resolution works
 and the CLI's build/run commands do not.
 
+# Catching a regression automatically
+
+Nearly everything that has gone wrong in this port went wrong SILENTLY. The bundle built,
+the app started, the screen rendered, and a feature was simply dead: a text input that could
+not be focused, a list whose scrollToIndex did nothing, a hook that threw inside its own
+effect, a newline that vanished, an ellipsis drawn in black on black. Not one of them would
+have been caught by asking whether the app runs, which is what every check here did.
+
+Four nets exist now, in increasing order of how much they cost to write.
+
+**The firmware symbol check** answers "will this binary start on the televisions it claims?"
+and it is free - no test to write, no example to maintain. It has caught four things that
+compiled and linked perfectly: `QJsonValue::toString`, `QString::toUpper_helper`,
+`QTimer::singleShotImpl` and `QtPrivate::DeprecatedRefClassBehavior::warn`. Two of those
+linked in BOTH builds and only this said no. See `cmake/check-firmware.cmake`, and note that
+it had to be MADE able to fail: webosbrew-ipk-verify always exits 0.
+
+**The unhandled-command counter** answers "did anything ask the native side for something
+nobody implemented?" It is also free. A command with no handler is a feature doing nothing
+in silence, and `scrollTo`, `requestTVFocus`, `setDestinations` and `seek` were each exactly
+that. `rn-host --smoke` now refuses a run that saw one.
+
+**The prop audit** (`RN_WEBOS_PROPS=1`) answers "did the app set a prop nothing reads?" It is
+nearly free, but it only sees what it is told to look at - it audited `textAttributes` as one
+line reading Handled and was therefore blind to twenty-five fields, three of which were the
+bug it should have found.
+
+**The behavioural suite** (`examples/conformance/behaviour`) is the only one that costs
+real effort, and it is the only one that can say a feature WORKS. Each assertion stands for
+a regression that actually happened rather than for coverage. Its failures are
+`console.error`, which `--smoke` already treats as a failed run, so it needs no runner and
+no reporting protocol.
+
+A test is worth what its failure proves, so each of these was verified in both directions -
+the suite by reintroducing a JavaScript regression and a C++ one and confirming each turns
+the run red, the symbol check by putting back the call that killed the app on every set.
+
+WHAT NONE OF THEM COVER: anything that needs a television. Playback, the hardware plane,
+the on-screen keyboard, and every firmware-specific answer - `naturalSize` among them - are
+still checked by hand on a set.
+
 # Open decisions
 
 Things that are deliberately unfinished, each waiting on a judgement rather than on work.

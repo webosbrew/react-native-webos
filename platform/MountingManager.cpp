@@ -25,6 +25,8 @@
 #include <react/renderer/components/view/ViewProps.h>
 #include <react/renderer/core/ConcreteState.h>
 
+#include <atomic>
+
 namespace facebook::react::webos {
 
 namespace {
@@ -210,6 +212,14 @@ WebOSView *MountingManager::viewForTag(Tag tag) const {
     return found == views_.end() ? nullptr : found->second;
 }
 
+// Namespace scope for the same reason ReactHost's error counter is: there is one mounting
+// manager in a process and the thing being counted is a property of the run.
+static std::atomic<int> unhandledCommands{0};
+
+int MountingManager::unhandledCommandCount() {
+    return unhandledCommands.load();
+}
+
 void MountingManager::dispatchCommand(Tag tag, const std::string &name,
                                       const folly::dynamic &args) {
     WebOSView *view = viewForTag(tag);
@@ -238,6 +248,7 @@ void MountingManager::dispatchCommand(Tag tag, const std::string &name,
         // Named rather than counted: the useful thing about an unhandled command is which
         // one it was. scrollTo, focus and blur all arrive here and all still do nothing,
         // and this is what will say so the first time an app depends on one.
+        ++unhandledCommands;
         fprintf(stderr, "[mount] no handler for command %s on tag %d\n", name.c_str(),
                 static_cast<int>(tag));
     }

@@ -75,6 +75,13 @@ public:
     // and says nothing.
     void dispatchCommand(Tag tag, const std::string &name, const folly::dynamic &args);
 
+    // How many commands arrived that nothing handled. A command with no handler is a
+    // feature doing nothing in silence - scrollTo, requestTVFocus and setDestinations were
+    // each exactly that - so this is counted rather than only printed, and rn-host's
+    // --smoke refuses a run that saw one. It costs no test to write and catches the whole
+    // class.
+    static int unhandledCommandCount();
+
 private:
     WebOSView *viewForTag(Tag tag) const;
 
