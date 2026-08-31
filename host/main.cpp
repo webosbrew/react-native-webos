@@ -416,15 +416,28 @@ int main(int argc, char *argv[]) {
             // A command nothing handled is a feature doing nothing in silence, and this is
             // the one failure here that needs no test written for it: scrollTo,
             // requestTVFocus, setDestinations and seek were all found this way.
+            // QCoreApplication::exit, NOT ::exit. QGuiApplication is a local in main, so
+            // ::exit() from inside this callback skips its destructor: the scene graph's
+            // render thread is left running while static destruction tears down underneath
+            // it, and the process dies in teardown. It did, on CI - "smoke OK" followed by
+            // signal 11 and a non-zero status, so a healthy run was reported as a failure.
+            // Asking the event loop to stop lets exec() return, main return, and the
+            // application object destruct in order, which is what stops that thread.
+            //
+            // It did not reproduce on a developer's machine, which is a property of the GL
+            // path rather than of the bug: under WSLg there is a real X server and a real
+            // driver, and the teardown races differently.
             if (unhandled > 0) {
                 fprintf(stderr,
                         "[host] smoke FAILED: %d command(s) reached no handler - see the "
                         "[mount] lines above.\n", unhandled);
-                ::exit(1);
+                QCoreApplication::exit(1);
+                return;
             }
             if (errors > 0) {
                 fprintf(stderr, "[host] smoke FAILED: JavaScript reported an error above.\n");
-                ::exit(1);
+                QCoreApplication::exit(1);
+                return;
             }
             if (views < minimum) {
                 fprintf(stderr,
@@ -433,10 +446,11 @@ int main(int argc, char *argv[]) {
                         "nothing was mounted -\n"
                         "       which is what a render that threw looks like from here.\n",
                         views, minimum);
-                ::exit(1);
+                QCoreApplication::exit(1);
+                return;
             }
             fprintf(stderr, "[host] smoke OK\n");
-            ::exit(0);
+            QCoreApplication::exit(0);
         });
     }
 
