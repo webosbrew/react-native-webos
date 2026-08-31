@@ -74,6 +74,15 @@ public:
     // because on a television focus is this class's idea and nothing else's.
     void requestFocus(Tag tag);
 
+    // The other half of that: an app asking that this view NOT hold focus any more, which
+    // is TextInput.blur() and View.blur(). Does nothing if the view is not the focused one,
+    // so a stale blur cannot steal focus from somewhere else.
+    //
+    // Leaves nothing focused, deliberately. The alternative - guessing where focus should
+    // go instead - is a guess, and handleKey already recovers: with no focused view the
+    // next arrow key takes the first focusable one.
+    void releaseFocus(Tag tag);
+
 private:
     void focus(Tag tag);
     // Scrolls whatever containers are needed so that a newly focused view is on screen.

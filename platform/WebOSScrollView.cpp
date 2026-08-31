@@ -409,6 +409,53 @@ void WebOSScrollView::updateIndicators(QSGNode *root) {
     }
 }
 
+bool WebOSScrollView::handleCommand(const std::string &name, const folly::dynamic &args) {
+    // A number from JavaScript is a double in folly, always - asNumber rather than asInt,
+    // and a scroll offset is fractional far more often than a tag ever is.
+    auto number = [&args](size_t index, qreal fallback) {
+        return args.isArray() && args.size() > index && args[index].isNumber()
+                       ? static_cast<qreal>(args[index].asDouble())
+                       : fallback;
+    };
+    auto boolean = [&args](size_t index, bool fallback) {
+        return args.isArray() && args.size() > index && args[index].isBool()
+                       ? args[index].asBool()
+                       : fallback;
+    };
+    // React Native's offsets are POSITIVE distances scrolled; the content item is moved by
+    // the negative of that, which is the same sign convention revealRect works in.
+    auto go = [this](qreal x, qreal y, bool animated) {
+        const QPointF target(std::clamp(-x, minOffsetX(), maxOffsetX()),
+                             std::clamp(-y, minOffsetY(), maxOffsetY()));
+        if (animated) {
+            animateTo(target);
+            return;
+        }
+        settle_.stop();
+        content_->setX(target.x());
+        content_->setY(target.y());
+        showIndicators();
+        emitScrollEvent(true);
+    };
+
+    if (name == "scrollTo") {
+        go(number(0, 0), number(1, 0), boolean(2, true));
+        return true;
+    }
+    if (name == "scrollToEnd") {
+        // The far end in whichever direction this scrolls. Both are clamped anyway, so
+        // asking for the end of both axes is right for a view that scrolls in one.
+        go(-minOffsetX(), -minOffsetY(), boolean(0, true));
+        return true;
+    }
+    if (name == "flashScrollIndicators") {
+        showIndicators();
+        return true;
+    }
+    // zoomToRect is iOS pinch-zoom, which a remote has no gesture for.
+    return WebOSView::handleCommand(name, args);
+}
+
 bool WebOSScrollView::revealRect(const QRectF &rect) {
     const QSizeF content = contentSize();
     const qreal contentBottom = content.height();

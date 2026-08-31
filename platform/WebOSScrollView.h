@@ -49,6 +49,12 @@ public:
     // into view. Returns true if anything moved.
     bool revealRect(const QRectF &rect);
 
+    // scrollTo, scrollToEnd and flashScrollIndicators - ScrollView's imperative API, and
+    // through it every FlatList method an app uses to move a list: scrollToOffset,
+    // scrollToIndex, scrollToEnd. They are commands, and nothing carried a command to a view
+    // on this platform until recently, so all of them did nothing at all and said nothing.
+    bool handleCommand(const std::string &name, const folly::dynamic &args) override;
+
 public:
     // Offered a drag by the view that was pressed.
     //

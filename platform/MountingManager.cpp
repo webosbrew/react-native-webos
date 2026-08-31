@@ -218,6 +218,22 @@ void MountingManager::dispatchCommand(Tag tag, const std::string &name,
                 static_cast<int>(tag));
         return;
     }
+    // focus, blur and requestTVFocus are answered HERE rather than by the view, because
+    // focus on this platform is FocusManager's idea and nothing else's - a view granting
+    // itself focus would leave the manager's own record of who holds it wrong.
+    //
+    // All three names, because React Native uses different ones for the same intent:
+    // ViewNativeComponent declares focus, blur and requestTVFocus; TextInput's native
+    // components declare focus and blur. An app calling ref.focus() on either should get
+    // the same thing.
+    if (name == "focus" || name == "requestTVFocus") {
+        focusManager_.requestFocus(tag);
+        return;
+    }
+    if (name == "blur") {
+        focusManager_.releaseFocus(tag);
+        return;
+    }
     if (!view->handleCommand(name, args)) {
         // Named rather than counted: the useful thing about an unhandled command is which
         // one it was. scrollTo, focus and blur all arrive here and all still do nothing,

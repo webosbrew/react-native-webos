@@ -16,6 +16,7 @@ import * as React from 'react';
 
 import * as NativeComponentRegistry from 'react-native/Libraries/NativeComponent/NativeComponentRegistry';
 import ReactNativeStyleAttributes from 'react-native/Libraries/Components/View/ReactNativeStyleAttributes';
+import {dispatchCommand, findNodeHandle} from 'react-native/Libraries/ReactNative/RendererProxy';
 import processColor from 'react-native/Libraries/StyleSheet/processColor';
 
 const WebOSTextInput = NativeComponentRegistry.get('WebOSTextInput', () => ({
@@ -52,8 +53,16 @@ const WebOSTextInput = NativeComponentRegistry.get('WebOSTextInput', () => ({
         fontWeight: true,
         fontFamily: true,
         accessible: true,
+        // Without this the prop below is dropped before it reaches C++ and the input is
+        // not focusable at all - see the comment where it is set.
+        focusable: true,
     },
 }));
+
+// The tag of whatever input is focused, kept here because TextInput.State asks for it and
+// there is nowhere else that knows. Set by the component's own onFocus/onBlur, so it stays
+// true whether focus arrived from an arrow key or from a focus() call.
+let focusedInput = null;
 
 const TextInput = React.forwardRef((props, forwardedRef) => {
     const {onChangeText, onChange, onSubmitEditing, onEndEditing, value, defaultValue, ...rest} =
@@ -72,12 +81,60 @@ const TextInput = React.forwardRef((props, forwardedRef) => {
         [onChange, onChangeText],
     );
 
+    // focus() and blur() on the ref, which is what an app calls and what every form library
+    // calls. They are COMMANDS - MountingManager answers focus, blur and requestTVFocus
+    // through FocusManager, because focus on this platform is FocusManager's idea and a view
+    // granting itself focus would leave its record wrong. Before this the ref carried
+    // whatever the host component happened to provide, ref.focus() dispatched nothing, and
+    // an input simply never took focus when asked.
+    const nativeRef = React.useRef(null);
+    React.useImperativeHandle(forwardedRef, () => {
+        const node = nativeRef.current;
+        if (node == null) {
+            return null;
+        }
+        // Spread rather than replaced: a host instance carries measure(), measureLayout()
+        // and the rest, and a library that calls one of those should still find it.
+        return Object.assign(node, {
+            focus: () => dispatchCommand(node, 'focus', []),
+            blur: () => dispatchCommand(node, 'blur', []),
+            isFocused: () => focusedInput === findNodeHandle(node),
+            clear: () => onChangeText && onChangeText(''),
+        });
+    }, [onChangeText]);
+
+    const handleFocus = React.useCallback(
+        event => {
+            focusedInput = event.target ?? findNodeHandle(nativeRef.current);
+            if (props.onFocus) {
+                props.onFocus(event);
+            }
+        },
+        [props.onFocus],
+    );
+    const handleBlur = React.useCallback(
+        event => {
+            focusedInput = null;
+            if (props.onBlur) {
+                props.onBlur(event);
+            }
+        },
+        [props.onBlur],
+    );
+
     return (
         <WebOSTextInput
             {...rest}
-            ref={forwardedRef}
-            // accessible is what this platform reads to decide the remote can land on a
-            // view; an input that cannot be focused cannot be typed into.
+            ref={nativeRef}
+            onFocus={handleFocus}
+            onBlur={handleBlur}
+            // focusable is what this platform reads to decide the remote can land on a
+            // view, and an input that cannot be focused cannot be typed into. It used to
+            // read `accessible`; when that changed to follow react-native-tvos, this shim
+            // was not changed with it and every TextInput silently stopped being reachable -
+            // by the remote AND by ref.focus(). Defaulted to true because a text input is
+            // focusable by its nature, unlike a bare <View>.
+            focusable={props.focusable !== false}
             accessible={props.accessible !== false}
             text={value != null ? value : defaultValue}
             onChange={handleChange}
@@ -90,11 +147,14 @@ const TextInput = React.forwardRef((props, forwardedRef) => {
 TextInput.displayName = 'TextInput';
 
 // React Native's TextInput carries these as statics; apps and libraries check for them.
+// React Native's TextInput carries these as statics, and apps and libraries call them
+// rather than only checking they exist. They were no-ops returning null, which is a shape
+// that satisfies every existence check and does nothing at all.
 TextInput.State = {
-    currentlyFocusedInput: () => null,
-    currentlyFocusedField: () => null,
-    focusTextInput: () => {},
-    blurTextInput: () => {},
+    currentlyFocusedInput: () => focusedInput,
+    currentlyFocusedField: () => focusedInput,
+    focusTextInput: node => node && dispatchCommand(node, 'focus', []),
+    blurTextInput: node => node && dispatchCommand(node, 'blur', []),
 };
 
 export default TextInput;

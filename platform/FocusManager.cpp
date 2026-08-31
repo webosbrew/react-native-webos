@@ -49,6 +49,19 @@ void FocusManager::viewUnmounted(Tag tag) {
     }
 }
 
+void FocusManager::releaseFocus(Tag tag) {
+    if (focusedTag_ != tag || tag == 0) {
+        return;
+    }
+    if (auto *view = viewForTag(tag)) {
+        view->setFocused(false);
+        if (const auto &emitter = view->eventEmitter()) {
+            emitter->onBlur();
+        }
+    }
+    focusedTag_ = 0;
+}
+
 void FocusManager::requestFocus(Tag tag) {
     auto *view = viewForTag(tag);
     if (view == nullptr || !view->isFocusable() || focusedTag_ == tag) {
