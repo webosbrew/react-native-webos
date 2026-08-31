@@ -108,6 +108,34 @@ export class TVEventHandler {
             this.__subscription = null;
         }
     }
+
+    /**
+     * The STATIC form, which is the one the fork's own code calls.
+     *
+     * This is not an extra convenience. metro-config.js points
+     * Libraries/Components/TV/TVEventHandler at this file, so every module inside
+     * react-native that reaches for TVEventHandler gets this class - and three of them call
+     * `TVEventHandler.addListener(cb)` as a static:
+     *
+     *   Libraries/Components/TV/useTVEventHandler.js   the hook every tvOS app uses
+     *   Libraries/Components/TV/TVFocusEventHandler.js which TVTextScrollView needs
+     *
+     * Without it `import {useTVEventHandler} from 'react-native'` - the canonical spelling,
+     * the one react-native-tvos documents - threw "undefined is not a function" from inside
+     * its effect. Found by running the fork's OWN rn-tester examples, which is exactly the
+     * kind of thing a test written by the same hand as the implementation cannot catch:
+     * this port's own examples import useTVEventHandler from js/TVEventHandler.webos, so
+     * they exercised the named export and never the module the rest of the world imports.
+     *
+     * The subscription's shape is the fork's: an object with remove().
+     */
+    static addListener(callback) {
+        return RCTDeviceEventEmitter.addListener(WEBOS_KEY_EVENT, ({key, pressed}) => {
+            if (pressed) {
+                callback(toTVEvent(key, pressed));
+            }
+        });
+    }
 }
 
 export default TVEventHandler;

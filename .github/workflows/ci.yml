@@ -45,17 +45,21 @@ jobs:
       # Every example, not only the one above: each is a different corner of the platform's
       # JavaScript, and one that stops bundling is a broken sample nobody runs until later.
       #
-      # conformance/rntester is skipped, and not because it is broken: it bundles React
-      # Native's OWN test app out of a checkout beside this one (../rn-src), which is not
-      # part of this repository and is not on a runner. It fails with a message saying
-      # exactly that, which is right for it and the wrong thing to gate on.
+      # conformance/rntester and conformance/tvupstream are skipped, and not because they
+      # are broken: both bundle sources out of a checkout beside this one - React Native's
+      # own test app, and react-native-tvos' TV examples from its monorepo - which are not
+      # part of this repository and are not on a runner. They fail with a message saying
+      # exactly that, which is right for them and the wrong thing to gate on.
       #
       # The glob is two levels deep now that the examples are grouped - examples/<group>/<name>.
       - name: Every example bundles
         run: |
           status=0
           for entry in examples/*/*/index.js; do
-            case "$entry" in examples/conformance/rntester/*) printf '  skip  %s (needs ../rn-src)\n' "$entry"; continue;; esac
+            case "$entry" in
+              examples/conformance/rntester/*|examples/conformance/tvupstream/*)
+                printf '  skip  %s (needs a checkout outside this repo)\n' "$entry"; continue;;
+            esac
             if npx react-native bundle --platform webos --entry-file "$entry" \
                 --dev false --bundle-output /tmp/bundle.js > /tmp/bundle.log 2>&1; then
               printf '  ok    %s\n' "$entry"
