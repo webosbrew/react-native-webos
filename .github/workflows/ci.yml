@@ -210,27 +210,34 @@ jobs:
 
           # The fork by npm alias, which is how an app depends on it, and the OVERRIDE that
           # keeps npm from nesting a second react-native underneath it. An app that omits
-          # this is the failure being guarded against - see the platform's own README - so
-          # the check below asserts the warning fires when it is missing.
-          node -e '
-            const fs = require("fs");
-            const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            p.dependencies = {
-              react: "19.2.3",
-              "react-native": "npm:react-native-tvos@0.86.2-0",
-            };
-            // What a React Native app carries to bundle at all, and what this platform's
-            // README tells one to install. @react-native/metro-config is NOT a dependency
-            // of react-native - it must be asked for - and metro.config.js below requires
-            // it, so leaving it out fails before any of this platform is reached.
-            p.devDependencies = {
-              "@react-native-community/cli": "^20.2.0",
-              "@react-native/babel-preset": "^0.86.3",
-              "@react-native/metro-config": "^0.86.3",
-            };
-            p.overrides = {"react-native": "npm:react-native-tvos@0.86.2-0"};
-            fs.writeFileSync("package.json", JSON.stringify(p, null, 2));
-          '
+          # that override is the failure being guarded against, and the step after this one
+          # asserts the warning still fires for it.
+          #
+          # Written as a FILE rather than node -e '...': the script contains apostrophes and
+          # JavaScript comments, and inside a single-quoted shell argument the first
+          # apostrophe ends the string and bash tries to run the rest. It did, and said
+          # "//: Is a directory".
+          cat > patch-package.mjs <<'NODE'
+          import fs from 'fs';
+          const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          p.dependencies = {
+            react: '19.2.3',
+            'react-native': 'npm:react-native-tvos@0.86.2-0',
+          };
+          // What any React Native app needs in order to bundle at all.
+          // @react-native/metro-config is NOT a dependency of react-native - it has to be
+          // asked for - and metro.config.js below requires it, so omitting it fails before
+          // this platform is reached at all.
+          p.devDependencies = {
+            '@react-native-community/cli': '^20.2.0',
+            '@react-native/babel-preset': '^0.86.3',
+            '@react-native/metro-config': '^0.86.3',
+          };
+          p.overrides = {'react-native': 'npm:react-native-tvos@0.86.2-0'};
+          fs.writeFileSync('package.json', JSON.stringify(p, null, 2));
+          NODE
+          node patch-package.mjs
+
           npm install --no-audit --no-fund > /dev/null
           npm install --no-audit --no-fund "$RUNNER_TEMP/platform.tgz" > /dev/null
 
