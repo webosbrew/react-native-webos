@@ -169,12 +169,16 @@ function(webos_add_ipk)
         return()
     endif ()
 
-    set(_verify_args -S -d)
+    # Through check-firmware.cmake rather than directly: the tool always exits 0, so a
+    # target that ran it could report a missing symbol and still succeed - which is exactly
+    # what it did for QJsonValue::toString().
+    set(_verify_args)
     if (IPK_WEBOS_VERSIONS)
         list(APPEND _verify_args -r "${IPK_WEBOS_VERSIONS}")
     endif ()
     add_custom_target(${IPK_TARGET}-verify
-            COMMAND webosbrew-ipk-verify ${_verify_args} "${_ipk}"
+            COMMAND ${CMAKE_COMMAND} -DIPK=${_ipk} "-DEXTRA_ARGS=${_verify_args}"
+                    -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/check-firmware.cmake"
             DEPENDS ${IPK_TARGET}-ipk
             COMMENT "Verifying ${IPK_APPID} against firmware symbol dumps"
             VERBATIM)
