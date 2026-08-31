@@ -13,6 +13,8 @@
 #include <QtGui/QTextLayout>
 #include <QtCore/QString>
 
+#include <limits>
+
 #include <react/renderer/attributedstring/AttributedString.h>
 #include <react/renderer/attributedstring/primitives.h>
 
@@ -52,7 +54,20 @@ void applyFormats(QTextLayout &layout, const AttributedString &attributedString)
 // `alignment` moves each line within `maximumWidth` and does not change the size that
 // comes back - which is what lets measuring pass Natural and painting pass the real
 // alignment without the two disagreeing about how big the text is.
+// `lineHeight` is the height of the LINE BOX, React Native's meaning, not the glyphs'. NaN
+// leaves Qt's own metrics in charge. It DOES change the size that comes back, so measuring
+// and painting must be given the same value - see lineHeightOf.
 QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
-                  TextAlignment alignment = TextAlignment::Natural);
+                  TextAlignment alignment = TextAlignment::Natural,
+                  Float lineHeight = std::numeric_limits<Float>::quiet_NaN());
+
+// One fragment's length in the string toQString built - which is its transformed length,
+// since textTransform can change it. Anything computing offsets into that string must use
+// this rather than the raw fragment.
+int transformedLengthOf(const AttributedString::Fragment &fragment);
+
+// The lineHeight a string asks for, or NaN. Taken from the first fragment, because a line
+// box has one height whatever the nested <Text> runs on it say.
+Float lineHeightOf(const AttributedString &attributedString);
 
 }  // namespace facebook::react::webos

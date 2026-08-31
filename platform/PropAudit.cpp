@@ -275,6 +275,11 @@ void auditTextAttributes(const char *component, const TextAttributes &attributes
     AUDIT_IN(attributes, letterSpacing, Status::Handled);
     AUDIT_IN(attributes, alignment, Status::Handled);
     AUDIT_IN(attributes, textDecorationLineType, Status::Handled);
+    // Applied before layout, in the helper both toQString and formatsFor use.
+    AUDIT_IN(attributes, textTransform, Status::Handled);
+    // The height of the line BOX, imposed by hand - Qt has no such setting. Passed to
+    // measuring and painting from one place, since it changes how tall the text is.
+    AUDIT_IN(attributes, lineHeight, Status::Handled);
     // The three this whole audit exists to have caught. Drawn now - a second geometry node
     // under the glyphs, blurred by the same pass the box shadow uses.
     AUDIT_IN(attributes, textShadowOffset, Status::Handled);
@@ -285,8 +290,7 @@ void auditTextAttributes(const char *component, const TextAttributes &attributes
     // is what hid the shadow for as long as it was hidden.
     AUDIT_IN(attributes, opacity, Status::Missing);
     AUDIT_IN(attributes, fontVariant, Status::Missing);
-    AUDIT_IN(attributes, textTransform, Status::Missing);
-    AUDIT_IN(attributes, lineHeight, Status::Missing);
+
     AUDIT_IN(attributes, baseWritingDirection, Status::Missing);
     AUDIT_IN(attributes, lineBreakMode, Status::Missing);
     AUDIT_IN(attributes, textDecorationColor, Status::Missing);

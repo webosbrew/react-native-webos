@@ -39,15 +39,24 @@ TextMeasurement measureWithQt(const AttributedStringBox &attributedStringBox,
     layout.setFont(webos::fontFor(attributedString.getFragments().front().textAttributes));
     webos::applyFormats(layout, attributedString);
 
+    // lineHeight goes to BOTH halves or to neither. It changes how tall the text is, so a
+    // measurement taken without it and a paint taken with it disagree, and the visible
+    // result is text clipped by the box Yoga was told to make. Alignment is the opposite
+    // case and stays absent here - it moves lines inside a width without changing the size.
     const auto size = webos::layoutText(layout, layoutConstraints.maximumSize.width,
-                                        paragraphAttributes.maximumNumberOfLines);
+                                        paragraphAttributes.maximumNumberOfLines,
+                                        TextAlignment::Natural,
+                                        webos::lineHeightOf(attributedString));
 
     // Attachments are inline views. Fabric lays them out itself and only needs to be told
     // where the text put them; each occupies one object-replacement character.
     int characterIndex = 0;
     for (const auto &fragment : attributedString.getFragments()) {
         if (!fragment.isAttachment()) {
-            characterIndex += QString::fromStdString(fragment.string).length();
+            // The transformed length, for the same reason formatsFor uses it: these are
+            // offsets into the string the layout was given, and textTransform can change
+            // how long a fragment is.
+            characterIndex += webos::transformedLengthOf(fragment);
             continue;
         }
         QTextLine line = layout.lineForTextPosition(characterIndex);

@@ -120,7 +120,8 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
         applyFormats(layout, attributedString_);
         const auto &attributes = attributedString_.getFragments().front().textAttributes;
         layoutText(layout, width(), paragraphAttributes_.maximumNumberOfLines,
-                   attributes.alignment.value_or(TextAlignment::Natural));
+                   attributes.alignment.value_or(TextAlignment::Natural),
+                   lineHeightOf(attributedString_));
         layout.draw(&painter, QPointF(0, 0));
         painter.end();
 
