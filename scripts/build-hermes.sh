@@ -57,7 +57,18 @@ src="$here/hermes/src"
 host="$here/hermes/build-host"
 target="$here/hermes/build-webos"
 
-[ -f "$toolchain" ] || { echo "No webOS NDK at $sdk - set WEBOS_SDK"; exit 1; }
+# HERMES_HOST_ONLY builds the compilers and the host VM and stops.
+#
+# The host half needs no NDK at all - it is an ordinary x86-64 build - and something that
+# only renders on a desktop should not have to install a 1.2 GB cross toolchain to get it.
+# build.yml's smoke job is exactly that case: it builds rn-host and nothing for a
+# television, and its Hermes fallback used to run this script whole and die on the line
+# below with a message about a toolchain it has no reason to own.
+host_only="${HERMES_HOST_ONLY:-}"
+
+if [ -z "$host_only" ]; then
+    [ -f "$toolchain" ] || { echo "No webOS NDK at $sdk - set WEBOS_SDK"; exit 1; }
+fi
 
 if [ ! -d "$src" ]; then
     mkdir -p "$here/hermes"
@@ -91,6 +102,13 @@ cmake -S "$src" -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release -DHERMES_ENABLE_D
 # libhermesvm.so for the host as well as the target: cmake/hermes.cmake uses it for the
 # host build (-DRN_WEBOS_HOST=ON), which renders the same tree on a desktop.
 ninja -C "$host" hermesc shermes libhermesvm.so
+
+if [ -n "$host_only" ]; then
+    echo
+    echo "hermes (host only): $host/lib/libhermesvm.so"
+    echo "hermesc:            $host/bin/hermesc"
+    exit 0
+fi
 
 cmake -S "$src" -B "$target" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain" \

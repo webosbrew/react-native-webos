@@ -1,3 +1,9 @@
+# Two of the three questions asked of every commit - the two that need no toolchain:
+#
+#   1. does it build as the libraries we ship?   -> `libs`      (build.yml)
+#   2. is the API wiring actually behaving?      -> `behaviour`  (build.yml)
+#   3. do apps built ON it still build?          -> `consumer`   (here)
+#
 # What a hosted runner can check on every push.
 #
 # Not the native half - build.yml cross-compiles that and checks the binaries it produces.
@@ -153,3 +159,125 @@ jobs:
             python3 scripts/check-compat.py --ipk "$RUNNER_TEMP/ci-$variant"/*.ipk \
               --releases '>=2' --releases '<2'
           done
+
+  # QUESTION 3: do apps built ON this still build?
+  #
+  # Everything else here looks at the platform from INSIDE its own repository, which is the
+  # one vantage point from which a consumer's failures are invisible. In this tree npm has
+  # already resolved react-native correctly, metro.config.js is this repository's own - it
+  # exists "for this repository's own examples" and hard-codes RNTester paths - and every
+  # file is present whether or not `files` would have shipped it.
+  #
+  # A consumer has none of that. They install a TARBALL, get whatever npm's resolution gives
+  # them, and configure Metro through the published withWebOS. Every one of those is a place
+  # this port has actually broken:
+  #
+  #   * react-native-tvos peer-depends on stock react-native, so npm nests a SECOND copy.
+  #     Two React Natives split the view-config registry and every bundle dies on its first
+  #     <Text> with a message that names nothing wrong. scripts/check-react-native-install.js
+  #     exists to warn about exactly this, and nothing has ever exercised it.
+  #   * `files` decides what ships. A module that resolves here because it is on disk is not
+  #     necessarily in the tarball.
+  #
+  # So this builds the real tarball with `npm pack` - prepare and all - and installs it into
+  # a project that is not this one.
+  consumer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+
+      - name: Pack the tarball a consumer would install
+        id: pack
+        run: |
+          # --silent, because npm prints the filename on stdout and anything else would be
+          # captured with it.
+          tarball="$(npm pack --silent)"
+          mv "$tarball" "$RUNNER_TEMP/platform.tgz"
+          ls -l "$RUNNER_TEMP/platform.tgz"
+
+      - name: A project that is not this repository
+        run: |
+          set -e
+          app="$RUNNER_TEMP/consumer-app"
+          mkdir -p "$app"
+          cd "$app"
+          npm init -y > /dev/null
+
+          # The fork by npm alias, which is how an app depends on it, and the OVERRIDE that
+          # keeps npm from nesting a second react-native underneath it. An app that omits
+          # this is the failure being guarded against - see the platform's own README - so
+          # the check below asserts the warning fires when it is missing.
+          node -e '
+            const fs = require("fs");
+            const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            p.dependencies = {
+              react: "19.2.3",
+              "react-native": "npm:react-native-tvos@0.86.2-0",
+            };
+            // What a React Native app carries to bundle at all, and what this platform's
+            // README tells one to install. @react-native/metro-config is NOT a dependency
+            // of react-native - it must be asked for - and metro.config.js below requires
+            // it, so leaving it out fails before any of this platform is reached.
+            p.devDependencies = {
+              "@react-native-community/cli": "^20.2.0",
+              "@react-native/babel-preset": "^0.86.3",
+              "@react-native/metro-config": "^0.86.3",
+            };
+            p.overrides = {"react-native": "npm:react-native-tvos@0.86.2-0"};
+            fs.writeFileSync("package.json", JSON.stringify(p, null, 2));
+          '
+          npm install --no-audit --no-fund > /dev/null
+          npm install --no-audit --no-fund "$RUNNER_TEMP/platform.tgz" > /dev/null
+
+          # Exactly what the platform tells an app to write.
+          cat > metro.config.js <<'JS'
+          const {getDefaultConfig} = require('@react-native/metro-config');
+          const {withWebOS} = require('@webosbrew/react-native-webos/metro-config');
+          module.exports = withWebOS(getDefaultConfig(__dirname));
+          JS
+          cat > index.js <<'JS'
+          import {AppRegistry, Text, View, Pressable, FlatList} from 'react-native';
+          import React from 'react';
+          const App = () => (
+            <View style={{flex: 1}}>
+              <Text>an app that is not one of the platform's examples</Text>
+              <Pressable><Text>press</Text></Pressable>
+              <FlatList data={[1, 2, 3]} keyExtractor={String}
+                        renderItem={({item}) => <Text>{String(item)}</Text>} />
+            </View>
+          );
+          AppRegistry.registerComponent('ConsumerApp', () => App);
+          JS
+
+          # <Text> is the canary: a split view-config registry kills the bundle here, and it
+          # is the exact failure a duplicated react-native produces.
+          npx react-native bundle --platform webos --entry-file index.js \
+            --dev false --bundle-output "$RUNNER_TEMP/consumer.js"
+          bytes=$(wc -c < "$RUNNER_TEMP/consumer.js")
+          echo "bundled $bytes bytes"
+          # A bundle that exists but is a stub would pass a file-exists check.
+          [ "$bytes" -gt 100000 ] || { echo "bundle is implausibly small"; exit 1; }
+          grep -q "ConsumerApp" "$RUNNER_TEMP/consumer.js" || {
+            echo "the app's own component is not in the bundle"; exit 1; }
+
+      - name: And the duplicate-react-native warning still fires
+        run: |
+          # The guard is only worth having if it still triggers. A project WITHOUT the
+          # override is the shape that breaks, so the warning must appear for it - and if it
+          # ever stops, the check above would go on passing while real apps broke.
+          app="$RUNNER_TEMP/broken-app"
+          mkdir -p "$app/node_modules/react-native/node_modules/react-native"
+          echo '{"name":"broken","dependencies":{"react-native":"npm:react-native-tvos@0.86.2-0"}}' > "$app/package.json"
+          echo '{"name":"react-native","version":"0.86.2-0"}' > "$app/node_modules/react-native/package.json"
+          echo '{"name":"react-native","version":"0.86.3"}' > "$app/node_modules/react-native/node_modules/react-native/package.json"
+          out=$(node -e "
+            require('./scripts/check-react-native-install.js').warnAboutReactNativeInstall('$app');
+          " 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -qi "react-native" || {
+            echo "the duplicate-install guard said nothing about a duplicated install"; exit 1; }

@@ -1,3 +1,16 @@
+# Three questions are asked of every commit, and each has a job of its own:
+#
+#   1. does it build as the libraries we ship?   -> `libs`      (here)
+#   2. is the API wiring actually behaving?      -> `behaviour`  (here)
+#   3. do apps built ON it still build?          -> `consumer`   (ci.yml)
+#
+# Separate because they fail for unrelated reasons and one must not hide another: a renderer
+# that compiles can still have every command dropped on the floor, and a platform that
+# behaves perfectly inside this repository can still be unusable from a project that
+# INSTALLS it - which is the one vantage point from which a duplicated react-native, a file
+# missing from `files`, or a peer dependency resolving differently can be seen at all.
+# `consumer` lives in ci.yml because it needs no toolchain and should answer in seconds.
+#
 # Cross-build the native half, and check it can start on the televisions it claims.
 #
 # This is the check the other two workflows cannot make. ci.yml runs on every push but
@@ -41,7 +54,16 @@ env:
   WEBOS_SDK: /opt/arm-webos-linux-gnueabi_sdk-buildroot
 
 jobs:
-  native:
+  # QUESTION 1: does it build as the libraries we ship?
+  #
+  # Not "does it compile" - does it produce the artefacts a television actually loads, and
+  # will they load there. So this cross-compiles every product, refuses a compat binary whose
+  # sealed halves can see each other, checks every symbol each binary needs against LG's
+  # firmware dumps, and then stages the runtime a consumer installs and packages an ipk from
+  # it. That last step is not a repetition of the others: what this repository builds for
+  # itself and what it ships are different files, and the difference is where libatomic.so.1
+  # went missing for as long as the runtime existed.
+  libs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
@@ -57,7 +79,9 @@ jobs:
         id: tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build ccache clang
+          # cmake for the same reason as the smoke job below: the runner image happens to
+          # carry it, which is not the same as this workflow asking for it.
+          sudo apt-get install -y cmake ninja-build ccache clang
           # Into the Hermes cache key below. Hermes is built with clang - the GCC build of
           # the pinned version jumps to a garbage address during VM init on armv7 - so the
           # compiler is an input to what comes out, and a runner image that bumps clang
@@ -231,7 +255,7 @@ jobs:
   # Does the app start?
   #
   # Nothing else here asks. javascript in ci.yml bundles every example, and a bundle that
-  # builds says nothing about whether it runs; native above cross-compiles, seals and checks
+  # builds says nothing about whether it runs; libs above cross-compiles, seals and checks
   # every symbol against LG's firmware dumps, and not one of those steps executes a line of
   # JavaScript. A duplicated react-native in node_modules once split the view-config registry
   # so that every bundle died on its first <Text>, and both workflows were green on it. It
@@ -245,19 +269,50 @@ jobs:
   # Under QT_QPA_PLATFORM=offscreen, so it needs no display and no xvfb. It cannot grab a
   # frame that way, which is fine: --smoke counts the mounting tree rather than looking at it.
   #
-  # needs: native, and that is the whole cost control. The host target is a second full
-  # compile of ReactCommon, but by the time this runs the Hermes cache is warm - native built
-  # and saved it - so this is a compile against caches rather than another half-hour of
-  # Hermes. Its ccache is its own key: a different compiler and a different architecture, and
-  # sharing one with the cross build would evict it every run.
+  # QUESTION 2: is the API wiring actually behaving?
+  #
+  # The only job that can fail for a reason other than "it did not compile". It builds
+  # rn-host - the same React instance, the same Fabric mounting and the same QQuickItems as
+  # the television build, everything in platform/ except LunaService - and runs the app.
+  #
+  # NOT needs: libs, deliberately. This is the only job that can say a feature stopped
+  # WORKING rather than that the build stopped compiling, and it used to wait for a cross
+  # build and an armv7 Hermes to finish first - so the fastest signal arrived last. It runs
+  # in parallel now.
+  #
+  # What made that safe is HERMES_HOST_ONLY below. This job installs no NDK and needs none:
+  # it builds rn-host and nothing for a television. On a cache miss it now builds the host
+  # half of Hermes alone, rather than running a script that dies on a missing cross
+  # toolchain. It still only RESTORES the Hermes cache - the libs job owns that key and saves it -
+  # so a miss costs this job one host build and nothing afterwards.
+  #
+  # Its ccache is its own key: a different compiler and a different architecture, and sharing
+  # one with the cross build would evict it every run.
   #
   # It found a bug the first time it was run: a render that threw took the process down with
   # SIGSEGV inside ExceptionsManager, so the one report that would have explained the failure
   # never printed. See platform/ExceptionsManager.h.
-  smoke:
-    needs: native
+  behaviour:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # A runner has no display and no GPU, and this port's renderer is a real OpenGL scene
+      # graph - so both of these are load-bearing rather than tidy.
+      #
+      # offscreen gives Qt a platform with no display. It is NOT enough on its own: Qt still
+      # creates an OpenGL context, and a container that has libGL but no DRIVER fails to
+      # create one, which QSGRenderLoop treats as fatal - handleContextCreationFailure calls
+      # abort(), so the app dies with signal 6 before a line of the app has run. That is what
+      # happened the first time this workflow was run under act, and the driver -
+      # libgl1-mesa-dri, the software rasteriser - is installed above because of it.
+      #
+      # LIBGL_ALWAYS_SOFTWARE makes the choice deterministic rather than leaving mesa to
+      # decide there is no hardware. QT_QUICK_BACKEND=software is deliberately NOT used: the
+      # software scene graph cannot run a custom QSGMaterial, and this port draws its
+      # backgrounds, shadows, gradients and image effects with them - so it would test a
+      # renderer nobody ships.
+      QT_QPA_PLATFORM: offscreen
+      LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -274,8 +329,18 @@ jobs:
         id: tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build ccache clang \
-            qtbase5-dev qtdeclarative5-dev qtmultimedia5-dev libqt5multimedia5-plugins
+          # cmake and libboost-dev are named rather than assumed, and both were found the
+          # same way: by running this workflow locally under act, whose runner image is not
+          # GitHub's. cmake was missing and Hermes died with "command not found"; then folly
+          # failed on boost/preprocessor/control/expr_iif.hpp.
+          #
+          # boost is the more interesting of the two. cmake/third-party.cmake declares
+          # `add_library(boost INTERFACE)` - an empty target - so folly takes boost from the
+          # SYSTEM include path. The cross build finds it in the NDK's sysroot; the host
+          # build has only what this line installs. Headers alone, which is all folly wants.
+          sudo apt-get install -y cmake libboost-dev ninja-build ccache clang \
+            qtbase5-dev qtdeclarative5-dev qtmultimedia5-dev libqt5multimedia5-plugins \
+            libgl1-mesa-dri libglx-mesa0 libegl-mesa0
           # libqt5multimedia5-plugins is what carries the gstreamer mediaservice. Without it
           # Qt finds no service for org.qt-project.qt.mediaplayer and <Video> does nothing at
           # all on the host - which is a silent gap, since the component still mounts.
@@ -305,9 +370,19 @@ jobs:
             hermes/build-webos
             hermes/build-host
           key: hermes-v2-${{ env.NDK_TAG }}-${{ steps.tools.outputs.clang }}-${{ hashFiles('scripts/build-hermes.sh', 'patches/hermes-*.patch', 'package-lock.json') }}
+          # Broad, because this job no longer runs after libs and may see a key that job
+          # has not saved yet. Any hermes-v2- entry carries a usable host build.
           restore-keys: hermes-v2-
-      - name: Build Hermes if that missed
-        run: '[ -f hermes/build-host/lib/libhermesvm.so ] || npm run hermes'
+      # HERMES_HOST_ONLY, because this job installs no NDK and has no reason to: it builds
+      # rn-host and nothing for a television. Without it the fallback ran the whole script
+      # and died on "No webOS NDK", which is a confusing way to say "the cache missed".
+      #
+      # It should not normally run at all - needs: libs would have meant that job had already built
+      # and saved this - so reaching it means the cache was evicted between the two jobs.
+      - name: Build Hermes for the host if that missed
+        env:
+          HERMES_HOST_ONLY: '1'
+        run: '[ -f hermes/build-host/lib/libhermesvm.so ] || ./scripts/build-hermes.sh'
 
       - run: npm run codegen
 
@@ -342,8 +417,6 @@ jobs:
       # JavaScript, and 20 seconds because the assertions wait for conditions rather than
       # sleeping - a slow runner should make this take longer, not make it flaky.
       - name: The platform still behaves
-        env:
-          QT_QPA_PLATFORM: offscreen
         run: |
           npx react-native bundle --platform webos \
             --entry-file examples/conformance/behaviour/index.js \
@@ -357,8 +430,6 @@ jobs:
       # which is why ci.yml singles it out too; tvapi carries every TV focus prop, whose
       # C++ is the part of this port with no equivalent anywhere upstream.
       - name: Every one of them starts
-        env:
-          QT_QPA_PLATFORM: offscreen
         run: |
           status=0
           for entry in examples/apps/basic examples/apps/navigation examples/conformance/surface examples/focus/tvapi; do
