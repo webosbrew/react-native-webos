@@ -32,7 +32,10 @@ function(_rn_webos_video ABI NO_VIDEO OUT_HAVE OUT_SRCS)
         set(${OUT_SRCS} "" PARENT_SCOPE)
         return()
     endif ()
-    if (RN_WEBOS_HOST AND NOT TARGET Qt5::Multimedia)
+    # The cache variable qt5/CMakeLists.txt sets, not `TARGET Qt5::Multimedia`: imported
+    # targets are directory-scoped and this function runs somewhere else, so that test was
+    # always false and the host build never had video.
+    if (RN_WEBOS_HOST AND NOT RN_WEBOS_HOST_HAVE_MULTIMEDIA)
         set(${OUT_HAVE} 0 PARENT_SCOPE)
         set(${OUT_SRCS} "" PARENT_SCOPE)
         return()

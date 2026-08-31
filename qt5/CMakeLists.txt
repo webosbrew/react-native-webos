@@ -17,6 +17,15 @@ if (RN_WEBOS_HOST)
     add_library(qt5-tv INTERFACE)
     target_link_libraries(qt5-tv INTERFACE
             Qt5::Core Qt5::Gui Qt5::Qml Qt5::Quick Qt5::Network)
+    # Recorded in a cache variable, not left to `if (TARGET Qt5::Multimedia)` elsewhere.
+    # find_package's imported targets are DIRECTORY-scoped, and _rn_webos_video in
+    # cmake/platform.cmake runs in another directory entirely - so that test was false even
+    # on a machine with qtmultimedia5-dev installed, and the host build left <Video> out
+    # while cheerfully reporting nothing. The visible symptom was a desktop run answering
+    # __webosCapabilities.video === false, which is webOS 1's answer, so <Video> took its
+    # no-video path and there was no way to iterate on video anywhere but a television.
+    set(RN_WEBOS_HOST_HAVE_MULTIMEDIA ${Qt5Multimedia_FOUND} CACHE INTERNAL
+            "Qt5Multimedia was found for the host build")
     if (Qt5Multimedia_FOUND)
         target_link_libraries(qt5-tv INTERFACE Qt5::Multimedia)
     else ()

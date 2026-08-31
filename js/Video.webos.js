@@ -7,6 +7,18 @@
  *
  *     import Video from '@webosbrew/react-native-webos/js/Video.webos';
  *
+ * or, since metro-config.js redirects the package name here, simply
+ *
+ *     import Video from 'react-native-video';
+ *
+ * WHAT IS NOT HERE, stated because a missing prop on this platform is SILENT - anything not
+ * in validAttributes below is dropped on the way to C++, so an app gets no error and no
+ * behaviour. Against react-native-video v6: there is no ref, so seek(), pause() and
+ * resume() cannot be called imperatively; and rate, poster, controls, playInBackground,
+ * selectedAudioTrack, selectedTextTrack, onLoadStart, onSeek, onReadyForDisplay and
+ * onPlaybackStateChanged do not exist. What is here is what the television's pipeline is
+ * already driven by.
+ *
  *     <Video source={{uri}} style={{width: 1280, height: 720}} resizeMode="contain"
  *            onLoad={({duration}) => ...} onEnd={...} />
  *

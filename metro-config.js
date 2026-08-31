@@ -94,6 +94,19 @@ const PLATFORM_PACKAGES = {
     // shim, which explains why that is an answer rather than a stub.
     'react-native-safe-area-context': path.join(
         __dirname, 'js', 'react-native-safe-area-context.webos.js'),
+    // react-native-video is a community package whose every platform is native code, so
+    // there is nothing for webos to resolve and a TV app that imports it does not bundle at
+    // all. js/Video.webos.js was written against that package's prop names from the start -
+    // source, paused, repeat, volume, muted, resizeMode, onLoad, onProgress, onEnd, onError,
+    // onBuffer - so pointing the name at it costs nothing and makes those apps build.
+    //
+    // It is NOT all of v6, and the difference is worth knowing before an app depends on it:
+    // there is no ref (so no seek, pause or resume through one), and rate, poster, controls,
+    // playInBackground, selectedAudioTrack, selectedTextTrack, onLoadStart, onSeek,
+    // onReadyForDisplay and onPlaybackStateChanged are absent. Unknown props are forwarded
+    // to the native view, where a prop missing from validAttributes is dropped in silence -
+    // so an app using one of those gets no error and no behaviour. See the shim's header.
+    'react-native-video': path.join(__dirname, 'js', 'Video.webos.js'),
 };
 
 // withWebOS(config) -> config
