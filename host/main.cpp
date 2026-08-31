@@ -36,6 +36,8 @@
 #include "ReactHost.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <functional>
 
 int main(int argc, char *argv[]) {
     // The same handler the television installs. A segfault on a desktop is no more
@@ -136,6 +138,33 @@ int main(int argc, char *argv[]) {
                                               "ms", QStringLiteral("1500"));
     parser.addOption(clickOption);
     parser.addOption(clickAfterOption);
+
+    // Did the app start? Nothing automated ever asked before this.
+    //
+    // The workflows bundle every example, cross-compile the native half, seal it and check
+    // every symbol it needs against LG's firmware dumps - and not one of those steps runs a
+    // line of JavaScript. A duplicated react-native in node_modules split the view-config
+    // registry so that every bundle died on its first <Text>, and both workflows were green
+    // on it; it was found by starting rn-host by hand.
+    //
+    // So: run for a while, then answer. Two questions, because either alone can be passed
+    // by an app that is broken:
+    //
+    //   did JavaScript report an error   React reports a render that threw through
+    //                                    console.error - see ReactHost::jsErrorCount
+    //   did anything mount               a tree that throws while rendering mounts nothing,
+    //                                    quietly, and an error nobody printed is invisible
+    //
+    // --smoke rather than a mode of --grab: it needs no window contents, and so it runs
+    // under QT_QPA_PLATFORM=offscreen, on a runner with no display at all.
+    const QCommandLineOption smokeOption("smoke",
+                                         "Run for this long, then exit non-zero unless the "
+                                         "app mounted views and reported no errors.", "ms");
+    const QCommandLineOption smokeViewsOption("smoke-views",
+                                              "How many mounted items --smoke should insist "
+                                              "on.", "n", QStringLiteral("1"));
+    parser.addOption(smokeOption);
+    parser.addOption(smokeViewsOption);
     parser.process(app);
 
     const QStringList wh = parser.value(sizeOption).split(QLatin1Char('x'));
@@ -358,6 +387,42 @@ int main(int argc, char *argv[]) {
                 fprintf(stderr, "[host] could not write %s\n", qPrintable(path));
             }
             QCoreApplication::quit();
+        });
+    }
+
+    if (parser.isSet(smokeOption)) {
+        const int minimum = parser.value(smokeViewsOption).toInt();
+        QTimer::singleShot(parser.value(smokeOption).toInt(), &window, [&window, minimum]() {
+            // Counted rather than grabbed. A screenshot would prove more, but it needs a
+            // scene graph that has drawn, and the point of this check is to run where there
+            // is no display - so it asks the mounting tree what it holds instead.
+            std::function<int(QQuickItem *)> count = [&count](QQuickItem *item) {
+                int n = 0;
+                const auto children = item->childItems();
+                for (QQuickItem *child : children) {
+                    n += 1 + count(child);
+                }
+                return n;
+            };
+            const int views = count(window.contentItem());
+            const int errors = facebook::react::webos::ReactHost::jsErrorCount();
+            fprintf(stderr, "[host] smoke: %d mounted item(s), %d JavaScript error(s)\n",
+                    views, errors);
+            if (errors > 0) {
+                fprintf(stderr, "[host] smoke FAILED: JavaScript reported an error above.\n");
+                ::exit(1);
+            }
+            if (views < minimum) {
+                fprintf(stderr,
+                        "[host] smoke FAILED: %d mounted item(s), wanted at least %d.\n"
+                        "       The bundle evaluated and the surface started, and then "
+                        "nothing was mounted -\n"
+                        "       which is what a render that threw looks like from here.\n",
+                        views, minimum);
+                ::exit(1);
+            }
+            fprintf(stderr, "[host] smoke OK\n");
+            ::exit(0);
         });
     }
 

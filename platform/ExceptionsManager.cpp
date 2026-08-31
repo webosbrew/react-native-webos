@@ -35,18 +35,18 @@ ExceptionsManager::ExceptionsManager(std::shared_ptr<CallInvoker> jsInvoker)
     : NativeExceptionsManagerCxxSpec<ExceptionsManager>(std::move(jsInvoker)) {}
 
 void ExceptionsManager::reportFatalException(jsi::Runtime &runtime, const std::string &message,
-                                             const jsi::Array &stack, double /*exceptionId*/) {
+                                             jsi::Array stack, double /*exceptionId*/) {
     fprintf(stderr, "[js] fatal: %s\n", message.c_str());
     printStack(runtime, stack);
 }
 
 void ExceptionsManager::reportSoftException(jsi::Runtime &runtime, const std::string &message,
-                                            const jsi::Array &stack, double /*exceptionId*/) {
+                                            jsi::Array stack, double /*exceptionId*/) {
     fprintf(stderr, "[js] error: %s\n", message.c_str());
     printStack(runtime, stack);
 }
 
-void ExceptionsManager::reportException(jsi::Runtime &runtime, const jsi::Object &data) {
+void ExceptionsManager::reportException(jsi::Runtime &runtime, jsi::Object data) {
     auto messageValue = data.getProperty(runtime, "message");
     auto isFatal = data.getProperty(runtime, "isFatal");
     fprintf(stderr, "[js] %s: %s\n", isFatal.isBool() && isFatal.getBool() ? "fatal" : "error",

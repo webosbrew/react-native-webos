@@ -57,6 +57,16 @@
 
 namespace facebook::react::webos {
 
+// Every error JavaScript has reported this process. Written from the runtime's callbacks,
+// which are plain function pointers with nothing to capture, so it is a namespace-scope
+// counter rather than a member - and atomic because the JS thread writes it while whoever
+// asks reads from Qt's.
+static std::atomic<int> jsErrors{0};
+
+int ReactHost::jsErrorCount() {
+    return jsErrors.load();
+}
+
 // Which of React Native's staged features this platform asks for.
 //
 // The animated backend is off by default and DefaultTurboModules will not hand out
@@ -167,6 +177,7 @@ ReactHost::ReactHost(QQuickItem *rootItem)
     instance_ = std::make_unique<ReactInstance>(
             makeJSRuntime(), messageQueueThread_, timerManager_,
             [](jsi::Runtime & /*runtime*/, const JsErrorHandler::ProcessedError &error) {
+                ++jsErrors;
                 fprintf(stderr, "[js] unhandled: %s\n", error.message.c_str());
             });
     timerManager_->setRuntimeExecutor(instance_->getBufferedRuntimeExecutor());
@@ -356,6 +367,13 @@ void ReactHost::installBindings() {
                                                                  "error"};
                             const int index = (level >= 0 && level <= 3)
                                                       ? static_cast<int>(level) : 1;
+                            // Counted, not only printed. React reports a render that threw
+                            // through console.error and nothing else - "View config getter
+                            // callback for component `RCTText` must be a function" arrives
+                            // here, the screen stays black, and the process exits 0.
+                            if (index == 3) {
+                                ++jsErrors;
+                            }
                             fprintf(stderr, "[js %s] %s\n", kNames[index],
                                     args[0].getString(rt).utf8(rt).c_str());
                             return jsi::Value::undefined();

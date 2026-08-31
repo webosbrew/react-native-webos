@@ -25,12 +25,31 @@ public:
 
     // Deprecated in the JS spec, but still what an unhandled error reaches first.
     void reportFatalException(jsi::Runtime &runtime, const std::string &message,
-                              const jsi::Array &stack, double exceptionId);
+                              jsi::Array stack, double exceptionId);
     void reportSoftException(jsi::Runtime &runtime, const std::string &message,
-                             const jsi::Array &stack, double exceptionId);
+                             jsi::Array stack, double exceptionId);
 
     // The current path: everything the JS side knows, in one object.
-    void reportException(jsi::Runtime &runtime, const jsi::Object &data);
+    // Every jsi:: argument by value, and it has to be: taking one by const reference is a
+    // dangling reference on the first line of the method, not a style preference.
+    //
+    // ReactCommon's bridging layer converts each argument in the call expression itself -
+    // react/bridging/Class.h:29 - through fromJs, whose jsi overload is
+    //
+    //     -> decltype(static_cast<ReturnT>(std::move(convert(rt, ...))))
+    //
+    // With ReturnT deduced as `const jsi::Object&`, convert() builds a Converter temporary,
+    // the static_cast turns it into a jsi::Object temporary, and fromJs returns a reference
+    // to that temporary - which dies at the end of fromJs's own return statement, before the
+    // method it was converted for is entered. The object's handle is released with it, so
+    // reading a property off it reaches a freed slot: SIGSEGV inside HermesRuntimeImpl::
+    // getProperty, with `this` at null.
+    //
+    // Taking it by value makes fromJs return the object rather than a reference to it, and
+    // there is nothing to dangle. Only reportException was reproduced - a render that throws
+    // took the whole process down before it could print why - but the other two have the
+    // same shape and the same conversion, so they are the same bug.
+    void reportException(jsi::Runtime &runtime, jsi::Object data);
 
     // No redbox on a television.
     void dismissRedbox(jsi::Runtime &runtime);

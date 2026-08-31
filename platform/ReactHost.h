@@ -48,6 +48,16 @@ public:
     ReactHost(const ReactHost &) = delete;
     ReactHost &operator=(const ReactHost &) = delete;
 
+    // How many times JavaScript has reported an error - an unhandled exception, or a
+    // console.error, which is what React itself uses to report a failed render.
+    //
+    // Process-wide rather than per-instance, because that is the shape of what it counts:
+    // both sources are stateless callbacks handed to the runtime, and there is one runtime
+    // in a process. It exists so that a run can be judged without reading its log - see
+    // rn-host's --smoke, which is what CI uses to find out whether the app it just built
+    // can start at all.
+    static int jsErrorCount();
+
     // Reads and evaluates a Metro bundle from a file. Returns false if it cannot be read.
     bool loadBundle(const std::string &path);
 

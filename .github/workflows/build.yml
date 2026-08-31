@@ -227,3 +227,125 @@ jobs:
           # to hardcode filenames that come from each firmware's qreal.
           python3 scripts/check-compat.py --ipk "$RUNNER_TEMP/pkg-compat"/*.ipk \
             --releases '>=2' --releases '<2'
+
+  # Does the app start?
+  #
+  # Nothing else here asks. javascript in ci.yml bundles every example, and a bundle that
+  # builds says nothing about whether it runs; native above cross-compiles, seals and checks
+  # every symbol against LG's firmware dumps, and not one of those steps executes a line of
+  # JavaScript. A duplicated react-native in node_modules once split the view-config registry
+  # so that every bundle died on its first <Text>, and both workflows were green on it. It
+  # was found by starting rn-host by hand on a desktop.
+  #
+  # So this starts it. rn-host is the same React instance, the same Fabric mounting and the
+  # same QQuickItems as the television build - everything in platform/ except LunaService -
+  # and --smoke runs it for a few seconds and then asks two questions: did JavaScript report
+  # an error, and did anything mount. Either alone can be passed by an app that is broken.
+  #
+  # Under QT_QPA_PLATFORM=offscreen, so it needs no display and no xvfb. It cannot grab a
+  # frame that way, which is fine: --smoke counts the mounting tree rather than looking at it.
+  #
+  # needs: native, and that is the whole cost control. The host target is a second full
+  # compile of ReactCommon, but by the time this runs the Hermes cache is warm - native built
+  # and saved it - so this is a compile against caches rather than another half-hour of
+  # Hermes. Its ccache is its own key: a different compiler and a different architecture, and
+  # sharing one with the cross build would evict it every run.
+  #
+  # It found a bug the first time it was run: a render that threw took the process down with
+  # SIGSEGV inside ExceptionsManager, so the one report that would have explained the failure
+  # never printed. See platform/ExceptionsManager.h.
+  smoke:
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+
+      # The desktop's own Qt, which qt5/CMakeLists.txt uses in place of the television's when
+      # RN_WEBOS_HOST is on. Multimedia is optional there and installed anyway, so that <Video>
+      # is compiled in rather than quietly absent - a smoke run against a build missing half
+      # the components would be a weaker check than it looks.
+      - name: Qt and Ninja
+        id: tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache clang \
+            qtbase5-dev qtdeclarative5-dev qtmultimedia5-dev libqt5multimedia5-plugins
+          # Into the Hermes key below, exactly as in native - the two jobs must compute the
+          # same key or this one restores nothing and rebuilds Hermes for no reason. clang
+          # itself is only needed on that miss path, since build-hermes.sh builds with it.
+          echo "clang=$(clang --version | head -1 | tr -cd 'A-Za-z0-9.')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore third-party sources
+        uses: actions/cache/restore@v4
+        with:
+          path: third-party
+          key: third-party-${{ hashFiles('scripts/fetch-third-party.sh', 'package-lock.json') }}
+      - name: Fetch third-party sources if that missed
+        run: '[ -d third-party/folly ] || npm run third-party'
+
+      # Restore-only, and the same key native uses. This job needs hermes/build-host, which
+      # scripts/build-hermes.sh builds first and native has already saved. On a miss - the
+      # cache evicted between the two jobs - building it here is right, but saving it is not:
+      # native owns that key.
+      - name: Restore Hermes
+        id: hermes-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            hermes/src
+            hermes/build-webos
+            hermes/build-host
+          key: hermes-v2-${{ env.NDK_TAG }}-${{ steps.tools.outputs.clang }}-${{ hashFiles('scripts/build-hermes.sh', 'patches/hermes-*.patch', 'package-lock.json') }}
+          restore-keys: hermes-v2-
+      - name: Build Hermes if that missed
+        run: '[ -f hermes/build-host/lib/libhermesvm.so ] || npm run hermes'
+
+      - run: npm run codegen
+
+      - name: Restore compiled objects
+        id: ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-host-${{ github.sha }}
+          restore-keys: ccache-host-
+
+      - name: Build the host renderer
+        run: |
+          cmake -B build-host -G Ninja -DRN_WEBOS_HOST=ON \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build-host --target rn-host
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.ccache
+          key: ccache-host-${{ github.sha }}
+
+      # More than one, because they fail differently. basic is the smallest thing that mounts
+      # anything at all; navigation drives the JavaScript native-stack, which is where a
+      # missing shim shows up; surface is the example that touches the most of the platform,
+      # which is why ci.yml singles it out too.
+      - name: Every one of them starts
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          status=0
+          for entry in examples/apps/basic examples/apps/navigation examples/conformance/surface; do
+            echo "== $entry"
+            npx react-native bundle --platform webos --entry-file "$entry/index.js" \
+              --dev false --bundle-output /tmp/smoke.js > /dev/null
+            if timeout 120 ./build-host/host/rn-host --bundle /tmp/smoke.js --smoke 5000; then
+              printf '  ok    %s\n' "$entry"
+            else
+              printf '  FAIL  %s\n' "$entry"
+              status=1
+            fi
+          done
+          exit $status
