@@ -48,7 +48,27 @@ QString transformedText(const AttributedString::Fragment &fragment) {
         // surrounding text lays out around it.
         return QString(QChar::ObjectReplacementCharacter);
     }
-    const QString text = QString::fromStdString(fragment.string);
+    // Newlines become U+2028 LINE SEPARATOR, which is what makes them break.
+    //
+    // QTextLayout does not treat U+000A as anything - its line loop breaks on WIDTH, and a
+    // newline is just another character to it, so `"one\ntwo"` came out as "onetwo". Qt
+    // expects the caller to have split paragraphs itself, which is what QTextDocument does
+    // and this does not. U+2028 is the character its text engine DOES take as a mandatory
+    // break inside one layout, so the split can be expressed in the string rather than by
+    // running a layout per paragraph and keeping the format ranges aligned across them.
+    //
+    // Done here, in the shared helper, so that toQString and formatsFor see the same
+    // lengths. CRLF is the one case that shortens - two characters become one - and it
+    // shortens identically for both.
+    //
+    // WebOSTextInputView has done this since multiline inputs were written; see the
+    // `shown.replace` there. <Text> is simply the half that never got it, which is worth
+    // knowing because it means the technique was already proven on a television rather
+    // than chosen here.
+    QString text = QString::fromStdString(fragment.string);
+    text.replace(QStringLiteral("\r\n"), QString(QChar::LineSeparator));
+    text.replace(QLatin1Char('\n'), QChar(QChar::LineSeparator));
+    text.replace(QLatin1Char('\r'), QChar(QChar::LineSeparator));
     switch (fragment.textAttributes.textTransform.value_or(TextTransform::None)) {
         case TextTransform::Uppercase:
             return mapCase(text, true);

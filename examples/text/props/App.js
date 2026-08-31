@@ -27,9 +27,13 @@
  * "iPhone" is in the sample on purpose. capitalize must leave the rest of each word alone -
  * CSS's rule and React Native's - so it becomes "IPhone" and must never become "Iphone".
  *
- * KNOWN GAP, visible here: a literal newline does not break a line. QTextLayout does not
- * treat \n as a break, and nothing here splits paragraphs before handing it over, so the
- * last row below runs together. See the task that came out of this file.
+ * The last row is a literal newline, which used to run together on one line: QTextLayout
+ * breaks on WIDTH and takes U+000A as just another character. It is turned into U+2028 LINE
+ * SEPARATOR, the character Qt's text engine does take as a mandatory break inside one
+ * layout - which keeps this to one layout, and so keeps the format ranges over one string.
+ * The green box around it is drawn by the layout rather than given a height, so if the
+ * measurement ever stops agreeing with the paint the box will be one line tall around two
+ * lines of text.
  */
 import React from 'react';
 import {Text, View} from 'react-native';
@@ -76,9 +80,15 @@ export default function App() {
       {transformed(300, 'lowercase', 'hello iPhone world')}
       {transformed(400, 'capitalize', 'hello iPhone world')}
 
-      <Text style={{position: 'absolute', left: 700, top: 560, color: '#8a8a8a', fontSize: 28}}>
-        {'a newline\nshould break here, and does not yet'}
-      </Text>
+      {/* Not absolutely positioned in height: the View wraps whatever the text measured
+          to, so the border is the measurement made visible. Two lines of text in a box one
+          line tall would mean TextMeasure and WebOSTextView had stopped agreeing. */}
+      <View style={{position: 'absolute', left: 700, top: 560, borderWidth: 2,
+                    borderColor: '#41cd52', alignSelf: 'flex-start'}}>
+        <Text style={{color: '#8a8a8a', fontSize: 28}}>
+          {'a newline\nbreaks here now'}
+        </Text>
+      </View>
     </View>
   );
 }
