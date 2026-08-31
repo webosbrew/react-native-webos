@@ -61,15 +61,20 @@ private:
     // false on a television without the plugin, where there is no video to be had.
     bool ensurePlayer();
     void applyPlaneGeometry();
+    // The decoded resolution, from the plane if it has one and the demuxer otherwise.
+    QSize decodedSize() const;
+    // Emits onLoad, once, when there is something worth reporting. `force` reports whatever
+    // is known rather than waiting any longer.
+    void reportLoad(bool force);
     const WebOSVideoEventEmitter *emitter() const;
 
     QMediaPlayer *player_{nullptr};
     // Owned by the player's service, not by this. Null when the plugin in use has no window
     // control - a desktop Qt, say - which is how "no video on this platform" arrives.
     QVideoWindowControl *windowControl_{nullptr};
-    // onLoad is reported once, from whichever status arrives first - see the comment at the
-    // switch. Without this an app would be told the media loaded twice.
+    // onLoad is reported once. See reportLoad(), which decides WHEN as well as whether.
     bool loadReported_{false};
+    bool loadDeadlineArmed_{false};
 
     QString source_;
     bool paused_{false};

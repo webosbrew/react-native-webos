@@ -38,6 +38,13 @@ export default function App() {
     const [muted, setMuted] = useState(false);
     const [mode, setMode] = useState('contain');
     const [status, setStatus] = useState('loading');
+    // Three separate pieces, and they were one string. onBuffer overwrote it with
+    // "buffering" the moment the pipeline stalled, so the two facts onLoad carries - the
+    // decoded size and the duration - were visible for a fraction of a second on a fast
+    // stream and never at all on a television, where buffering always happens. What the
+    // example exists to show was the first thing it threw away.
+    const [natural, setNatural] = useState('?x?');
+    const [duration, setDuration] = useState('?s');
     const [position, setPosition] = useState(0);
     // The imperative half of react-native-video's API. seek is a COMMAND rather than a prop
     // because that is what it is - "go to 30 seconds" is an event, and a prop would need an
@@ -48,7 +55,8 @@ export default function App() {
         <View style={{flex: 1, backgroundColor: 'transparent', paddingLeft: 80, paddingTop: 40}}>
             <Text style={{fontSize: 32, color: '#ffffff', marginBottom: 6}}>Video</Text>
             <Text style={{fontSize: 20, color: '#8b949e', marginBottom: 16}}>
-                {status} · {position.toFixed(1)}s · {mode} · {muted ? 'muted' : 'sound'}
+                {natural} · {position.toFixed(1)}s of {duration} · {status} · {mode} ·{' '}
+                {muted ? 'muted' : 'sound'}
             </Text>
 
             {/* Deliberately inside a box with a visible border: the border is the app's own
@@ -63,11 +71,12 @@ export default function App() {
                     muted={muted}
                     resizeMode={mode}
                     style={{flex: 1}}
-                    onLoad={({duration, naturalSize}) =>
-                        setStatus(`${naturalSize.width}x${naturalSize.height}, ${duration.toFixed(0)}s`)
-                    }
+                    onLoad={event => {
+                        setNatural(`${event.naturalSize.width}x${event.naturalSize.height}`);
+                        setDuration(`${event.duration.toFixed(0)}s`);
+                    }}
                     onProgress={({currentTime}) => setPosition(currentTime)}
-                    onBuffer={({isBuffering}) => isBuffering && setStatus('buffering')}
+                    onBuffer={({isBuffering}) => setStatus(isBuffering ? 'buffering' : 'playing')}
                     onEnd={() => setStatus('ended')}
                     onError={({error}) => setStatus('error: ' + error)}
                 />

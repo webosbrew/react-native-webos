@@ -1,6 +1,7 @@
 #include "WebOSVideoView.h"
 
 #include <QtMultimedia/QMediaPlayer>
+#include <QtCore/QTimer>
 #include <QtMultimedia/QMediaMetaData>
 #include <QtMultimedia/QMediaService>
 #include <QtMultimedia/QVideoWindowControl>
@@ -11,6 +12,7 @@
 #include <cstdio>
 
 namespace facebook::react::webos {
+
 
 WebOSVideoView::WebOSVideoView(QQuickItem *parent) : WebOSView(parent) {}
 
@@ -88,54 +90,18 @@ bool WebOSVideoView::ensurePlayer() {
                     case QMediaPlayer::StalledMedia:
                         events->onBuffer(true);
                         break;
-                    // LoadedMedia AND BufferedMedia, because which of them a backend
-                    // actually emits is a backend's own business. Qt's gstreamer service
-                    // goes LoadingMedia -> BufferedMedia and never passes through
-                    // LoadedMedia at all, so an onLoad hung on that status alone simply
-                    // never fired - and onLoad is where an app learns the duration, so
-                    // "the video plays but the app thinks it is still loading" was the
-                    // whole of the symptom. Reported once either way.
+                    // Which of these a backend emits is its own business: Qt's
+                    // gstreamer service goes LoadingMedia -> BufferedMedia and never passes
+                    // through LoadedMedia, so an onLoad hung on that alone never fired at
+                    // all. Either one means the media is known; reportLoad decides whether
+                    // it is known WELL ENOUGH yet.
                     case QMediaPlayer::BufferedMedia:
                         events->onBuffer(false);
-                        [[fallthrough]];
-                    case QMediaPlayer::LoadedMedia: {
-                        if (loadReported_) {
-                            break;
-                        }
-                        loadReported_ = true;
-                        // nativeSize is what the decoder found, and it is not known before
-                        // this - which is why the plane is positioned again here rather than
-                        // only at layout.
-                        // The decoded resolution, from whichever source has it.
-                        //
-                        // nativeSize() is the plane's own answer and the better one when it
-                        // is there. It is not always: on webOS 3.4.0 (Qt 5.4.1) it is
-                        // -1 x -1 at this point, because that decoder has not published a
-                        // size yet, and an app laying out from naturalSize computed nonsense
-                        // from it. There is no plane at all on a desktop, so it is -1 x -1
-                        // there too.
-                        //
-                        // metaData(Resolution) is the player's answer and comes from the
-                        // demuxer rather than the renderer, so it is available earlier and
-                        // without a plane. Measured on the host: nativeSize -1 x -1 while
-                        // metaData said 1920x1080 for the same stream at the same moment.
-                        //
-                        // Preferred in that order so nothing changes on a set where the
-                        // plane already answers correctly.
-                        QSize size = windowControl_ != nullptr ? windowControl_->nativeSize()
-                                                               : QSize(-1, -1);
-                        if (!size.isValid()) {
-                            const QSize fromMetaData =
-                                    player_->metaData(QMediaMetaData::Resolution).toSize();
-                            if (fromMetaData.isValid()) {
-                                size = fromMetaData;
-                            }
-                        }
-                        applyPlaneGeometry();
-                        events->onLoad(double(player_->duration()) / 1000.0, size.width(),
-                                       size.height());
+                        reportLoad(false);
                         break;
-                    }
+                    case QMediaPlayer::LoadedMedia:
+                        reportLoad(false);
+                        break;
                     case QMediaPlayer::EndOfMedia:
                         if (repeat_) {
                             player_->setPosition(0);
@@ -148,6 +114,19 @@ bool WebOSVideoView::ensurePlayer() {
                         break;
                 }
             });
+
+    // The size arriving LATE is the whole of the naturalSize bug on webOS 3.4.0: the plane
+    // has no size at the moment the media reports itself loaded, and reading it then gives
+    // -1 x -1. This is the plane saying it now knows - which is both when onLoad can carry a
+    // real number and when the geometry has to be applied again, since applyPlaneGeometry
+    // consumes the same size.
+    if (windowControl_ != nullptr) {
+        QObject::connect(windowControl_, &QVideoWindowControl::nativeSizeChanged, this,
+                         [this]() {
+                             applyPlaneGeometry();
+                             reportLoad(false);
+                         });
+    }
 
     QObject::connect(player_, &QMediaPlayer::positionChanged, this, [this](qint64 position) {
         if (const auto *events = emitter()) {
@@ -197,6 +176,60 @@ bool WebOSVideoView::handleCommand(const std::string &name, const folly::dynamic
         player_->setPosition(static_cast<qint64>(args[0].asDouble() * 1000.0));
     }
     return true;
+}
+
+QSize WebOSVideoView::decodedSize() const {
+    // nativeSize() is the plane's own answer and the better one when it is there. It is not
+    // always: on webOS 3.4.0 (Qt 5.4.1) it is -1 x -1 for a while after the media loads,
+    // because that decoder has not published a size yet. There is no plane at all on a
+    // desktop, so it is -1 x -1 there too.
+    //
+    // metaData(Resolution) is the player's answer, from the demuxer rather than the
+    // renderer, so it is available earlier and without a plane. Measured on the host:
+    // nativeSize -1 x -1 while metaData said 1920x1080 for the same stream at the same
+    // moment.
+    if (windowControl_ != nullptr) {
+        const QSize fromPlane = windowControl_->nativeSize();
+        if (fromPlane.isValid()) {
+            return fromPlane;
+        }
+    }
+    const QSize fromMetaData = player_->metaData(QMediaMetaData::Resolution).toSize();
+    return fromMetaData.isValid() ? fromMetaData : QSize(-1, -1);
+}
+
+void WebOSVideoView::reportLoad(bool force) {
+    if (loadReported_) {
+        return;
+    }
+    const QSize size = decodedSize();
+    if (!size.isValid() && !force) {
+        // Nothing worth reporting yet. Wait for the size - nativeSizeChanged calls back here
+        // - but not for ever: an app whose onLoad never arrives is worse off than one told
+        // -1 x -1, because it cannot even decide to carry on without the number. One second
+        // is far longer than any backend has taken to publish a size and short enough that
+        // nobody is left waiting on a stream that will never have one.
+        if (!loadDeadlineArmed_) {
+            loadDeadlineArmed_ = true;
+            // A QTimer object rather than QTimer::singleShot(int, QObject*, Functor). That
+            // overload compiles to QTimer::singleShotImpl, which the televisions this
+            // targets do not export - the cross build linked it lazily and
+            // rn-example-verify refused it. Connecting a lambda to a timer's own signal
+            // goes through QObject::connectImpl, which every webOS Qt has.
+            auto *deadline = new QTimer(this);
+            deadline->setSingleShot(true);
+            QObject::connect(deadline, &QTimer::timeout, this, [this]() { reportLoad(true); });
+            deadline->start(1000);
+        }
+        return;
+    }
+    const auto *events = emitter();
+    if (events == nullptr) {
+        return;
+    }
+    loadReported_ = true;
+    applyPlaneGeometry();
+    events->onLoad(double(player_->duration()) / 1000.0, size.width(), size.height());
 }
 
 void WebOSVideoView::applyPlaneGeometry() {
