@@ -46,7 +46,8 @@ TextMeasurement measureWithQt(const AttributedStringBox &attributedStringBox,
     const auto size = webos::layoutText(layout, layoutConstraints.maximumSize.width,
                                         paragraphAttributes.maximumNumberOfLines,
                                         TextAlignment::Natural,
-                                        webos::lineHeightOf(attributedString));
+                                        webos::lineHeightOf(attributedString),
+                                        paragraphAttributes.ellipsizeMode);
 
     // Attachments are inline views. Fabric lays them out itself and only needs to be told
     // where the text put them; each occupies one object-replacement character.

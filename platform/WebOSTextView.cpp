@@ -121,7 +121,7 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
         const auto &attributes = attributedString_.getFragments().front().textAttributes;
         layoutText(layout, width(), paragraphAttributes_.maximumNumberOfLines,
                    attributes.alignment.value_or(TextAlignment::Natural),
-                   lineHeightOf(attributedString_));
+                   lineHeightOf(attributedString_), paragraphAttributes_.ellipsizeMode);
         layout.draw(&painter, QPointF(0, 0));
         painter.end();
 

@@ -317,8 +317,11 @@ void auditParagraphAttributes(const char *component, const ParagraphAttributes &
     static const ParagraphAttributes defaults{};
 
     AUDIT_IN(attributes, maximumNumberOfLines, Status::Handled);
+    // Acts only when maximumNumberOfLines actually cut the text short, which is also when
+    // React Native means it to.
+    AUDIT_IN(attributes, ellipsizeMode, Status::Handled);
 
-    AUDIT_IN(attributes, ellipsizeMode, Status::Missing);
+
     AUDIT_IN(attributes, textBreakStrategy, Status::Missing);
     AUDIT_IN(attributes, textAlignVertical, Status::Missing);
     // Shrink-to-fit, and its three bounds, which only mean anything together.

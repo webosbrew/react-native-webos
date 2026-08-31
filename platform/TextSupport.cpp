@@ -1,7 +1,10 @@
 #include "TextSupport.h"
 
+#include <QtGui/QFontMetrics>
+
 #include <react/renderer/graphics/ColorComponents.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -231,12 +234,28 @@ void applyFormats(QTextLayout &layout, const AttributedString &attributedString)
     QT_WARNING_POP
 }
 
-QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
-                  TextAlignment alignment, Float lineHeight) {
-    QTextOption option = layout.textOption();
-    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    layout.setTextOption(option);
+namespace {
 
+// Qt's spelling of React Native's four modes. Clip has no Qt equivalent because it is the
+// absence of eliding - the text simply stops.
+Qt::TextElideMode elideModeFor(EllipsizeMode mode) {
+    switch (mode) {
+        case EllipsizeMode::Head: return Qt::ElideLeft;
+        case EllipsizeMode::Middle: return Qt::ElideMiddle;
+        case EllipsizeMode::Tail: return Qt::ElideRight;
+        case EllipsizeMode::Clip: break;
+    }
+    return Qt::ElideNone;
+}
+
+// One pass of the line loop. Returns the size, and reports through `overflowedAt` where the
+// last line began when the line limit cut the text short - which is what the elide pass
+// needs to know and cannot find out any other way.
+QSizeF layoutLines(QTextLayout &layout, qreal maximumWidth, int maxLines,
+                   TextAlignment alignment, Float lineHeight, int *overflowedAt) {
+    if (overflowedAt != nullptr) {
+        *overflowedAt = -1;
+    }
     layout.beginLayout();
     qreal height = 0;
     qreal width = 0;
@@ -282,12 +301,175 @@ QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
         }
         width = std::max(width, line.naturalTextWidth());
         if (maxLines > 0 && ++lines >= maxLines) {
+            if (overflowedAt != nullptr &&
+                line.textStart() + line.textLength() < layout.text().length()) {
+                *overflowedAt = line.textStart();
+            }
             break;
         }
     }
     layout.endLayout();
 
     return QSizeF(width, height);
+}
+
+// Move the format ranges from the string that was elided onto the one that replaced it.
+//
+// Clamping their lengths is enough for Tail, where everything past the cut is simply gone.
+// It is WRONG for Middle and Head, which remove characters from inside the string: every
+// range after the cut then describes characters that have shifted, and the visible result is
+// a bold run landing on the wrong word - which is exactly what the first version of this
+// did.
+//
+// The mapping is recovered from the two strings rather than from the elide mode, because Qt
+// decides how much to keep and only Qt knows: whatever survived is a common PREFIX and a
+// common SUFFIX with the ellipsis between them. Measuring those two gives the shift, and it
+// is the same arithmetic for all three modes - Tail is just the case where the suffix is
+// empty.
+QList<QTextLayout::FormatRange> remapFormats(const QList<QTextLayout::FormatRange> &formats,
+                                             const QString &oldText, const QString &newText,
+                                             int tailStart, const QString &tail,
+                                             const QString &elided) {
+    int prefix = 0;
+    while (prefix < tail.length() && prefix < elided.length() &&
+           tail.at(prefix) == elided.at(prefix)) {
+        ++prefix;
+    }
+    int suffix = 0;
+    while (suffix < tail.length() - prefix && suffix < elided.length() - prefix &&
+           tail.at(tail.length() - 1 - suffix) == elided.at(elided.length() - 1 - suffix)) {
+        ++suffix;
+    }
+    // Kept, in coordinates of the OLD string: [0, keptUpTo) and [keptFrom, oldText.length()).
+    const int keptUpTo = tailStart + prefix;
+    const int keptFrom = oldText.length() - suffix;
+    const int shift = newText.length() - oldText.length();  // negative
+
+    QList<QTextLayout::FormatRange> out;
+    out.reserve(formats.size());
+    // Not named `emit`: Qt defines that as a macro, and a lambda by that name does not
+    // survive the preprocessor.
+    auto keep = [&out](QTextLayout::FormatRange range, int start, int end) {
+        if (end <= start) {
+            return;
+        }
+        range.start = start;
+        range.length = end - start;
+        out.append(range);
+    };
+    // Where the ellipsis sits in the NEW string. It has to end up inside somebody's format
+    // range or it is drawn in the layout's default pen - and every colour this renderer
+    // draws comes from a range, so the default pen is the painter's, which is black. The
+    // symptom is an ellipsis that is present, correctly positioned, measured, and invisible
+    // on a dark app. It cost a screenshot to notice, since a GAP between two words looks
+    // exactly like an ellipsis that was never added.
+    const int ellipsisStart = keptUpTo;
+    const int ellipsisEnd = keptUpTo + (elided.length() - prefix - suffix);
+
+    for (const QTextLayout::FormatRange &range : formats) {
+        const int from = range.start;
+        const int to = range.start + range.length;
+        // The part before the cut keeps its offsets; the part after it moves by however
+        // many characters went. A range that SPANS the cut takes the ellipsis with it -
+        // which is also the right answer for what it should look like, since the ellipsis
+        // stands in for the characters that range described.
+        const int prefixEnd = (from < keptUpTo && to > keptUpTo) ? ellipsisEnd
+                                                                 : std::min(to, keptUpTo);
+        keep(range, std::min(from, keptUpTo), prefixEnd);
+        keep(range, std::max(from, keptFrom) + shift, std::max(to, keptFrom) + shift);
+    }
+
+    // Head elides from the START, so there may be no range before the cut to carry the
+    // ellipsis. Give it to the run that follows instead.
+    const bool covered = std::any_of(out.cbegin(), out.cend(),
+                                     [&](const QTextLayout::FormatRange &range) {
+                                         return range.start <= ellipsisStart &&
+                                                range.start + range.length >= ellipsisEnd;
+                                     });
+    if (!covered) {
+        for (QTextLayout::FormatRange &range : out) {
+            if (range.start == ellipsisEnd) {
+                range.length += ellipsisEnd - ellipsisStart;
+                range.start = ellipsisStart;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
+                  TextAlignment alignment, Float lineHeight, EllipsizeMode ellipsizeMode) {
+    QTextOption option = layout.textOption();
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout.setTextOption(option);
+
+    int overflowedAt = -1;
+    QSizeF size = layoutLines(layout, maximumWidth, maxLines, alignment, lineHeight,
+                              &overflowedAt);
+
+    const Qt::TextElideMode elide = elideModeFor(ellipsizeMode);
+    if (elide == Qt::ElideNone || !std::isfinite(maximumWidth)) {
+        // Clip, which is what this did before the other three existed: the text stops where
+        // the line limit says and nothing marks that it was cut. maxLines of 0 is unlimited
+        // and never overflows, so it leaves here too.
+        return size;
+    }
+
+    // Eliding measures with the layout's BASE font, and a last line whose fragments use
+    // several fonts is therefore measured against the first one's - so the elided string can
+    // still be too wide, the re-layout wraps it, and the ellipsis lands on a line the limit
+    // then throws away. The visible result is truncated text with NO ellipsis at all, which
+    // is worse than not having implemented this.
+    //
+    // So it retries, and each retry asks for a narrower string. Narrowing the BUDGET rather
+    // than trusting the same measurement twice is the point: elidedText hands back a string
+    // it believes fits in the width given, so asking it again with the same width returns
+    // the same string, and a loop built on "shorten until it fits" never shortens anything.
+    // The budget drops by an ellipsis' width per attempt, which converges quickly for the
+    // only case that needs it - a last line carrying a font larger than the paragraph's.
+    QT_WARNING_PUSH
+    QT_WARNING_DISABLE_DEPRECATED
+    // width(), not horizontalAdvance(): the latter arrived in Qt 5.11 and the oldest
+    // televisions here run 5.4.1.
+    const qreal step = std::max(qreal(1), QFontMetricsF(layout.font())
+                                                  .width(QStringLiteral("\u2026")));
+    QT_WARNING_POP
+    qreal budget = maximumWidth;
+    for (int attempt = 0; overflowedAt >= 0 && attempt < 8; ++attempt, budget -= step) {
+        if (budget <= 0) {
+            break;
+        }
+        const QString text = layout.text();
+        // Everything from where the last line began, not just what fitted on it. That is
+        // the difference between "abcd..." and an ellipsis pretending the rest of the
+        // string does not exist, and it is what makes Middle and Head mean anything.
+        const QString tail = text.mid(overflowedAt);
+        const QString elided = QFontMetricsF(layout.font()).elidedText(tail, elide, budget);
+        if (elided.length() >= tail.length()) {
+            // No progress at this width. Not a reason to stop - the next attempt asks for
+            // less - but there is nothing to apply or re-lay this time round.
+            continue;
+        }
+        const QString replacement = text.left(overflowedAt) + elided;
+
+        QT_WARNING_PUSH
+        QT_WARNING_DISABLE_DEPRECATED
+        const QList<QTextLayout::FormatRange> formats = layout.additionalFormats();
+        QT_WARNING_POP
+        layout.setText(replacement);
+        QT_WARNING_PUSH
+        QT_WARNING_DISABLE_DEPRECATED
+        layout.setAdditionalFormats(remapFormats(formats, text, replacement, overflowedAt,
+                                                 tail, elided));
+        QT_WARNING_POP
+
+        size = layoutLines(layout, maximumWidth, maxLines, alignment, lineHeight,
+                           &overflowedAt);
+    }
+    return size;
 }
 
 }  // namespace facebook::react::webos

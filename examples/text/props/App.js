@@ -27,6 +27,21 @@
  * "iPhone" is in the sample on purpose. capitalize must leave the rest of each word alone -
  * CSS's rule and React Native's - so it becomes "IPhone" and must never become "Iphone".
  *
+ * ellipsizeMode acts only when numberOfLines actually cut the text short, and Clip - the
+ * absence of an ellipsis - is what this did before the other three existed. It works by
+ * replacing the last line with an elided version of EVERYTHING from where that line began,
+ * not just of the characters that fitted on it, which is what makes Head and Middle mean
+ * anything. Two things had to be got right and are easy to get wrong:
+ *
+ *   The format ranges move with it. Middle and Head remove characters from INSIDE the
+ *   string, so every run after the cut shifts; clamping lengths is enough for Tail only.
+ *   The rich-text rows below are here to catch that - a bold run landing on the wrong word
+ *   is what the first version did.
+ *
+ *   The ellipsis needs a format of its own, or it is drawn in the layout's default pen -
+ *   black, since every colour here comes from a range. It was present, positioned and
+ *   measured, and invisible, which looks exactly like an ellipsis that was never added.
+ *
  * The last row is a literal newline, which used to run together on one line: QTextLayout
  * breaks on WIDTH and takes U+000A as just another character. It is turned into U+2028 LINE
  * SEPARATOR, the character Qt's text engine does take as a mandatory break inside one
@@ -69,6 +84,36 @@ const transformed = (top, textTransform, text) => (
   </Text>
 );
 
+const S = 'the quick brown fox jumps over the lazy dog and keeps on running';
+
+const elided = (top, mode) => (
+  <View
+    key={top}
+    style={{position: 'absolute', left: 100, top, width: 600, borderWidth: 1,
+            borderColor: '#41cd52'}}>
+    <Text numberOfLines={1} ellipsizeMode={mode} style={{color: '#ffffff', fontSize: 30}}>
+      {S}
+    </Text>
+  </View>
+);
+
+// The same four again, over a string carrying several colours and a font a third larger
+// than the paragraph's. The larger run is deliberate: eliding measures with the layout's
+// base font, so a last line with a bigger font in it is measured short, and without the
+// retry the ellipsis lands on a line the limit throws away.
+const elidedRich = (top, mode) => (
+  <View
+    key={top}
+    style={{position: 'absolute', left: 100, top, width: 600, borderWidth: 1,
+            borderColor: '#41cd52'}}>
+    <Text numberOfLines={1} ellipsizeMode={mode} style={{color: '#ffffff', fontSize: 30}}>
+      plain then <Text style={{color: '#ff7f27'}}>orange</Text> then{' '}
+      <Text style={{fontWeight: 'bold'}}>bold</Text> then{' '}
+      <Text style={{color: '#41cd52', fontSize: 40}}>bigger green</Text> then plain again
+    </Text>
+  </View>
+);
+
 export default function App() {
   return (
     <View style={{flex: 1, backgroundColor: '#000000'}}>
@@ -79,6 +124,12 @@ export default function App() {
       {transformed(200, 'uppercase', 'hello iPhone world')}
       {transformed(300, 'lowercase', 'hello iPhone world')}
       {transformed(400, 'capitalize', 'hello iPhone world')}
+
+      {elided(700, 'clip')}
+      {elided(780, 'tail')}
+      {elided(860, 'middle')}
+      {elided(940, 'head')}
+      {elidedRich(1010, 'tail')}
 
       {/* Not absolutely positioned in height: the View wraps whatever the text measured
           to, so the border is the measurement made visible. Two lines of text in a box one

@@ -57,9 +57,14 @@ void applyFormats(QTextLayout &layout, const AttributedString &attributedString)
 // `lineHeight` is the height of the LINE BOX, React Native's meaning, not the glyphs'. NaN
 // leaves Qt's own metrics in charge. It DOES change the size that comes back, so measuring
 // and painting must be given the same value - see lineHeightOf.
+// `ellipsizeMode` acts only when `maxLines` actually cut the text short. Clip is the
+// absence of eliding - the text simply stops - and is what this did before the others
+// existed. It changes the string the layout holds, so it must reach measuring and painting
+// alike, like lineHeight and unlike alignment.
 QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
                   TextAlignment alignment = TextAlignment::Natural,
-                  Float lineHeight = std::numeric_limits<Float>::quiet_NaN());
+                  Float lineHeight = std::numeric_limits<Float>::quiet_NaN(),
+                  EllipsizeMode ellipsizeMode = EllipsizeMode::Clip);
 
 // One fragment's length in the string toQString built - which is its transformed length,
 // since textTransform can change it. Anything computing offsets into that string must use
