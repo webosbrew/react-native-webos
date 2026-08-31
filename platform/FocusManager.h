@@ -114,6 +114,9 @@ private:
     // Restricted to `branch` when one is given, so that focus cannot land on a screen
     // buried under the one being looked at.
     Tag findFirstFocusable(const QQuickItem *branch = nullptr) const;
+    // The reading-order half of that, on its own so hasTVPreferredFocus on a CONTAINER can
+    // ask for the first focusable thing inside it without recursing into itself.
+    Tag firstInReadingOrder(const QQuickItem *branch) const;
     Tag findInDirection(const std::string &key) const;
     // The innermost view at or above `from` that declares trapFocus<direction>. Focus may
     // not leave it in that direction. Null when nothing traps.

@@ -273,37 +273,9 @@ QRectF FocusManager::absoluteRect(const WebOSView *view) const {
     return QRectF(x, y, view->width(), view->height());
 }
 
-Tag FocusManager::findFirstFocusable(const QQuickItem *branch) const {
-    // hasTVPreferredFocus first, and it is not a tiebreak. An app that marks the control
-    // a screen should open on has said something reading order cannot express - the
-    // "continue watching" button is rarely the topmost-leftmost thing on the screen. Only
-    // when nothing claims it does reading order decide.
-    //
-    // Two views both claiming it is an app bug, but it must not be a bug that behaves
-    // differently on each mount: views_ is an unordered_map, so "the first one found" is
-    // whatever the hash table happens to hand back. The claimants are ranked by the same
-    // reading order used below, which at least makes the wrong app deterministic.
-    Tag preferred = 0;
-    QPointF preferredOrigin;
-    for (const auto &[tag, view] : views_) {
-        if (!view->hasTVPreferredFocus() || !view->isFocusable()) {
-            continue;
-        }
-        if (branch != nullptr && !isUnder(view, branch)) {
-            continue;
-        }
-        const QRectF rect = absoluteRect(view);
-        if (preferred == 0 || rect.y() < preferredOrigin.y() ||
-            (rect.y() == preferredOrigin.y() && rect.x() < preferredOrigin.x())) {
-            preferred = tag;
-            preferredOrigin = rect.topLeft();
-        }
-    }
-    if (preferred != 0) {
-        return preferred;
-    }
-
-    // Topmost, then leftmost: reading order, which is where a viewer expects to start.
+// The topmost-leftmost focusable view under `branch`, or under everything when branch is
+// null. Reading order, which is the answer when nothing has said anything better.
+Tag FocusManager::firstInReadingOrder(const QQuickItem *branch) const {
     Tag best = 0;
     QPointF bestOrigin;
     for (const auto &[tag, view] : views_) {
@@ -329,6 +301,58 @@ Tag FocusManager::findFirstFocusable(const QQuickItem *branch) const {
         }
     }
     return best;
+}
+
+Tag FocusManager::findFirstFocusable(const QQuickItem *branch) const {
+    // hasTVPreferredFocus first, and it is not a tiebreak. An app that marks the control
+    // a screen should open on has said something reading order cannot express - the
+    // "continue watching" button is rarely the topmost-leftmost thing on the screen. Only
+    // when nothing claims it does reading order decide.
+    //
+    // Two views both claiming it is an app bug, but it must not be a bug that behaves
+    // differently on each mount: views_ is an unordered_map, so "the first one found" is
+    // whatever the hash table happens to hand back. The claimants are ranked by the same
+    // reading order used below, which at least makes the wrong app deterministic.
+    // A CONTAINER may claim it, not only a control, and that is the common spelling rather
+    // than an edge case: <Switch> has no hasTVPreferredFocus of its own, so an app wraps it
+    // in a <View> that carries the prop. Requiring the claimant to be focusable ITSELF made
+    // every one of those silently do nothing - the wrapper is not focusable, so it was
+    // skipped, and focus fell to reading order as though the prop had never been written.
+    //
+    // So a claimant counts if it is focusable, or if anything under it is; and in the second
+    // case focus goes to the first focusable thing inside, in reading order, which is what
+    // wrapping something in a preferred container means.
+    WebOSView *preferredView = nullptr;
+    QPointF preferredOrigin;
+    for (const auto &[tag, view] : views_) {
+        if (!view->hasTVPreferredFocus()) {
+            continue;
+        }
+        if (branch != nullptr && !isUnder(view, branch)) {
+            continue;
+        }
+        const QRectF rect = absoluteRect(view);
+        if (preferredView == nullptr || rect.y() < preferredOrigin.y() ||
+            (rect.y() == preferredOrigin.y() && rect.x() < preferredOrigin.x())) {
+            preferredView = view;
+            preferredOrigin = rect.topLeft();
+        }
+    }
+    if (preferredView != nullptr) {
+        if (preferredView->isFocusable()) {
+            return preferredView->tag();
+        }
+        // Inside it, by reading order. Not a recursive call to this function: the container
+        // is under itself, so it would claim preference again and never terminate.
+        if (const Tag inside = firstInReadingOrder(preferredView); inside != 0) {
+            return inside;
+        }
+        // A preferred container with nothing focusable in it says nothing useful; fall
+        // through to reading order over everything.
+    }
+
+    // Topmost, then leftmost: reading order, which is where a viewer expects to start.
+    return firstInReadingOrder(branch);
 }
 
 Tag FocusManager::findInDirection(const std::string &key) const {
