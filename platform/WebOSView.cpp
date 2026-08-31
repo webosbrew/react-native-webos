@@ -380,7 +380,7 @@ void WebOSView::applyProps(const ViewProps &props) {
     const bool wasClipping = clipsToBounds_;
     clipsToBounds_ = props.getClipsContentToBounds();
     const bool rotated = !qFuzzyIsNull(rotation());
-    setClip(clipsToBounds_ && !anyBorderRadius(borderMetrics_.borderRadii) && !rotated);
+    setClip(wantsItemClip() && !anyBorderRadius(borderMetrics_.borderRadii) && !rotated);
 
     // Descendants cached this view's shape when they resolved effectiveClip(), so they have
     // to be asked again when it changes - when this view starts or stops clipping, and when

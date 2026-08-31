@@ -151,6 +151,16 @@ protected:
     // already handles it. Subclasses need it to mask their own content.
     bool effectiveClip(RoundedRect &out) const;
 
+protected:
+    // Whether Qt's own scissor clip should be turned on for this item. Normally that is
+    // exactly `overflow: hidden`, but a subclass whose content cannot exceed its bounds in
+    // the first place has nothing to gain from it and something to lose - see
+    // WebOSTextView, whose glyphs are painted into an item-sized image and whose shadow is
+    // deliberately drawn outside them.
+    virtual bool wantsItemClip() const { return clipsToBounds_; }
+
+public:
+
     // What this control looks like when the app has said nothing.
     //
     // A plain <View> is transparent and square, which is right - it is a box, not a

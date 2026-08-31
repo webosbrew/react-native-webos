@@ -35,6 +35,22 @@ namespace facebook::react::webos {
 // box; this adds the glyphs on top, as a child node.
 class WebOSTextView : public WebOSView {
 public:
+
+protected:
+    // Never, and it is not an optimisation. React Native gives <Text> overflow: hidden, so
+    // the base class turned Qt's scissor on - and the scissor takes the whole item subtree,
+    // including the shadow node, which is drawn on a quad deliberately padded past the
+    // item's edge. The visible result was a text shadow cut off square at the glyph box: a
+    // white glow that stopped dead at the last letter, and an offset shadow that vanished
+    // on the side it moved towards.
+    //
+    // Turning it off loses nothing, because the clip had nothing to do here anyway: the
+    // glyphs are painted into an image of exactly width() x height() and drawn on a quad of
+    // exactly boundingRect(), so text cannot leave its bounds whether the scissor is on or
+    // off. The one thing it did clip was the one thing that is supposed to escape.
+    bool wantsItemClip() const override { return false; }
+
+public:
     explicit WebOSTextView(QQuickItem *parent = nullptr);
 
     void setParagraph(const AttributedString &attributedString,
