@@ -2,6 +2,7 @@
 
 #include <QtCore/QtGlobal>
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -57,14 +58,51 @@ void record(const char *component, const char *prop, Status status) {
     findings().insert(Finding{component != nullptr ? component : "?", prop, status});
 }
 
+// Whether a field differs from the default a fresh instance carries.
+//
+// Float needs its own answer, and this is not a nicety: TextAttributes gives most of its
+// numbers a default of quiet_NaN, and NaN compares unequal to everything including itself.
+// A plain `!(a == b)` therefore reports every unset font size, line height and letter
+// spacing on every text node in the app - a report that says everything is set says
+// nothing at all.
+template <typename T>
+bool changed(const T &value, const T &fallback) {
+    return !(value == fallback);
+}
+
+inline bool changed(Float value, Float fallback) {
+    if (std::isnan(value) && std::isnan(fallback)) {
+        return false;
+    }
+    return !(value == fallback);
+}
+
 // Compares one field against the same field of a default-constructed instance. A field that
 // still holds its default was never set by the app, so it is not evidence of anything.
 #define AUDIT(field, status)                                    \
     do {                                                        \
-        if (!(props.field == defaults.field)) {                 \
+        if (changed(props.field, defaults.field)) {             \
             record(component, #field, status);                  \
         }                                                       \
     } while (false)
+
+// The same, for a nested attribute bundle rather than the props themselves. Nesting is
+// where this tool went blind: `textAttributes` and `paragraphAttributes` were each a single
+// AUDIT line saying Handled, and a line like that is a claim about TWENTY-FIVE fields. It
+// is how textShadowOffset, textShadowRadius and textShadowColor could be set by an app,
+// read by nothing, and never once appear in a report from the tool built to find exactly
+// that. Anything that is a struct of its own gets a function of its own now.
+#define AUDIT_IN(object, field, status)                         \
+    do {                                                        \
+        if (changed(object.field, defaults.field)) {            \
+            record(component, #field, status);                  \
+        }                                                       \
+    } while (false)
+
+// Defined below, beside the other text auditing, but needed by <TextInput> which comes
+// first in this file - both components carry the same two attribute bundles.
+void auditTextAttributes(const char *component, const TextAttributes &attributes);
+void auditParagraphAttributes(const char *component, const ParagraphAttributes &attributes);
 
 }  // namespace
 
@@ -199,7 +237,8 @@ void auditTextInputProps(const char *component, const BaseTextInputProps &props)
     AUDIT(placeholderTextColor, Status::Handled);
     AUDIT(editable, Status::Handled);
     AUDIT(multiline, Status::Handled);
-    AUDIT(paragraphAttributes, Status::Handled);
+    auditTextAttributes(component, props.textAttributes);
+    auditParagraphAttributes(component, props.paragraphAttributes);
 
     AUDIT(autoCapitalize, Status::Handled);
     AUDIT(autoFocus, Status::Handled);
@@ -219,10 +258,83 @@ void auditTextInputProps(const char *component, const BaseTextInputProps &props)
     AUDIT(underlineColorAndroid, Status::NotApplicable);
 }
 
+namespace {
+
+// Every field of the bundle that carries how text LOOKS. Called for <Text> and for
+// <TextInput>, which both have one.
+void auditTextAttributes(const char *component, const TextAttributes &attributes) {
+    static const TextAttributes defaults{};
+
+    AUDIT_IN(attributes, foregroundColor, Status::Handled);
+    AUDIT_IN(attributes, backgroundColor, Status::Handled);
+    AUDIT_IN(attributes, fontFamily, Status::Handled);
+    AUDIT_IN(attributes, fontSize, Status::Handled);
+    AUDIT_IN(attributes, fontSizeMultiplier, Status::Handled);
+    AUDIT_IN(attributes, fontWeight, Status::Handled);
+    AUDIT_IN(attributes, fontStyle, Status::Handled);
+    AUDIT_IN(attributes, letterSpacing, Status::Handled);
+    AUDIT_IN(attributes, alignment, Status::Handled);
+    AUDIT_IN(attributes, textDecorationLineType, Status::Handled);
+    // The three this whole audit exists to have caught. Drawn now - a second geometry node
+    // under the glyphs, blurred by the same pass the box shadow uses.
+    AUDIT_IN(attributes, textShadowOffset, Status::Handled);
+    AUDIT_IN(attributes, textShadowRadius, Status::Handled);
+    AUDIT_IN(attributes, textShadowColor, Status::Handled);
+
+    // Read by nothing here. Stated one field at a time, because "textAttributes: Handled"
+    // is what hid the shadow for as long as it was hidden.
+    AUDIT_IN(attributes, opacity, Status::Missing);
+    AUDIT_IN(attributes, fontVariant, Status::Missing);
+    AUDIT_IN(attributes, textTransform, Status::Missing);
+    AUDIT_IN(attributes, lineHeight, Status::Missing);
+    AUDIT_IN(attributes, baseWritingDirection, Status::Missing);
+    AUDIT_IN(attributes, lineBreakMode, Status::Missing);
+    AUDIT_IN(attributes, textDecorationColor, Status::Missing);
+    AUDIT_IN(attributes, textDecorationStyle, Status::Missing);
+    AUDIT_IN(attributes, isPressable, Status::Missing);
+    AUDIT_IN(attributes, layoutDirection, Status::Missing);
+    AUDIT_IN(attributes, accessibilityRole, Status::Missing);
+    AUDIT_IN(attributes, role, Status::Missing);
+
+    // Nothing here supplies a system text scale for these to gate or bound - the multiplier
+    // that is applied is the app's own, unconditionally - so an app setting them gets the
+    // same result either way rather than a missing behaviour.
+    AUDIT_IN(attributes, allowFontScaling, Status::NotApplicable);
+    AUDIT_IN(attributes, maxFontSizeMultiplier, Status::NotApplicable);
+    AUDIT_IN(attributes, dynamicTypeRamp, Status::NotApplicable);  // iOS Dynamic Type
+    AUDIT_IN(attributes, lineBreakStrategy, Status::NotApplicable);  // an iOS typesetter
+    // Selection, which needs a gesture a remote does not have. Same reason as isSelectable.
+    AUDIT_IN(attributes, isHighlighted, Status::NotApplicable);
+}
+
+// And the bundle that carries how it is BROKEN INTO LINES - the same nesting, the same
+// blind spot. Only maximumNumberOfLines was ever read.
+void auditParagraphAttributes(const char *component, const ParagraphAttributes &attributes) {
+    static const ParagraphAttributes defaults{};
+
+    AUDIT_IN(attributes, maximumNumberOfLines, Status::Handled);
+
+    AUDIT_IN(attributes, ellipsizeMode, Status::Missing);
+    AUDIT_IN(attributes, textBreakStrategy, Status::Missing);
+    AUDIT_IN(attributes, textAlignVertical, Status::Missing);
+    // Shrink-to-fit, and its three bounds, which only mean anything together.
+    AUDIT_IN(attributes, adjustsFontSizeToFit, Status::Missing);
+    AUDIT_IN(attributes, minimumFontSize, Status::Missing);
+    AUDIT_IN(attributes, maximumFontSize, Status::Missing);
+    AUDIT_IN(attributes, minimumFontScale, Status::Missing);
+
+    // Android's own typesetting, named for it in ReactCommon.
+    AUDIT_IN(attributes, includeFontPadding, Status::NotApplicable);
+    AUDIT_IN(attributes, android_hyphenationFrequency, Status::NotApplicable);
+}
+
+}  // namespace
+
 void auditParagraphProps(const char *component, const ParagraphProps &props) {
     static const ParagraphProps defaults{};
 
-    AUDIT(paragraphAttributes, Status::Handled);
+    auditTextAttributes(component, props.textAttributes);
+    auditParagraphAttributes(component, props.paragraphAttributes);
     // Selecting text needs a gesture and a remote has none - no shift to hold with an
     // arrow, no drag over glyphs, no long-press convention. Same reason <TextInput> has no
     // selection; see docs/PORTING.md.
