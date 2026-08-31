@@ -210,6 +210,23 @@ WebOSView *MountingManager::viewForTag(Tag tag) const {
     return found == views_.end() ? nullptr : found->second;
 }
 
+void MountingManager::dispatchCommand(Tag tag, const std::string &name,
+                                      const folly::dynamic &args) {
+    WebOSView *view = viewForTag(tag);
+    if (view == nullptr) {
+        fprintf(stderr, "[mount] command %s for tag %d, which is not mounted\n", name.c_str(),
+                static_cast<int>(tag));
+        return;
+    }
+    if (!view->handleCommand(name, args)) {
+        // Named rather than counted: the useful thing about an unhandled command is which
+        // one it was. scrollTo, focus and blur all arrive here and all still do nothing,
+        // and this is what will say so the first time an app depends on one.
+        fprintf(stderr, "[mount] no handler for command %s on tag %d\n", name.c_str(),
+                static_cast<int>(tag));
+    }
+}
+
 void MountingManager::performTransaction(const MountingTransaction &transaction) {
     for (const auto &mutation : transaction.getMutations()) {
         switch (mutation.type) {

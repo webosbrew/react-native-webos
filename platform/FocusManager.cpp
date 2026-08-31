@@ -113,13 +113,36 @@ QQuickItem *FocusManager::topmostFocusBranch() const {
     return nullptr;
 }
 
-// The innermost mounted view that declares itself modal, if any. Innermost because a
-// modal opened from a modal should hold focus rather than handing it back.
-QQuickItem *FocusManager::modalFocusBranch() const {
+// The innermost mounted view that traps in all four directions. Innermost because a modal
+// opened from a modal should hold focus rather than handing it back.
+QQuickItem *FocusManager::totalContainmentBranch() const {
     QQuickItem *found = nullptr;
     int bestDepth = -1;
     for (const auto &[tag, view] : views_) {
-        if (view == nullptr || !view->focusIsModal() || !view->isVisible()) {
+        if (view == nullptr || !view->isVisible()) {
+            continue;
+        }
+        if (!view->trapsFocusFor("ArrowUp") || !view->trapsFocusFor("ArrowDown") ||
+            !view->trapsFocusFor("ArrowLeft") || !view->trapsFocusFor("ArrowRight")) {
+            continue;
+        }
+        int depth = 0;
+        for (const QQuickItem *walk = view; walk != nullptr; walk = walk->parentItem()) {
+            ++depth;
+        }
+        if (depth > bestDepth) {
+            bestDepth = depth;
+            found = view;
+        }
+    }
+    return found;
+}
+
+WebOSView *FocusManager::pendingAutoFocusBranch() const {
+    WebOSView *found = nullptr;
+    int bestDepth = -1;
+    for (const auto &[tag, view] : views_) {
+        if (view == nullptr || !view->wantsAutoFocus() || !view->isVisible()) {
             continue;
         }
         int depth = 0;
@@ -149,8 +172,26 @@ void FocusManager::settleFocusAfterTransaction() {
     // A modal subtree wins over z-order: accessibilityViewIsModal says focus belongs
     // inside it whatever else is mounted, and a <Modal> that lets the remote wander onto
     // the screen behind it is worse than one that traps focus.
-    if (QQuickItem *modal = modalFocusBranch()) {
-        branch = modal;
+    if (QQuickItem *contained = totalContainmentBranch()) {
+        branch = contained;
+    }
+
+    // autoFocus, before the "whoever holds focus keeps it" rule below and deliberately so:
+    // that rule exists to stop a re-render stealing the highlight from the viewer, and
+    // autoFocus is the one case where a container is entitled to take it anyway. Honoured
+    // once - wantsAutoFocus goes false the moment it lands - so the next transaction is
+    // governed by the ordinary rules again and the viewer can move the highlight out.
+    //
+    // Nothing is marked when there is nothing focusable inside yet: a container can be
+    // mounted a transaction before its children are, and giving up on the first empty look
+    // would make autoFocus depend on how a screen happens to be committed.
+    if (WebOSView *pending = pendingAutoFocusBranch()) {
+        const Tag inside = findFirstFocusable(pending);
+        if (inside != 0) {
+            pending->markAutoFocusHonoured();
+            focus(inside);
+            return;
+        }
     }
 
     auto *focused = viewForTag(focusedTag_);
@@ -285,11 +326,16 @@ Tag FocusManager::findInDirection(const std::string &key) const {
     const QRectF from = absoluteRect(current);
     const QPointF fromCenter = from.center();
 
-    // A modal subtree contains the search, not just where focus settles: without this an
-    // arrow key walks straight out of a dialog onto whatever is behind it, and the next
-    // Enter presses something the viewer cannot see. Settling afterwards would put focus
-    // back, which hides the bug rather than fixing it - the press has already happened.
-    const QQuickItem *modal = modalFocusBranch();
+    // Containment bounds the SEARCH, not just where focus settles: without this an arrow
+    // key walks straight out of a dialog onto whatever is behind it, and the next Enter
+    // presses something the viewer cannot see. Settling afterwards would put focus back,
+    // which hides the bug rather than fixing it - the press has already happened.
+    //
+    // The same filter now serves trapFocus*, which used to be applied afterwards by
+    // discarding the winning candidate. Filtering first is what lets a trapped container
+    // offer its own next-best control instead of simply refusing to move, and for a modal
+    // - four traps at once - that difference is the whole behaviour.
+    const QQuickItem *modal = focusBarrier(current, key);
 
     Tag best = 0;
     qreal bestScore = std::numeric_limits<qreal>::max();
@@ -346,6 +392,17 @@ WebOSView *FocusManager::trappingAncestor(WebOSView *from, const std::string &ke
         }
     }
     return nullptr;
+}
+
+QQuickItem *FocusManager::focusBarrier(WebOSView *from, const std::string &key) const {
+    // Total containment first, and it does not depend on where focus is: a dialog must
+    // hold the remote even in the moment before focus has been placed inside it. A
+    // per-direction trap is walked from the focused view instead, because that is what it
+    // means - the containers this particular view sits inside.
+    if (QQuickItem *contained = totalContainmentBranch()) {
+        return contained;
+    }
+    return trappingAncestor(from, key);
 }
 
 Tag FocusManager::rememberedInsteadOf(Tag tag) const {
@@ -405,7 +462,48 @@ void FocusManager::rememberFocus(Tag tag) {
     }
 }
 
+Tag FocusManager::resolveDestination(Tag tag) const {
+    // Bounded, because a guide view may name another guide view and an app is free to make
+    // that a cycle. Eight hops is far past any real focus graph and cannot hang the remote.
+    for (int hop = 0; hop < 8; ++hop) {
+        WebOSView *view = viewForTag(tag);
+        if (view == nullptr) {
+            return tag;
+        }
+        const std::vector<Tag> &destinations = view->focusDestinations();
+        if (destinations.empty()) {
+            return tag;
+        }
+        Tag next = 0;
+        for (const Tag candidate : destinations) {
+            WebOSView *destination = viewForTag(candidate);
+            if (destination == nullptr) {
+                continue;
+            }
+            // A destination may be a control or a container, and an app has no reason to
+            // care which: naming a row and naming the first button in it should both work.
+            if (destination->isFocusable()) {
+                next = candidate;
+            } else {
+                next = findFirstFocusable(destination);
+            }
+            if (next != 0) {
+                break;
+            }
+        }
+        if (next == 0 || next == tag) {
+            // Every destination is gone or unfocusable. Staying on the guide view is wrong
+            // - it is an empty region - but so is refusing to move, so this leaves the tag
+            // as it is and lets the ordinary rules have it.
+            return tag;
+        }
+        tag = next;
+    }
+    return tag;
+}
+
 void FocusManager::focus(Tag tag) {
+    tag = resolveDestination(tag);
     if (tag == focusedTag_) {
         return;
     }
@@ -576,24 +674,20 @@ bool FocusManager::handleKey(const std::string &key) {
 
     const Tag next = findInDirection(key);
     if (next == 0) {
-        // Nothing that way. Not consumed, so that a container above could act on it.
-        return false;
-    }
-
-    // A trap keeps focus inside a CONTAINER, which is why it is checked here against the
-    // candidate rather than on the focused view before one exists. trapFocusRight is a
-    // statement a row makes about itself - "the remote does not leave me sideways" - and
-    // the view actually holding focus is one of its buttons, which knows nothing about it.
-    // Checking only the focused view would have made the prop work solely when a trapping
-    // view held focus directly, which for every real use is never.
-    //
-    // Consumed rather than declined, and that is the whole point: returning false would
-    // let a container further up act on the key, which is exactly what a trap prevents.
-    if (auto *focused = viewForTag(focusedTag_)) {
-        if (auto *barrier = trappingAncestor(focused, key);
-            barrier != nullptr && !isUnder(viewForTag(next), barrier)) {
-            return true;
+        // Nothing that way - but WHY there is nothing decides who else may act.
+        //
+        // A trap keeps focus inside a CONTAINER, which is a statement a row makes about
+        // itself - "the remote does not leave me sideways" - while the view actually
+        // holding focus is one of its buttons, which knows nothing about it. When a
+        // barrier is what emptied the search, the key is CONSUMED rather than declined:
+        // declining would let a container further up act on it, which is exactly what a
+        // trap exists to prevent.
+        if (auto *focused = viewForTag(focusedTag_)) {
+            if (focusBarrier(focused, key) != nullptr) {
+                return true;
+            }
         }
+        return false;
     }
 
     focus(rememberedInsteadOf(next));

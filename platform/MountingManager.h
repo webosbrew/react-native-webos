@@ -66,8 +66,18 @@ public:
 
     size_t viewCount() const { return views_.size(); }
 
+    // A view command from JavaScript, on its way to the view it names.
+    //
+    // Nothing carried these before: ReactHost's schedulerDidDispatchCommand was an empty
+    // override, so every Commands.* call in every component reached the scheduler and was
+    // dropped there without a word. Unhandled commands are reported now rather than
+    // ignored, because the failure they produce otherwise is a feature that does nothing
+    // and says nothing.
+    void dispatchCommand(Tag tag, const std::string &name, const folly::dynamic &args);
+
 private:
     WebOSView *viewForTag(Tag tag) const;
+
     // Which kind of item a shadow view mounts as, and how its content is applied. Kept
     // together so that Create and Update cannot drift apart.
     static WebOSView *makeView(const ShadowView &shadowView);

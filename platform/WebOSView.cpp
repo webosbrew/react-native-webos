@@ -477,6 +477,10 @@ void WebOSView::applyProps(const ViewProps &props) {
     nextFocusDown_ = static_cast<Tag>(props.nextFocusDown.value_or(0));
     nextFocusLeft_ = static_cast<Tag>(props.nextFocusLeft.value_or(0));
     nextFocusRight_ = static_cast<Tag>(props.nextFocusRight.value_or(0));
+    if (props.autoFocus && !autoFocus_) {
+        autoFocusHonoured_ = false;
+    }
+    autoFocus_ = props.autoFocus;
     trapFocusUp_ = props.trapFocusUp;
     trapFocusDown_ = props.trapFocusDown;
     trapFocusLeft_ = props.trapFocusLeft;
@@ -492,7 +496,37 @@ Tag WebOSView::nextFocusFor(const std::string &arrowKey) const {
     return 0;
 }
 
+bool WebOSView::handleCommand(const std::string &name, const folly::dynamic &args) {
+    if (name != "setDestinations") {
+        return false;
+    }
+    // args is the argument list, so the array of tags is args[0]. Written defensively
+    // because this comes from JavaScript: TVFocusGuideView maps refs through
+    // tagForComponentOrHandle and filters the nulls, but a hand-written caller need not.
+    destinations_.clear();
+    if (args.isArray() && !args.empty() && args[0].isArray()) {
+        for (const auto &entry : args[0]) {
+            // isNumber rather than isInt: these arrive as JavaScript numbers, which folly
+            // holds as doubles. Testing for an int silently accepted every command and
+            // stored nothing from it - the destinations list stayed empty and the guide
+            // view stayed unfocusable, which looks exactly like the feature not existing.
+            if (entry.isNumber()) {
+                destinations_.push_back(static_cast<Tag>(entry.asInt()));
+            }
+        }
+    }
+    return true;
+}
+
 bool WebOSView::trapsFocusFor(const std::string &arrowKey) const {
+    // accessibilityViewIsModal, said in the vocabulary of the trap props rather than as a
+    // path of its own. A modal IS a container that focus may not leave in any direction,
+    // plus autoFocus so that focus arrives inside it when it appears - and saying it that
+    // way means there is one containment mechanism to reason about and to get right,
+    // instead of two that were written months apart and only agreed by accident.
+    if (focusIsModal_) {
+        return true;
+    }
     if (arrowKey == "ArrowUp") return trapFocusUp_;
     if (arrowKey == "ArrowDown") return trapFocusDown_;
     if (arrowKey == "ArrowLeft") return trapFocusLeft_;

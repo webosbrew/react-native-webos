@@ -331,13 +331,14 @@ jobs:
       # More than one, because they fail differently. basic is the smallest thing that mounts
       # anything at all; navigation drives the JavaScript native-stack, which is where a
       # missing shim shows up; surface is the example that touches the most of the platform,
-      # which is why ci.yml singles it out too.
+      # which is why ci.yml singles it out too; tvapi carries every TV focus prop, whose
+      # C++ is the part of this port with no equivalent anywhere upstream.
       - name: Every one of them starts
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           status=0
-          for entry in examples/apps/basic examples/apps/navigation examples/conformance/surface; do
+          for entry in examples/apps/basic examples/apps/navigation examples/conformance/surface examples/focus/tvapi; do
             echo "== $entry"
             npx react-native bundle --platform webos --entry-file "$entry/index.js" \
               --dev false --bundle-output /tmp/smoke.js > /dev/null

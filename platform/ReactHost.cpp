@@ -127,8 +127,10 @@ public:
 
     void schedulerShouldMergeReactRevision(SurfaceId /*surfaceId*/) override {}
     void schedulerDidRequestPreliminaryViewAllocation(const ShadowNode & /*shadowNode*/) override {}
-    void schedulerDidDispatchCommand(const ShadowView & /*shadowView*/, const std::string & /*name*/,
-                                     const folly::dynamic & /*args*/) override {}
+    void schedulerDidDispatchCommand(const ShadowView &shadowView, const std::string &name,
+                                     const folly::dynamic &args) override {
+        mountingManager_.dispatchCommand(shadowView.tag, name, args);
+    }
     void schedulerDidSendAccessibilityEvent(const ShadowView & /*shadowView*/,
                                             const std::string & /*eventType*/) override {}
     void schedulerDidSetIsJSResponder(const ShadowView & /*shadowView*/, bool /*isJSResponder*/,

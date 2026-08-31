@@ -38,6 +38,7 @@
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QSGGeometryNode>
 
+#include <folly/dynamic.h>
 #include <react/renderer/components/view/ViewEventEmitter.h>
 #include <react/renderer/components/view/ViewProps.h>
 #include <react/renderer/core/LayoutMetrics.h>
@@ -79,7 +80,14 @@ public:
     // top of the stack is display: none, which QQuickItem answers as invisible - and focus
     // resting on a control nobody can see is a remote that appears to have stopped working.
     // isVisible() accounts for ancestors, so hiding a screen hides everything in it.
-    bool isFocusable() const { return focusable_ && isVisible(); }
+    // Destinations make a view focusable whatever its focusable prop says, and that is the
+    // component's own logic rather than an invention here: TVFocusGuideView.js sets
+    // isTVSelectable from `destinationsProp || autoFocus`. A guide view is an empty region
+    // that focus must be able to REACH, so that reaching it can be turned into going
+    // somewhere else - see FocusManager::focus.
+    bool isFocusable() const {
+        return (focusable_ || !destinations_.empty()) && isVisible();
+    }
     bool focusIsModal() const { return focusIsModal_; }
 
     // react-native-tvos' explicit focus graph, asked for by the arrow key KeyInput names
@@ -94,6 +102,30 @@ public:
     bool trapsFocusFor(const std::string &arrowKey) const;
     // Where focus should start when a screen has just appeared and nothing holds it.
     bool hasTVPreferredFocus() const { return hasTVPreferredFocus_; }
+
+    // autoFocus - "when I appear, put focus on the first focusable thing inside me".
+    //
+    // Distinct from hasTVPreferredFocus, which names a CONTROL that should be preferred if
+    // focus has to be placed at all. autoFocus is a CONTAINER taking focus whether or not
+    // something else already holds it, which is why it is once-only: a dialog that grabs
+    // focus when it opens must not grab it back every time the app re-renders behind it.
+    // A modal asks for focus for the same reason and on the same terms - see focusIsModal.
+    bool wantsAutoFocus() const {
+        return (autoFocus_ || focusIsModal_) && !autoFocusHonoured_;
+    }
+    void markAutoFocusHonoured() { autoFocusHonoured_ = true; }
+
+    // A view command from JavaScript - Commands.setDestinations(ref, tags) and its like.
+    // Returns false for a name this view does not implement, which MountingManager reports
+    // rather than swallows: a command nobody handles is a feature that silently does
+    // nothing, and that is precisely how `destinations` looked before this existed.
+    virtual bool handleCommand(const std::string &name, const folly::dynamic &args);
+
+    // TVFocusGuideView's destinations: where focus should be sent when it reaches this
+    // view. Set by command rather than by prop - the JS component resolves refs to tags in
+    // an effect and calls setDestinations - which is why the whole command path had to
+    // exist before this could work at all.
+    const std::vector<Tag> &focusDestinations() const { return destinations_; }
     const QString &accessibilityLabel() const { return accessibilityLabel_; }
     const QString &testId() const { return testId_; }
 
@@ -300,6 +332,11 @@ private:
     bool trapFocusLeft_{false};
     bool trapFocusRight_{false};
     bool hasTVPreferredFocus_{false};
+    bool autoFocus_{false};
+    std::vector<Tag> destinations_;
+    // Reset when the prop goes from off to on, so that a container which is re-shown by
+    // toggling autoFocus asks again - and not when it merely re-renders.
+    bool autoFocusHonoured_{false};
     bool focused_{false};
     bool nodeWasRebuilt_{false};
     // Held rather than found by walking the root's children: which child is which depends

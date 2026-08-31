@@ -78,8 +78,22 @@ private:
     void focus(Tag tag);
     // Scrolls whatever containers are needed so that a newly focused view is on screen.
     static void revealInAncestors(WebOSView *view);
-    // The innermost view declaring accessibilityViewIsModal, which focus must stay inside.
-    QQuickItem *modalFocusBranch() const;
+    // The innermost visible view that traps focus in EVERY direction - which is what a
+    // modal is, now that accessibilityViewIsModal is expressed as trapsFocusFor. Focus
+    // belongs inside it whatever else is mounted and wherever focus happens to be, which
+    // is the one thing a per-direction barrier walked from the focused view cannot say.
+    QQuickItem *totalContainmentBranch() const;
+    // The barrier that applies to moving `key` from `from`: total containment if anything
+    // declares it, otherwise the innermost ancestor trapping this one direction.
+    QQuickItem *focusBarrier(WebOSView *from, const std::string &key) const;
+    // The innermost visible view whose autoFocus has not been acted on yet. Innermost for
+    // the same reason as modalFocusBranch: a container that appears inside another one is
+    // the one that just appeared.
+    WebOSView *pendingAutoFocusBranch() const;
+    // Follows a TVFocusGuideView's destinations to where focus should actually land. A
+    // guide view is reachable by geometry precisely so that reaching it can be turned into
+    // going somewhere else; this is where that happens.
+    Tag resolveDestination(Tag tag) const;
     void activate();
     WebOSView *viewForTag(Tag tag) const;
     // Absolute rectangle, since views are positioned relative to their parents.

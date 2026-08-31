@@ -21,7 +21,15 @@
  * Try it on the host with:  --type "{play}"  or  --type "{next}"
  */
 import React from 'react';
-import {Button, Pressable, Switch, Text, View, findNodeHandle} from 'react-native';
+import {
+  Button,
+  Pressable,
+  Switch,
+  Text,
+  TVFocusGuideView,
+  View,
+  findNodeHandle,
+} from 'react-native';
 
 import {useTVEventHandler} from '../../../js/TVEventHandler.webos';
 
@@ -38,8 +46,11 @@ export default function App() {
   // standard shape for this on every platform that has the prop.
   const thirdRef = React.useRef(null);
   const [thirdTag, setThirdTag] = React.useState(null);
+  const destinationRef = React.useRef(null);
+  const [destinationTag, setDestinationTag] = React.useState(null);
   React.useEffect(() => {
     setThirdTag(findNodeHandle(thirdRef.current));
+    setDestinationTag(findNodeHandle(destinationRef.current));
   }, []);
 
   const button = (label, extra) => (
@@ -88,6 +99,27 @@ export default function App() {
       <Text style={{color: '#ffffff', fontSize: 24, marginBottom: 30}}>
         focus is on: {landedOn}
       </Text>
+
+      {/* A guide view is an empty region that focus can REACH, so that reaching it can be
+          turned into going somewhere else. Right from "before the guide" crosses it and
+          lands on "the destination" two rows down, which no geometry would ever choose -
+          delete the destinations prop and it lands on "after the guide" instead, which is
+          how the two are told apart. destinations arrives as a COMMAND rather than a prop:
+          the component resolves refs to tags in an effect and calls setDestinations. */}
+      <Text style={{color: '#b3b3b3', fontSize: 27, marginBottom: 12}}>
+        right from “before the guide” skips past it to “the destination” — TVFocusGuideView
+      </Text>
+      <View style={{flexDirection: 'row', alignItems: 'center', marginBottom: 12}}>
+        {button('before the guide', {})}
+        <TVFocusGuideView
+          style={{width: 160, height: 60}}
+          destinations={destinationTag != null ? [destinationTag] : []}
+        />
+        {button('after the guide', {})}
+      </View>
+      <View style={{flexDirection: 'row', marginBottom: 30}}>
+        {button('the destination', {ref: destinationRef})}
+      </View>
 
       <Text style={{color: '#b3b3b3', fontSize: 27, marginBottom: 12}}>
         every key, including the arrows that moved focus:
