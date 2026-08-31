@@ -39,6 +39,10 @@ export default function App() {
     const [mode, setMode] = useState('contain');
     const [status, setStatus] = useState('loading');
     const [position, setPosition] = useState(0);
+    // The imperative half of react-native-video's API. seek is a COMMAND rather than a prop
+    // because that is what it is - "go to 30 seconds" is an event, and a prop would need an
+    // invented token to change so the same seek could be asked for twice.
+    const player = React.useRef(null);
 
     return (
         <View style={{flex: 1, backgroundColor: 'transparent', paddingLeft: 80, paddingTop: 40}}>
@@ -52,6 +56,7 @@ export default function App() {
                 is the size it was asked to be. */}
             <View style={{width: 1120, height: 630, borderWidth: 2, borderColor: '#30363d'}}>
                 <Video
+                    ref={player}
                     source={{uri: SOURCE}}
                     paused={paused}
                     repeat
@@ -75,6 +80,11 @@ export default function App() {
                     label={mode === 'contain' ? 'Cover' : 'Contain'}
                     onPress={() => setMode(m => (m === 'contain' ? 'cover' : 'contain'))}
                 />
+                {/* The position readout above is what proves these did anything: it jumps.
+                    A picture that looks different is not evidence, because a video is
+                    different a second later anyway. */}
+                <Button label="Back 5s" onPress={() => player.current?.seek(Math.max(0, position - 5))} />
+                <Button label="Forward 5s" onPress={() => player.current?.seek(position + 5)} />
             </View>
         </View>
     );

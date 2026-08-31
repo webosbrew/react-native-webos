@@ -276,6 +276,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache clang \
             qtbase5-dev qtdeclarative5-dev qtmultimedia5-dev libqt5multimedia5-plugins
+          # libqt5multimedia5-plugins is what carries the gstreamer mediaservice. Without it
+          # Qt finds no service for org.qt-project.qt.mediaplayer and <Video> does nothing at
+          # all on the host - which is a silent gap, since the component still mounts.
           # Into the Hermes key below, exactly as in native - the two jobs must compute the
           # same key or this one restores nothing and rebuilds Hermes for no reason. clang
           # itself is only needed on that miss path, since build-hermes.sh builds with it.

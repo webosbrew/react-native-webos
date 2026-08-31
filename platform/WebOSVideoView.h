@@ -42,6 +42,12 @@ public:
 
     void applyVideoProps(const WebOSVideoProps &props);
 
+    // seek, pause and resume - react-native-video's imperative API, which apps reach through
+    // a ref rather than through props. They are COMMANDS rather than props because that is
+    // what they are: "go to 30 seconds" is an event, and expressing it as a prop means
+    // inventing a token to change so the same seek can be asked for twice.
+    bool handleCommand(const std::string &name, const folly::dynamic &args) override;
+
 protected:
     // No paint node: see above. The base class draws the background and borders, which an
     // app may well want around a video, and nothing else is added.
@@ -61,6 +67,9 @@ private:
     // Owned by the player's service, not by this. Null when the plugin in use has no window
     // control - a desktop Qt, say - which is how "no video on this platform" arrives.
     QVideoWindowControl *windowControl_{nullptr};
+    // onLoad is reported once, from whichever status arrives first - see the comment at the
+    // switch. Without this an app would be told the media loaded twice.
+    bool loadReported_{false};
 
     QString source_;
     bool paused_{false};

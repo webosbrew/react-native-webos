@@ -11,10 +11,21 @@
  *
  *     import Video from 'react-native-video';
  *
+ * THE REF works the way react-native-video's does:
+ *
+ *     const player = useRef(null);
+ *     <Video ref={player} ... />
+ *     player.current.seek(30);   // seconds, fractional
+ *     player.current.pause();
+ *     player.current.resume();
+ *
+ * These are COMMANDS rather than props, because that is what they are: "go to 30 seconds" is
+ * an event, and expressing it as a prop means inventing a token to change so the same seek
+ * can be asked for twice.
+ *
  * WHAT IS NOT HERE, stated because a missing prop on this platform is SILENT - anything not
  * in validAttributes below is dropped on the way to C++, so an app gets no error and no
- * behaviour. Against react-native-video v6: there is no ref, so seek(), pause() and
- * resume() cannot be called imperatively; and rate, poster, controls, playInBackground,
+ * behaviour. Against react-native-video v6: rate, poster, controls, playInBackground,
  * selectedAudioTrack, selectedTextTrack, onLoadStart, onSeek, onReadyForDisplay and
  * onPlaybackStateChanged do not exist. What is here is what the television's pipeline is
  * already driven by.
@@ -42,6 +53,7 @@ import * as React from 'react';
 import View from 'react-native/Libraries/Components/View/View';
 import * as NativeComponentRegistry from 'react-native/Libraries/NativeComponent/NativeComponentRegistry';
 import ReactNativeStyleAttributes from 'react-native/Libraries/Components/View/ReactNativeStyleAttributes';
+import {dispatchCommand} from 'react-native/Libraries/ReactNative/RendererProxy';
 
 // Absent only on webOS 1. Defaulting to true keeps every other host - including a bundle
 // run against a native side too old to publish this - behaving exactly as before.
@@ -77,7 +89,7 @@ const NativeVideo = NativeComponentRegistry.get('WebOSVideo', () => ({
     },
 }));
 
-export default function Video({
+export default React.forwardRef(function Video({
     source,
     paused = false,
     repeat = false,
@@ -91,7 +103,24 @@ export default function Video({
     onBuffer,
     style,
     ...rest
-}) {
+}, ref) {
+    const nativeRef = React.useRef(null);
+
+    // The commands go to the native view through the same route TVFocusGuideView's
+    // setDestinations takes. They reach C++ only because view commands were plumbed at all -
+    // ReactHost::schedulerDidDispatchCommand used to be an empty override, so every
+    // Commands.* call in every component was dropped in silence.
+    const send = React.useCallback((name, args) => {
+        if (nativeRef.current) {
+            dispatchCommand(nativeRef.current, name, args);
+        }
+    }, []);
+    React.useImperativeHandle(ref, () => ({
+        seek: seconds => send('seek', [Number(seconds) || 0]),
+        pause: () => send('pause', []),
+        resume: () => send('resume', []),
+    }), [send]);
+
     // Accept both `{uri}` and a bare string, because both are written in the wild.
     const uri = typeof source === 'string' ? source : source?.uri;
 
@@ -108,8 +137,10 @@ export default function Video({
         return <View style={style} {...rest} />;
     }
 
+
     return (
         <NativeVideo
+            ref={nativeRef}
             source={uri ?? ''}
             paused={paused}
             repeat={repeat}
@@ -125,4 +156,4 @@ export default function Video({
             {...rest}
         />
     );
-}
+});

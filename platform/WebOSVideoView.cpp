@@ -23,7 +23,10 @@ WebOSVideoView::~WebOSVideoView() {
 
 bool WebOSVideoView::ensurePlayer() {
     if (player_ != nullptr) {
-        return windowControl_ != nullptr;
+        // The PLAYER, not the plane. Everything except the picture works without a window
+        // control - see below - and tying readiness to the control meant a desktop got no
+        // player at all.
+        return true;
     }
     if (window() == nullptr) {
         // Not parented into a window yet, which is the normal case on the first prop update:
@@ -42,18 +45,32 @@ bool WebOSVideoView::ensurePlayer() {
         windowControl_ = qobject_cast<QVideoWindowControl *>(
                 service->requestControl(QVideoWindowControl_iid));
     }
+    // No control is not fatal, and treating it as fatal cost this port the ability to work
+    // on <Video> anywhere but a television.
+    //
+    // The plane is how a picture reaches the screen, and only that. Duration, position,
+    // buffering, end-of-media, errors and seeking are all QMediaPlayer's, and QMediaPlayer
+    // works against any backend Qt has - so a desktop with the gstreamer mediaservice gets
+    // every event and every command, and no picture. That is exactly the half an app's own
+    // logic is written against, and it is now testable off-set.
+    //
+    // On a TELEVISION this message means something is genuinely wrong: the webOS backend is
+    // the only thing that provides this interface, and without it there is no picture on the
+    // one device that has to show one.
     if (windowControl_ == nullptr) {
         fprintf(stderr,
-                "[video] no QVideoWindowControl - is the umedia mediaservice plugin there?\n");
-        return false;
+                "[video] no QVideoWindowControl: playback and events will work, the picture "
+                "will not.\n"
+                "        Expected on a desktop, where Qt's own backend has no plane. On a "
+                "television it means\n"
+                "        the umedia mediaservice plugin is missing.\n");
+    } else {
+        // Which window the plane belongs to. The backend exports an element *from* a
+        // QWindow - its log says "Window is not created yet!" when it cannot find one - and
+        // this is how it is told which. Without it the plane is created against nothing and
+        // the picture never appears, while playback runs and reports position quite happily.
+        windowControl_->setWinId(window()->winId());
     }
-
-
-    // Which window the plane belongs to. The backend exports an element *from* a QWindow -
-    // its log says "Window is not created yet!" when it cannot find one - and this is how it
-    // is told which. Without it the plane is created against nothing and the picture never
-    // appears, while playback runs and reports position quite happily.
-    windowControl_->setWinId(window()->winId());
 
     // QMediaPlayer's signals are React Native's events, almost one for one. This is the part
     // a hand-written pipeline has to build out of a luna subscription, and the part that was
@@ -70,14 +87,29 @@ bool WebOSVideoView::ensurePlayer() {
                     case QMediaPlayer::StalledMedia:
                         events->onBuffer(true);
                         break;
+                    // LoadedMedia AND BufferedMedia, because which of them a backend
+                    // actually emits is a backend's own business. Qt's gstreamer service
+                    // goes LoadingMedia -> BufferedMedia and never passes through
+                    // LoadedMedia at all, so an onLoad hung on that status alone simply
+                    // never fired - and onLoad is where an app learns the duration, so
+                    // "the video plays but the app thinks it is still loading" was the
+                    // whole of the symptom. Reported once either way.
                     case QMediaPlayer::BufferedMedia:
                         events->onBuffer(false);
-                        break;
+                        [[fallthrough]];
                     case QMediaPlayer::LoadedMedia: {
+                        if (loadReported_) {
+                            break;
+                        }
+                        loadReported_ = true;
                         // nativeSize is what the decoder found, and it is not known before
                         // this - which is why the plane is positioned again here rather than
                         // only at layout.
-                        const QSize size = windowControl_->nativeSize();
+                        // -1 x -1 without a plane, which is the same answer webOS 3.4.0
+                        // gives with one - see the task about naturalSize. An app has to
+                        // cope with it either way.
+                        const QSize size = windowControl_ != nullptr ? windowControl_->nativeSize()
+                                                                     : QSize(-1, -1);
                         applyPlaneGeometry();
                         events->onLoad(double(player_->duration()) / 1000.0, size.width(),
                                        size.height());
@@ -114,6 +146,35 @@ bool WebOSVideoView::ensurePlayer() {
                 }
             });
 
+    return true;
+}
+
+bool WebOSVideoView::handleCommand(const std::string &name, const folly::dynamic &args) {
+    // ensurePlayer rather than a null check: a command can arrive before the first prop
+    // update has built the player, and refusing it then would make seek() depend on how
+    // quickly the app called it.
+    if (name != "seek" && name != "pause" && name != "resume") {
+        return WebOSView::handleCommand(name, args);
+    }
+    if (!ensurePlayer()) {
+        // Not handled, so MountingManager says so on stderr. An app whose seek silently did
+        // nothing because the view was not ready yet is a worse outcome than a line in the
+        // log saying which command went nowhere.
+        return false;
+    }
+    if (name == "pause") {
+        player_->pause();
+        return true;
+    }
+    if (name == "resume") {
+        player_->play();
+        return true;
+    }
+    // seek(seconds). isNumber, not isInt: these arrive as JavaScript numbers, which folly
+    // holds as doubles - and a seek is fractional far more often than a tag ever is.
+    if (args.isArray() && !args.empty() && args[0].isNumber()) {
+        player_->setPosition(static_cast<qint64>(args[0].asDouble() * 1000.0));
+    }
     return true;
 }
 
