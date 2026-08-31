@@ -1,6 +1,7 @@
 #include "WebOSVideoView.h"
 
 #include <QtMultimedia/QMediaPlayer>
+#include <QtMultimedia/QMediaMetaData>
 #include <QtMultimedia/QMediaService>
 #include <QtMultimedia/QVideoWindowControl>
 #include <QtQuick/QQuickWindow>
@@ -105,11 +106,31 @@ bool WebOSVideoView::ensurePlayer() {
                         // nativeSize is what the decoder found, and it is not known before
                         // this - which is why the plane is positioned again here rather than
                         // only at layout.
-                        // -1 x -1 without a plane, which is the same answer webOS 3.4.0
-                        // gives with one - see the task about naturalSize. An app has to
-                        // cope with it either way.
-                        const QSize size = windowControl_ != nullptr ? windowControl_->nativeSize()
-                                                                     : QSize(-1, -1);
+                        // The decoded resolution, from whichever source has it.
+                        //
+                        // nativeSize() is the plane's own answer and the better one when it
+                        // is there. It is not always: on webOS 3.4.0 (Qt 5.4.1) it is
+                        // -1 x -1 at this point, because that decoder has not published a
+                        // size yet, and an app laying out from naturalSize computed nonsense
+                        // from it. There is no plane at all on a desktop, so it is -1 x -1
+                        // there too.
+                        //
+                        // metaData(Resolution) is the player's answer and comes from the
+                        // demuxer rather than the renderer, so it is available earlier and
+                        // without a plane. Measured on the host: nativeSize -1 x -1 while
+                        // metaData said 1920x1080 for the same stream at the same moment.
+                        //
+                        // Preferred in that order so nothing changes on a set where the
+                        // plane already answers correctly.
+                        QSize size = windowControl_ != nullptr ? windowControl_->nativeSize()
+                                                               : QSize(-1, -1);
+                        if (!size.isValid()) {
+                            const QSize fromMetaData =
+                                    player_->metaData(QMediaMetaData::Resolution).toSize();
+                            if (fromMetaData.isValid()) {
+                                size = fromMetaData;
+                            }
+                        }
                         applyPlaneGeometry();
                         events->onLoad(double(player_->duration()) / 1000.0, size.width(),
                                        size.height());
