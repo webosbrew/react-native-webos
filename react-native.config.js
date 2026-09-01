@@ -43,6 +43,18 @@ module.exports = {
                         'full [default] runs a dev-server bundle and eval; lean is ' +
                         'bytecode-only and 1.8 MB smaller',
                 },
+                {
+                    // Without this entry the CLI rejects --component outright ("unknown
+                    // option"), and packageApp's `component` parameter - added by 72d2a5b
+                    // along with app/main.cpp's rnComponent lookup - is unreachable from
+                    // the only interface a consumer has. An app that registered its root
+                    // under its own name then packaged "successfully" with the example's
+                    // name in appinfo.json, and showed a black screen with an Invariant
+                    // Violation blaming Metro's working directory. Issue #56.
+                    name: '--component <string>',
+                    description:
+                        'Name passed to AppRegistry.registerComponent [WebOSExample]',
+                },
                 {name: '--dev', description: 'Bundle in development mode'},
             ],
             func: (argv, config, args) => packageApp(args),

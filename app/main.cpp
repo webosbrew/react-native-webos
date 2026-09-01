@@ -277,6 +277,13 @@ RN_WEBOS_MAIN {
     // Metro first, when one was named; the packaged bundle otherwise. Falling back rather
     // than failing matters: a television that shows nothing because a laptop was closed is
     // a worse outcome than one running slightly stale code.
+    //
+    // "When one was named" is not the same as "when a launch parameter said so": a served
+    // bundle is executed with the whole of JSI behind it, and SAM launch parameters are
+    // reachable by anything on the set that can talk to the service bus. So devServer= is
+    // honoured only for a developer-mode install - see devServerParameterAllowed() in
+    // platform/DevServer.h, and issue #55. On a retail install this returns empty and the
+    // packaged bundle is the only bundle, which is also why no outbound request is made.
     const std::string served =
             facebook::react::webos::devServerBundleUrl(host.launchParameters());
     // Bytecode when it is there, source otherwise. Hermes reads a .hbc by mapping it -

@@ -19,11 +19,39 @@
 
 namespace facebook::react::webos {
 
+// Whether a `devServer` launch parameter may be honoured by a binary that lives in
+// `applicationDirPath`. True only under /media/developer/apps - where ares-install puts an
+// ipk, and where nothing but a set in developer mode has anything at all.
+//
+// The gate exists because a launch parameter is attacker-reachable and a bundle is not
+// data: anything that can drive SAM on a set - another app, the service bus, a leftover
+// developer session - can name a host, and app/main.cpp:280 tries the served bundle
+// *before* the packaged one, so whatever that host answers with runs with the whole of
+// JSI behind it: networking, luna calls, the image loader. Issue #55 has the chain.
+//
+// It cannot be a build-type gate. This repository ships one runtime binary
+// (scripts/package-webos.js copies a prebuilt runtime/ into every ipk - see README's "No
+// NDK, no CMake, no Hermes"), and developers and end users receive the same bytes, so
+// #ifdef NDEBUG would either take Fast Refresh away from every developer or protect
+// nobody. Where the binary is installed is the one thing that still differs at runtime:
+// a developer-mode install is exactly the audience this feature is for.
+//
+// Takes the directory rather than reading QCoreApplication::applicationDirPath() itself so
+// the rule can be exercised off a television: applicationFilePath() resolves
+// /proc/self/exe on Linux, so a test cannot pretend to be installed somewhere it is not.
+bool devServerParameterAllowed(const std::string &applicationDirPath);
+
 // Where the bundle should come from. Returns an http URL when a dev server was named -
 // through the `devServer` launch parameter or the RN_WEBOS_DEV_SERVER environment variable -
 // and an empty string otherwise, meaning "use the packaged bundle".
 //
 //   ares-do launch org.webosbrew.rn.example -p devServer=192.168.1.10:8081
+//
+// The launch parameter is honoured only for a developer-mode install, per
+// devServerParameterAllowed() above; the environment variable is honoured everywhere,
+// because an environment is inherited from whoever started the process and a SAM launch
+// payload cannot set one. On the host target that variable is the whole point - it is a
+// developer's own machine, with no SAM and no launch parameters to gate on.
 std::string devServerBundleUrl(const folly::dynamic &launchParameters);
 
 // Whether the app was asked to turn Fast Refresh on. Off unless a launch parameter says

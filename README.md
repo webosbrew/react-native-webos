@@ -78,6 +78,13 @@ ares-do -d <tv> launch org.webosbrew.rn.example \
     -p devServer=<host>:8081 -p fastRefresh=true
 ```
 
+`devServer` is honoured only by a developer-mode install - one under
+`/media/developer/apps`, which is where `ares-install` puts an ipk. A store or preloaded
+app ignores the parameter and loads its packaged bundle, because anything on a set that
+can drive SAM could otherwise name a host and have its JavaScript run with the whole
+platform behind it (issue #55). `RN_WEBOS_DEV_SERVER` in the environment is not gated:
+nothing can put a variable into another app's environment.
+
 Saving `examples/apps/basic/App.js` then changes the television without restarting the app. The entry
 point is one line for that reason: a module that calls `AppRegistry.registerComponent` is
 not a refresh boundary, and editing it reloads everything.
@@ -221,7 +228,8 @@ React Native imports by relative path - `Platform`, `Image`, `RCTNetworking`, `T
 `Alert`, `BackHandler` and the rest - plus the two packages that are shimmed rather than
 ported. An existing `resolveRequest` is kept and called for anything it does not answer.
 
-The app registers under `WebOSExample`, which is the name the shell starts:
+The app registers under whatever name it likes, and tells the packager that name with
+`--component`, which writes it into appinfo.json as `rnComponent` for the runtime to start:
 
 ```js
 // index.js
@@ -229,7 +237,7 @@ import '@webosbrew/react-native-webos/js/setup';
 import {AppRegistry} from 'react-native';
 import App from './App';
 
-AppRegistry.registerComponent('WebOSExample', () => App);
+AppRegistry.registerComponent('MyApp', () => App);
 ```
 
 Alongside the usual React Native app tooling:
@@ -241,7 +249,19 @@ npm install -D @react-native-community/cli @react-native/metro-config @react-nat
 ### Packaging it
 
 ```sh
-npx react-native package-webos --id org.example.app --title "My App"
+npx react-native package-webos --id org.example.app --title "My App" --component MyApp
+```
+
+`--component` must match the name passed to `registerComponent`. It defaults to
+`WebOSExample`, which is this repository's example - so an app that registers under its own
+name and omits the flag starts nothing, and says so:
+
+```
+"WebOSExample" has not been registered.
+This runtime starts the component named by "rnComponent" in appinfo.json, which
+package-webos writes from --component (default "WebOSExample").
+Registered in this bundle: "MyApp".
+Either repackage with --component MyApp, or register "WebOSExample".
 ```
 
 That is the whole build. **No NDK, no CMake, no Hermes**: the package carries a prebuilt
