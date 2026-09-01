@@ -37,6 +37,20 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # Whether this run ends in `npm publish`, worked out once and consulted everywhere.
+    #
+    # It used to be spelled out at the publish step and NOWHERE ELSE: the runtime download
+    # and the firmware verification below were gated on `github.event_name == 'release'`
+    # alone, while the publish step also fired on a dispatch with dry-run unchecked. So
+    # that dispatch published the JavaScript half, unverified, with no runtime/ directory
+    # at all - exactly the failure the header of this file calls "a mistake worth failing
+    # on", and an npm version cannot be replaced once it exists. The intent was there; the
+    # condition had simply been written down twice and only one copy was ever updated.
+    #
+    # Hence one name. Two conditions that must agree are a bug waiting for someone to edit
+    # one of them.
+    env:
+      PUBLISHING: ${{ github.event_name == 'release' || inputs.dry-run == false }}
     steps:
       - uses: actions/checkout@v5
 
@@ -79,15 +93,21 @@ jobs:
       # because it is 18 MB of binaries that change only when the native side does. Both
       # variants are in the one archive - see scripts/pack-runtime.sh.
       - name: Take the runtimes from the release
-        if: github.event_name == 'release'
+        if: env.PUBLISHING == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ! gh release download "$GITHUB_REF_NAME" --pattern 'runtime-*.tar.gz' --dir /tmp; then
-            echo "::error::no runtime-<version>.tar.gz on $GITHUB_REF_NAME. Build it with"
+          # GITHUB_REF_NAME is the tag on a release and the BRANCH on a dispatch, so it
+          # cannot be the tag to download from now that a publishing dispatch reaches this
+          # step. package.json is the authority either way: on a release the step above has
+          # already proved the tag and package.json agree, so v$version is the same tag; on
+          # a dispatch it is the only thing that says which version is being published.
+          tag="v$(node -p 'require("./package.json").version')"
+          if ! gh release download "$tag" --pattern 'runtime-*.tar.gz' --dir /tmp; then
+            echo "::error::no runtime-<version>.tar.gz on $tag. Build it with"
             echo "::error::cmake --build build --target rn-runtime rn-runtime-compat,"
             echo "::error::then scripts/pack-runtime.sh and"
-            echo "::error::gh release upload $GITHUB_REF_NAME dist/runtime-*.tar.gz"
+            echo "::error::gh release upload $tag dist/runtime-*.tar.gz"
             exit 1
           fi
           tar xzf /tmp/runtime-*.tar.gz -C .
@@ -100,7 +120,7 @@ jobs:
           done
 
       - name: Install the webOS command-line tools
-        if: github.event_name == 'release'
+        if: env.PUBLISHING == 'true'
         uses: ./.github/actions/webos-toolbox
 
       # The gate. Each runtime is assembled into an ipk exactly as `react-native
@@ -115,7 +135,7 @@ jobs:
       # needs the sealed objects from the build tree, which a release does not carry - and
       # it says so rather than quietly checking less.
       - name: The runtimes can start on the televisions they claim
-        if: github.event_name == 'release'
+        if: env.PUBLISHING == 'true'
         run: |
           set -e
           for variant in runtime runtime-lean; do
@@ -139,7 +159,25 @@ jobs:
         run: npm pack --dry-run
 
       - name: Publish
-        if: github.event_name == 'release' || inputs.dry-run == false
-        run: npm publish
+        if: env.PUBLISHING == 'true'
+        # The assertion is inside this step rather than beside it, and that placement is
+        # the point. Everything above is a condition, and a condition is a claim about
+        # which steps ran - it can be edited wrong again, exactly as it was. `test -x`
+        # asks the filesystem instead, on the same line as the command it guards, so the
+        # only way to publish a package without runtimes is to delete the check.
+        #
+        # All four rather than just runtime/, because package.json's `files` ships all
+        # four and an app that asked for --runtime lean would find nothing.
+        run: |
+          set -e
+          for variant in runtime runtime-lean runtime-compat runtime-lean-compat; do
+            test -x "$variant/rn-app" || {
+              echo "::error::refusing to publish: $variant/rn-app is missing or not executable."
+              echo "::error::The package would install and then be unable to package anything,"
+              echo "::error::and an npm version cannot be replaced. See the runtime steps above."
+              exit 1
+            }
+          done
+          npm publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
