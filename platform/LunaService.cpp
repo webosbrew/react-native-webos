@@ -61,17 +61,50 @@ bool onReply(LSHandle * /*handle*/, LSMessage *message, void *rawContext) {
 
 }  // namespace
 
+namespace {
+
+// A call whose reply nobody wants, alive from the call until the reply that says it may go.
+//
+// A QObject purely for deleteLater. libhelpers answers on its own thread, and freeing the
+// context inside the callback it is still standing in is not the same as freeing it after
+// that frame has unwound on the thread which made the call; LunaService::call already
+// observes that distinction by posting its PendingCall's delete back to the main thread,
+// and this is the same discipline for a call with no runtime to post to.
+struct DetachedCall : public QObject {
+    HContext context{};
+};
+
+bool onDetachedReply(LSHandle * /*handle*/, LSMessage * /*message*/, void *rawContext) {
+    // The payload is not read - there is nobody to give it to. The reply's only job is to
+    // say that libhelpers is finished with the context.
+    auto *context = static_cast<HContext *>(rawContext);
+    static_cast<DetachedCall *>(context->userdata)->deleteLater();
+    return true;
+}
+
+}  // namespace
+
 void LunaService::callWithoutRuntime(const std::string &uri, const std::string &payload) {
-    // Leaked deliberately and once per call: libhelpers keeps the context until it answers,
-    // and there is no reply handler here to free it afterwards. These are single calls made
-    // by the platform itself, not something an app can drive in a loop.
-    auto *context = new HContext();
-    context->callback = nullptr;
-    context->multiple = 0;
-    context->pub = 1;
-    if (HLunaServiceCall(uri.c_str(), payload.c_str(), context) < 0) {
+    // The reply is not wanted, but it is what says the context may be freed - libhelpers
+    // holds the HContext until the service answers. This used to pass no callback at all
+    // and leak one context per call, on the stated grounds that the platform makes these
+    // calls itself and an app cannot drive them in a loop. That premise was wrong:
+    // ReactHost::openUrl is one of these calls, and ReactHost::openUrl is Linking.openURL,
+    // which an app may call from a list as fast as it likes. Tens of bytes each, so this
+    // was slow rather than serious - but a leak whose bound is "how often does the app ask"
+    // has no bound.
+    //
+    // A service that never answers still leaks one, exactly as before; there is no reply to
+    // hang the free on and libhelpers offers no timeout. What is fixed is the ordinary
+    // case, which is every call that works.
+    auto *call = new DetachedCall();
+    call->context.callback = &onDetachedReply;
+    call->context.userdata = call;
+    call->context.multiple = 0;
+    call->context.pub = 1;
+    if (HLunaServiceCall(uri.c_str(), payload.c_str(), &call->context) < 0) {
         fprintf(stderr, "[luna] call failed: %s\n", uri.c_str());
-        delete context;
+        delete call;
     }
 }
 

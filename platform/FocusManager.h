@@ -126,9 +126,20 @@ private:
     Tag rememberedInsteadOf(Tag tag) const;
     void rememberFocus(Tag tag);
 
-    // Container item -> the tag last focused inside it. Keyed by the item rather than by a
-    // tag because a container is identified by identity, and its own tag may be recycled.
-    std::unordered_map<const QQuickItem *, Tag> lastFocusedIn_;
+    // Container tag -> the tag last focused inside it.
+    //
+    // Both sides are tags, and that is deliberate. It used to be keyed by the container's
+    // QQuickItem*, on the reasoning that a container is identified by identity - but the
+    // prune in viewUnmounted walks the map comparing the VALUE, so nothing could erase an
+    // entry by its key, and a key belonging to an unmounted container is a freed address
+    // that rememberedInsteadOf then compares its way past. Measured on the host it never
+    // survives in practice: the remembered child's Delete arrives in the same transaction
+    // as its container's, and the value prune catches it. That is luck about mounting
+    // order, not a guarantee, and the failure it is one allocator reuse away from is
+    // restoring focus into a container that merely inherited the address. A tag is erasable
+    // by the same unmount that retires it, cannot be dereferenced, and is not reused -
+    // React allocates them from a counter that only goes up.
+    std::unordered_map<Tag, Tag> lastFocusedIn_;
 
     std::unordered_map<Tag, WebOSView *> views_;
     Tag focusedTag_{0};

@@ -3,6 +3,7 @@
 #include <QtCore/QBuffer>
 
 #include <QtCore/QByteArray>
+#include <QtCore/QtGlobal>
 #include <QtCore/QUrl>
 #include <QtNetwork/QNetworkAccessManager>
 #include <QtNetwork/QNetworkReply>
@@ -25,6 +26,23 @@ constexpr const char *kResponseEvent = "didReceiveNetworkResponse";
 constexpr const char *kDataEvent = "didReceiveNetworkData";
 constexpr const char *kIncrementalDataEvent = "didReceiveNetworkIncrementalData";
 constexpr const char *kCompleteEvent = "didCompleteNetworkResponse";
+
+// Per-request tracing, off unless asked for - RN_WEBOS_NET=1, the same shape as
+// RN_WEBOS_PROPS and RN_WEBOS_FOCUS.
+//
+// It used to be unconditional, and there was a lot of it: twelve lines a request, including
+// one per header and three saying which event had just been sent. On a desktop that is
+// noise; on a television it is a leak. app/main.cpp sends stdout and stderr to
+// /tmp/<exe>.log, /tmp is tmpfs, and 258 bytes a request is ~22 MB of RAM a day for an app
+// polling once a second - none of it reclaimable while the app runs. What survives here is
+// one line in and one line out, and only when someone asked to see them; a request that
+// FAILED still says so unconditionally, because that is a diagnostic rather than a trace.
+//
+// Read once: this is on the path of every request, and getenv is not free.
+bool tracing() {
+    static const bool on = qEnvironmentVariableIsSet("RN_WEBOS_NET");
+    return on;
+}
 
 folly::dynamic headersOf(QNetworkReply *reply) {
     folly::dynamic headers = folly::dynamic::object();
@@ -49,11 +67,11 @@ void Networking::sendRequest(jsi::Runtime &runtime, const std::string &method,
                              bool useIncrementalUpdates, double timeout,
                              bool /*withCredentials*/) {
     const int id = static_cast<int>(requestId);
-    fprintf(stderr, "[net] enter %s %s\n", method.c_str(), url.c_str());
+    if (tracing()) {
+        fprintf(stderr, "[net] %d %s %s\n", id, method.c_str(), url.c_str());
+    }
 
-    fprintf(stderr, "[net] about to size\n");
     const size_t headerCount = headers.size(runtime);
-    fprintf(stderr, "[net] header count %zu\n", headerCount);
 
     QNetworkRequest request{QUrl(QString::fromStdString(url))};
     // Redirects are followed, which is what an app expects of fetch and what the JS side
@@ -64,7 +82,6 @@ void Networking::sendRequest(jsi::Runtime &runtime, const std::string &method,
     // trusted: this comes from JavaScript, and a header that is not a string pair is a bug
     // in an app, not a reason to take the app down.
     for (size_t index = 0; index < headerCount; ++index) {
-        fprintf(stderr, "[net] header %zu\n", index);
         auto pair = headers.getValueAtIndex(runtime, index);
         if (!pair.isObject()) {
             continue;
@@ -79,7 +96,6 @@ void Networking::sendRequest(jsi::Runtime &runtime, const std::string &method,
             request.setRawHeader(QByteArray::fromStdString(name.asString(runtime).utf8(runtime)),
                                  QByteArray::fromStdString(value.asString(runtime).utf8(runtime)));
         }
-        fprintf(stderr, "[net] header %zu done\n", index);
     }
 
     // The body arrives as one of several shapes. `string` is what fetch sends for a text
@@ -93,7 +109,6 @@ void Networking::sendRequest(jsi::Runtime &runtime, const std::string &method,
         }
     }
 
-    fprintf(stderr, "[net] sending\n");
     // The QIODevice overload, not the QByteArray one. sendCustomRequest(request, verb,
     // QByteArray) arrived in Qt 5.8 and was the single symbol keeping this port off webOS
     // 4.4.2 and 4.10.0; the device overload is Qt 5.0. The buffer is parented to the reply
@@ -104,7 +119,6 @@ void Networking::sendRequest(jsi::Runtime &runtime, const std::string &method,
     QNetworkReply *reply =
             manager_->sendCustomRequest(request, QByteArray::fromStdString(method), body);
     body->setParent(reply);
-    fprintf(stderr, "[net] sent\n");
     requests_.emplace(id, reply);
 
     if (timeout > 0) {
@@ -124,7 +138,6 @@ void Networking::sendRequest(jsi::Runtime &runtime, const std::string &method,
 
 void Networking::finish(int requestId, QNetworkReply *reply, bool incremental,
                         const std::string &responseType) {
-    fprintf(stderr, "[net] finish enter id=%d\n", requestId);
     requests_.erase(requestId);
 
     const int status =
@@ -133,14 +146,22 @@ void Networking::finish(int requestId, QNetworkReply *reply, bool incremental,
     const std::string error =
             reply->error() == QNetworkReply::NoError ? std::string() : reply->errorString().toStdString();
 
+    // A failure says so whatever the tracing is set to: an app that gets no answer needs a
+    // reason in the log, and there is one line of it per failed request rather than per
+    // request. A successful transfer is traffic, not news.
+    if (!error.empty()) {
+        fprintf(stderr, "[net] %d %s failed: %s\n", requestId,
+                qPrintable(reply->url().toString()), error.c_str());
+    } else if (tracing()) {
+        fprintf(stderr, "[net] %d <- %d, %d bytes\n", requestId, status, int(payload.size()));
+    }
+
     // The order matters: JavaScript builds the response from the header event, then the
     // body, then completes. Sending them out of order loses the body.
-    fprintf(stderr, "[net] status=%d bytes=%d err=%s\n", status, int(payload.size()), error.c_str());
     sendEvent_(kResponseEvent,
                folly::dynamic::array(requestId, status == 0 ? 200 : status, headersOf(reply),
                                      reply->url().toString().toStdString()));
 
-    fprintf(stderr, "[net] response event sent\n");
     // responseType decides the encoding, and getting it wrong is not a subtle failure:
     // React Native's fetch sets responseType to 'blob' whenever Blob exists - which it
     // does - and the JavaScript side then base64-decodes whatever arrives. Sending text
@@ -152,11 +173,9 @@ void Networking::finish(int requestId, QNetworkReply *reply, bool incremental,
     sendEvent_(incremental ? kIncrementalDataEvent : kDataEvent,
                folly::dynamic::array(requestId, bodyText));
 
-    fprintf(stderr, "[net] data event sent\n");
     sendEvent_(kCompleteEvent,
                folly::dynamic::array(requestId, error, error.empty() ? false : true));
 
-    fprintf(stderr, "[net] complete event sent\n");
     reply->deleteLater();
 }
 

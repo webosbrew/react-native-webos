@@ -218,7 +218,15 @@ void WebOSVideoView::reportLoad(bool force) {
             // goes through QObject::connectImpl, which every webOS Qt has.
             auto *deadline = new QTimer(this);
             deadline->setSingleShot(true);
-            QObject::connect(deadline, &QTimer::timeout, this, [this]() { reportLoad(true); });
+            // Deleted by the shot it exists for. Single-shot means it fires once and then
+            // sits there, parented to this view, doing nothing until the view goes - one
+            // dead QObject and its timer machinery per <Video>. deleteLater rather than
+            // delete because this runs from inside the timer's own signal emission, and an
+            // object that frees itself mid-emit takes QObject's sender bookkeeping with it.
+            QObject::connect(deadline, &QTimer::timeout, this, [this, deadline]() {
+                deadline->deleteLater();
+                reportLoad(true);
+            });
             deadline->start(1000);
         }
         return;

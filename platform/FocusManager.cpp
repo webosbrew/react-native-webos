@@ -38,8 +38,14 @@ void FocusManager::viewMounted(Tag tag, WebOSView *view) {
 }
 
 void FocusManager::viewUnmounted(Tag tag) {
-    // Forget it as a remembered target too, or a container will keep redirecting focus to
-    // a view that no longer exists.
+    // Both halves of the entry, because this view may be either one: the CONTAINER that
+    // remembered, or the child it remembered. Only the child half used to be pruned - the
+    // map was keyed by the container's QQuickItem* and walked comparing the value - which
+    // left the container's own key unerasable, and pointing at freed memory the moment the
+    // container went. See the note on lastFocusedIn_ for why that survived review: in
+    // practice the child's Delete arrives in the same transaction and takes the entry with
+    // it. Keyed by tag now, so both prunes are the same erase and neither is an address.
+    lastFocusedIn_.erase(tag);
     for (auto entry = lastFocusedIn_.begin(); entry != lastFocusedIn_.end();) {
         entry = entry->second == tag ? lastFocusedIn_.erase(entry) : std::next(entry);
     }
@@ -450,10 +456,11 @@ Tag FocusManager::rememberedInsteadOf(Tag tag) const {
 
     // Outermost container first: entering a page returns to the rail you left, and only
     // then to the item you left within it.
-    const QQuickItem *currentContainer = nullptr;
+    const WebOSScrollView *currentContainer = nullptr;
     for (QQuickItem *ancestor = view->parentItem(); ancestor != nullptr;
          ancestor = ancestor->parentItem()) {
-        if (dynamic_cast<WebOSScrollView *>(ancestor) == nullptr) {
+        const auto *scroller = dynamic_cast<WebOSScrollView *>(ancestor);
+        if (scroller == nullptr) {
             continue;
         }
         // Only when focus is coming from outside this container: moving *within* it is
@@ -471,13 +478,13 @@ Tag FocusManager::rememberedInsteadOf(Tag tag) const {
                 continue;
             }
         }
-        currentContainer = ancestor;
+        currentContainer = scroller;
     }
 
     if (currentContainer == nullptr) {
         return tag;
     }
-    auto remembered = lastFocusedIn_.find(currentContainer);
+    auto remembered = lastFocusedIn_.find(currentContainer->tag());
     if (remembered == lastFocusedIn_.end()) {
         return tag;
     }
@@ -493,8 +500,8 @@ void FocusManager::rememberFocus(Tag tag) {
     }
     for (QQuickItem *ancestor = view->parentItem(); ancestor != nullptr;
          ancestor = ancestor->parentItem()) {
-        if (dynamic_cast<WebOSScrollView *>(ancestor) != nullptr) {
-            lastFocusedIn_[ancestor] = tag;
+        if (const auto *scroller = dynamic_cast<WebOSScrollView *>(ancestor)) {
+            lastFocusedIn_[scroller->tag()] = tag;
         }
     }
 }

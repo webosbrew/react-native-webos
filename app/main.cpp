@@ -22,6 +22,7 @@
 #include <QtQuick/QQuickWindow>
 
 #include "DevServer.h"
+#include "JsLog.h"
 #include "ReactHost.h"
 #include "Startup.h"
 #include "webos_shell.h"
@@ -116,6 +117,10 @@ RN_WEBOS_MAIN {
     //   jailer -t native_devmode -i <appid> -p <appdir> <appdir>/<binary>
     //
     // and RN_WEBOS_LOG=<path> sends it somewhere else.
+    //
+    // Whether stdout ended up in a file, which decides whether anything below needs to keep
+    // an eye on how big that file has become.
+    bool redirected = false;
     {
         // Diagnostics that have to be on before the first frame, and SAM passes launch
         // parameters rather than an environment - so argv[1] is where they come from.
@@ -144,9 +149,13 @@ RN_WEBOS_MAIN {
                                                      : std::string("rn-app")) +
                                             ".log"
                                   : requested.toStdString();
-            if (std::freopen(logPath.c_str(), "w", stdout) != nullptr) {
-                dup2(fileno(stdout), fileno(stderr));
-            }
+            // Through JsLog rather than a freopen here, because that file needs a CEILING
+            // and this is not the place to grow one. /tmp on webOS is tmpfs - RAM - and the
+            // redirect used to be a plain freopen with no rotation and no cap, so an app
+            // that logs once a second wrote a few megabytes a day of memory it never got
+            // back. platform/JsLog.h owns both of this port's log files and the one rule
+            // they share; capRedirectedStdio below is what enforces it.
+            redirected = facebook::react::webos::redirectStdioToFile(logPath);
         }
     }
 
@@ -164,6 +173,20 @@ RN_WEBOS_MAIN {
     qputenv("QT_IM_MODULE", "wayland");
 
     QGuiApplication app(argc, argv);
+
+    // The log's ceiling, enforced. Nothing here can see the writes - they are fprintf calls
+    // from every corner of this port and from glog underneath it, straight down a
+    // descriptor - so the size is looked at on a timer instead, which costs one fstat every
+    // ten seconds and bounds the file to within one interval's output of the ceiling. That
+    // is the trade: a wrapper around every write would be exact and would also mean routing
+    // every printf in the process through it.
+    if (redirected) {
+        auto *logCap = new QTimer(&app);
+        logCap->setInterval(10000);
+        QObject::connect(logCap, &QTimer::timeout, &app,
+                         []() { facebook::react::webos::capRedirectedStdio(); });
+        logCap->start();
+    }
 
     // The application name is the app id, because that is where webOS looks for it.
     //
