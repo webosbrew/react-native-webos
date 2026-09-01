@@ -3587,6 +3587,77 @@ host uptime, so anything that only misbehaves at large values stays hidden on a 
 development machine - the same shape as the 1.0e7 sentinel that put right-aligned text ten
 million pixels off screen. That is an argument for a test, not for a different epoch.
 
+## One number doing two jobs, and a field that rendered blank
+
+A single-line `<TextInput style={{textAlign: 'right'}}>` - or `'center'` - rendered empty.
+Not misaligned: empty. The value was there, `onChangeText` reported every keystroke, and the
+glyphs were about ten million pixels to the right of the field.
+
+`layoutText`'s `maximumWidth` was doing two different jobs. It is the budget a line may fill
+before it breaks, and it was also the width a finished line is aligned *within*:
+
+```cpp
+if (std::isfinite(maximumWidth)) {
+    const qreal slack = std::max(qreal(0), maximumWidth - line.naturalTextWidth());
+    switch (alignment) {
+        case TextAlignment::Center: x = slack / 2; break;
+        case TextAlignment::Right: x = slack; break;
+```
+
+Those are the same number for a paragraph, which is why it went unnoticed. They are not the
+same for a caller that suppresses wrapping by laying out in an enormous box, and
+`WebOSTextInputView` is exactly that caller: a single line is laid out at `1.0e7`. The
+sentinel is finite, so the guard passed, `slack` came out at ten million, and `x` was set to
+it. Multiline escaped because it passes the real `contentWidth`.
+
+**Why the sentinel exists at all**, since the obvious question is why the view does not simply
+say NoWrap. It does - and `layoutText` throws it away, replacing the whole text option to
+impose its own wrap mode:
+
+```cpp
+QTextOption option = layout.textOption();
+option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+layout.setTextOption(option);
+```
+
+so an enormous budget is the only thing left that means "one line, however long". It has to
+stay *finite*, too, because an infinite width switches eliding off further down. Teaching
+`layoutText` to respect a caller's wrap mode is the tidier change and was deliberately not
+made: it would alter line breaking for every `<Text>` in the app to fix one field.
+
+So the two jobs are two arguments. `layoutText` takes a trailing `alignmentWidth`, defaulting
+to NaN meaning "use `maximumWidth`", resolved once and threaded through the shrink-to-fit
+search and the elide retries so every pass aligns against the same number. The two `<Text>`
+callers - `WebOSTextView` and `TextMeasure` - omit it and are arithmetically unchanged, which
+is a stronger statement than a pixel diff: with NaN the resolved width *is* `maximumWidth`.
+
+Measured on the host, glyph extents inside a 600 px field at x=[40,639] with 8 px padding:
+
+| | before | after |
+|---|---|---|
+| `left` / default | x=[50,106] | unchanged |
+| `center` | no glyphs at all | x=[312,368], gaps 272 / 271 |
+| `right` | no glyphs at all | x=[573,630], right gap 9 |
+| `right`, text wider than the field | no glyphs at all | x=[48,631], left gap 8 - clamped to 0 slack |
+| `right` multiline, as a reference | x=[573,630] | identical |
+
+The single-line right-aligned field now lands on the same pixels as the multiline one.
+
+**A second bug fell out of fixing the first, and was the more dangerous of the two.** The
+caret is drawn at `contentLeft + caret.x() + 1`, inside a clip rectangle that is the content
+box. Once right alignment works, the text ends *on* the box's right edge - so the caret
+belonging after the last character sits one pixel outside the clip and is simply not drawn. A
+field that accepts every keystroke and shows no cursor is worse than one that shows no text,
+and it would have shipped as part of the fix. The caret x is now clamped into the content box,
+which also rescues the caret at the end of a full wrapped line in a multiline box, and in a
+single line longer than its field. Confirmed by driving the caret to the end of a
+right-aligned value and reading the frame back: a 2 px by 30 row bar at x=630-631, against a
+content box ending at 631.
+
+Worth keeping in mind for the class of bug rather than this instance: a sentinel is a value
+that means something other than what its type says, and it stays harmless exactly as long as
+nobody does arithmetic on it. This one travelled two function calls before anything did.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers

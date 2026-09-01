@@ -299,7 +299,13 @@ Qt::TextElideMode elideModeFor(EllipsizeMode mode) {
 // One pass of the line loop. Returns the size, and reports through `overflowedAt` where the
 // last line began when the line limit cut the text short - which is what the elide pass
 // needs to know and cannot find out any other way.
-QSizeF layoutLines(QTextLayout &layout, qreal maximumWidth, int maxLines,
+//
+// `maximumWidth` and `alignmentWidth` are two different jobs that used to be one number:
+// the first is the budget a line may fill before it breaks, the second is the width a
+// finished line is aligned WITHIN. They are the same for a paragraph, and they are not the
+// same for a caller that suppresses wrapping by laying out in an enormous box - see
+// layoutText, which is where the two are resolved.
+QSizeF layoutLines(QTextLayout &layout, qreal maximumWidth, qreal alignmentWidth, int maxLines,
                    TextAlignment alignment, Float lineHeight, int *overflowedAt) {
     if (overflowedAt != nullptr) {
         *overflowedAt = -1;
@@ -318,9 +324,14 @@ QSizeF layoutLines(QTextLayout &layout, qreal maximumWidth, int maxLines,
         // a centred label - React Native's own <Button> among them - sat against the left
         // edge of whatever box it was given. Natural is left here; a right-to-left script
         // would want the other end, and this is where that belongs when it matters.
+        //
+        // Aligned within alignmentWidth and NEVER within maximumWidth. This used to read
+        // the line-breaking budget, which is the same number for a paragraph and is ten
+        // million pixels for a single-line <TextInput>, whose whole text was then drawn
+        // that far to the right of a field that looked simply empty.
         qreal x = 0;
-        if (std::isfinite(maximumWidth)) {
-            const qreal slack = std::max(qreal(0), maximumWidth - line.naturalTextWidth());
+        if (std::isfinite(alignmentWidth)) {
+            const qreal slack = std::max(qreal(0), alignmentWidth - line.naturalTextWidth());
             switch (alignment) {
                 case TextAlignment::Center: x = slack / 2; break;
                 case TextAlignment::Right: x = slack; break;
@@ -526,9 +537,9 @@ void applyFontScale(QTextLayout &layout, const QFont &baseFont,
 // paragraph style's line height where the app put it, and a line box the app gave an exact
 // height to is not a thing to quietly renegotiate. Shrinking still helps such a paragraph,
 // because fewer lines are needed once the glyphs are narrower.
-QSizeF fitFontToBox(QTextLayout &layout, qreal maximumWidth, int maxLines,
-                    TextAlignment alignment, Float lineHeight, const FontFit &fit,
-                    QSizeF size, int *overflowedAt) {
+QSizeF fitFontToBox(QTextLayout &layout, qreal maximumWidth, qreal alignmentWidth,
+                    int maxLines, TextAlignment alignment, Float lineHeight,
+                    const FontFit &fit, QSizeF size, int *overflowedAt) {
     const QFont baseFont = layout.font();
     // Taken once, before anything is scaled, and every candidate is derived from THESE. See
     // scaledFont for why: a search that scaled the last pass's fonts would round seven times.
@@ -619,7 +630,8 @@ QSizeF fitFontToBox(QTextLayout &layout, qreal maximumWidth, int maxLines,
     while (low <= high) {
         const int candidate = low + (high - low) / 2;
         applyFontScale(layout, baseFont, baseFormats, candidate / basePixels);
-        size = layoutLines(layout, maximumWidth, maxLines, alignment, lineHeight, overflowedAt);
+        size = layoutLines(layout, maximumWidth, alignmentWidth, maxLines, alignment,
+                           lineHeight, overflowedAt);
         applied = candidate;
         if (fitsNow(size, *overflowedAt)) {
             best = candidate;
@@ -630,7 +642,8 @@ QSizeF fitFontToBox(QTextLayout &layout, qreal maximumWidth, int maxLines,
     }
     if (applied != best) {
         applyFontScale(layout, baseFont, baseFormats, best / basePixels);
-        size = layoutLines(layout, maximumWidth, maxLines, alignment, lineHeight, overflowedAt);
+        size = layoutLines(layout, maximumWidth, alignmentWidth, maxLines, alignment,
+                           lineHeight, overflowedAt);
     }
     return size;
 }
@@ -639,13 +652,18 @@ QSizeF fitFontToBox(QTextLayout &layout, qreal maximumWidth, int maxLines,
 
 QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
                   TextAlignment alignment, Float lineHeight, EllipsizeMode ellipsizeMode,
-                  const FontFit &fit) {
+                  const FontFit &fit, qreal alignmentWidth) {
     QTextOption option = layout.textOption();
     option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     layout.setTextOption(option);
 
+    // The width to align WITHIN, which is the width to break lines at unless the caller
+    // said otherwise. Resolved once, here, so that every pass below - the first layout,
+    // the shrink-to-fit search and each elide retry - aligns against the same number.
+    const qreal alignWidth = std::isfinite(alignmentWidth) ? alignmentWidth : maximumWidth;
+
     int overflowedAt = -1;
-    QSizeF size = layoutLines(layout, maximumWidth, maxLines, alignment, lineHeight,
+    QSizeF size = layoutLines(layout, maximumWidth, alignWidth, maxLines, alignment, lineHeight,
                               &overflowedAt);
 
     // adjustsFontSizeToFit, before eliding rather than after it: eliding makes any string
@@ -653,8 +671,8 @@ QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
     // is left over once this has shrunk as far as its floor allows is what the elide pass
     // then marks.
     if (fit.enabled) {
-        size = fitFontToBox(layout, maximumWidth, maxLines, alignment, lineHeight, fit, size,
-                            &overflowedAt);
+        size = fitFontToBox(layout, maximumWidth, alignWidth, maxLines, alignment, lineHeight,
+                            fit, size, &overflowedAt);
     }
 
     const Qt::TextElideMode elide = elideModeFor(ellipsizeMode);
@@ -713,7 +731,7 @@ QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
                                                  tail, elided));
         QT_WARNING_POP
 
-        size = layoutLines(layout, maximumWidth, maxLines, alignment, lineHeight,
+        size = layoutLines(layout, maximumWidth, alignWidth, maxLines, alignment, lineHeight,
                            &overflowedAt);
     }
     return size;

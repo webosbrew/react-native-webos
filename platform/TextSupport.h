@@ -52,9 +52,17 @@ void applyFormats(QTextLayout &layout, const AttributedString &attributedString)
 // Lays the string out into `layout` and returns the size it occupies. Shared so that
 // measuring and painting cannot disagree; maxLines of 0 means unlimited.
 //
-// `alignment` moves each line within `maximumWidth` and does not change the size that
+// `alignment` moves each line within `alignmentWidth` and does not change the size that
 // comes back - which is what lets measuring pass Natural and painting pass the real
 // alignment without the two disagreeing about how big the text is.
+// `alignmentWidth` is the width a finished line is aligned WITHIN, where `maximumWidth` is
+// the budget a line may fill before it breaks. They are the same number for a paragraph,
+// which is why the default is NaN meaning "use maximumWidth", and they are emphatically not
+// the same for a caller that suppresses wrapping by laying out in an enormous box: a
+// single-line <TextInput> breaks lines at ten million pixels and aligns inside its own
+// field. Passing the sentinel to both is the bug this parameter exists to make
+// unrepresentable - textAlign: 'right' drew every glyph ten million pixels to the right of
+// a field that then looked simply empty.
 // `lineHeight` is the height of the LINE BOX, React Native's meaning, not the glyphs'. NaN
 // leaves Qt's own metrics in charge. It DOES change the size that comes back, so measuring
 // and painting must be given the same value - see lineHeightOf.
@@ -101,7 +109,8 @@ QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
                   TextAlignment alignment = TextAlignment::Natural,
                   Float lineHeight = std::numeric_limits<Float>::quiet_NaN(),
                   EllipsizeMode ellipsizeMode = EllipsizeMode::Clip,
-                  const FontFit &fit = FontFit());
+                  const FontFit &fit = FontFit(),
+                  qreal alignmentWidth = std::numeric_limits<qreal>::quiet_NaN());
 
 // One fragment's length in the string toQString built - which is its transformed length,
 // since textTransform can change it. Anything computing offsets into that string must use

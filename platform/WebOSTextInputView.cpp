@@ -1,6 +1,7 @@
 #include "WebOSTextInputView.h"
 
 #include <algorithm>
+#include <limits>
 
 #include "TextSupport.h"
 #include "WebOSDefaults.h"
@@ -153,8 +154,23 @@ void WebOSTextInputView::buildLayout(QTextLayout &layout, qreal contentWidth) co
     option.setWrapMode(multiline_ ? QTextOption::WrapAtWordBoundaryOrAnywhere
                                   : QTextOption::NoWrap);
     layout.setTextOption(option);
+    // TWO widths, and they are deliberately different for a single line.
+    //
+    // The first is where lines break, and 1.0e7 is a stand-in for infinity that suppresses
+    // wrapping. The NoWrap just set above does not survive: layoutText replaces the whole
+    // text option to impose its own wrap mode, so an enormous budget is what is left to say
+    // "one line, however long it is" - and it must stay finite, because an infinite width
+    // switches off eliding inside layoutText.
+    //
+    // The second is the width textAlign aligns WITHIN, which is the field the viewer can
+    // see and never the sentinel. Collapsing the two back into one argument is exactly the
+    // bug this shape exists to prevent: alignment measured against 1.0e7 puts a
+    // right-aligned value ten million pixels to the right of a field that then renders
+    // blank - not misaligned, empty - which is issue #10.
     layoutText(layout, multiline_ ? contentWidth : 1.0e7, multiline_ ? maximumNumberOfLines_ : 1,
-               textAttributes_.alignment.value_or(TextAlignment::Natural));
+               textAttributes_.alignment.value_or(TextAlignment::Natural),
+               std::numeric_limits<Float>::quiet_NaN(), EllipsizeMode::Clip, FontFit(),
+               contentWidth);
 }
 
 // Where the caret lands one line up or down, keeping its horizontal position - the way a
@@ -491,10 +507,15 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
         option.setWrapMode(multiline_ ? QTextOption::WrapAtWordBoundaryOrAnywhere
                                       : QTextOption::NoWrap);
         layout.setTextOption(option);
+        // The layout width is the sentinel and the alignment width is the real field; see
+        // buildLayout, which must lay the same text out the same way or the caret arithmetic
+        // done there describes a different layout from the one painted here.
         const QSizeF laid = layoutText(layout, multiline_ ? contentWidth : 1.0e7,
                                        multiline_ ? maximumNumberOfLines_ : 1,
                                        textAttributes_.alignment.value_or(
-                                               TextAlignment::Natural));
+                                               TextAlignment::Natural),
+                                       std::numeric_limits<Float>::quiet_NaN(),
+                                       EllipsizeMode::Clip, FontFit(), contentWidth);
 
         // A single line is centred in the box, the way a form field looks everywhere. A
         // multiline box starts at the top and scrolls, the way a text area does.
@@ -526,8 +547,21 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
                                               ? caretColor_
                                               : (isPlaceholder ? placeholderColor_
                                                                : textColor_);
-            painter.fillRect(QRectF(contentLeft + caret.x() + 1, caretTop, 2,
-                                    metrics.height()),
+            // Kept inside the content box, because the clip rectangle is that box and a
+            // caret one pixel outside it is not drawn at all.
+            //
+            // Which is what a right-aligned field does with every value it holds: the text
+            // ends ON the right edge, so the caret that belongs after the last character
+            // sits a pixel past it and disappears - a field that takes every keystroke and
+            // shows no cursor. The same thing happens at the end of a full line in a
+            // multiline box, and to a single line longer than its field, which has nowhere
+            // to scroll to. Clamping rather than widening the clip: the box is the box, and
+            // the last two pixels of it are where a caret at the end of a full line goes.
+            const qreal caretWidth = 2;
+            const qreal caretX = std::clamp(contentLeft + caret.x() + 1, contentLeft,
+                                            contentLeft + std::max(qreal(0),
+                                                                   contentWidth - caretWidth));
+            painter.fillRect(QRectF(caretX, caretTop, caretWidth, metrics.height()),
                              caretColour);
         }
         painter.end();
