@@ -642,9 +642,51 @@ void ReactHost::setLaunchArguments(const std::string &json) {
     try {
         const auto arguments = folly::parseJson(json);
         // The launch parameters, which is where a deep link arrives.
+        //
+        // TWO SHAPES, and only one of them was read. Newer SAM nests them under
+        // "parameters"; webOS 3.4.0's does not - measured on a uh6100, from the argv of a
+        // running app launched with two parameters:
+        //
+        //   {"devServer":"127.0.0.1:8099","@system_native_app":true,
+        //    "nid":"org.webosbrew.rn.example","launchHidden":false,"componentLog":"1"}
+        //
+        // There is no wrapper there: the parameters ARE the payload, beside SAM's own
+        // fields. So every launch parameter was dropped on that generation of firmware -
+        // a deep link, and `-p devServer=` with it, which is why pointing a webOS 3 set at
+        // Metro appeared to do nothing at all and said nothing about why.
+        //
+        // The nested form is still preferred when it is there, so nothing changes on the
+        // sets where this already worked; the flat form is only read when there is no
+        // "parameters" key to read. SAM's own fields are dropped from it by name rather
+        // than passed on: an app reading launchParameters is owed what the launch carried,
+        // not the launcher's bookkeeping. Anything @-prefixed goes too - that is SAM's
+        // namespace for them, and it is one it has added to over the years.
         if (const auto *parameters = arguments.get_ptr("parameters");
             parameters != nullptr && parameters->isObject()) {
             launchParameters_ = *parameters;
+        } else if (arguments.isObject()) {
+            static const char *const kSamOwnKeys[] = {"nid", "launchHidden", "interfaceMethod",
+                                                      "appId", "returnValue"};
+            folly::dynamic flat = folly::dynamic::object;
+            for (const auto &entry : arguments.items()) {
+                if (!entry.first.isString()) {
+                    continue;
+                }
+                const std::string key = entry.first.getString();
+                if (!key.empty() && key.front() == '@') {
+                    continue;
+                }
+                bool reserved = false;
+                for (const char *own : kSamOwnKeys) {
+                    reserved = reserved || key == own;
+                }
+                if (!reserved) {
+                    flat[key] = entry.second;
+                }
+            }
+            if (!flat.empty()) {
+                launchParameters_ = std::move(flat);
+            }
         }
     } catch (const std::exception &failure) {
         fprintf(stderr, "[lifecycle] launch arguments not understood: %s\n", failure.what());
