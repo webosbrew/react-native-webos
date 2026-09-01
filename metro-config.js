@@ -53,16 +53,20 @@ const PLATFORM_MODULES = {
     // React Native's Button renders as bare blue text on anything that is not Android -
     // iOS's look, inherited rather than chosen, and close to invisible on a television.
     'Libraries/Components/Button': path.join(__dirname, 'js', 'Button.webos.js'),
-    // react-native-tvos keeps the remote's API at these two paths. Stock React Native has
-    // neither, so an app ported from a TV fork resolves nothing and gets undefined; this
-    // answers for both. The named export from 'react-native' itself is NOT provided - that
-    // would mean intercepting React Native's whole entry point - so such an app has one
-    // import to change, from 'react-native' to the deep path below.
     // React Native ships legacySendAccessibilityEvent only for Android and iOS, and its
     // generic version throws - so AccessibilityInfo.setAccessibilityFocus, which is how an
     // app moves the highlight here, would fail with "undefined is not a function".
     'Libraries/Components/AccessibilityInfo/legacySendAccessibilityEvent': path.join(
         __dirname, 'js', 'legacySendAccessibilityEvent.webos.js'),
+    // react-native-tvos keeps the remote's API at these two paths. Stock React Native has
+    // neither, so an app ported from a TV fork resolves nothing and gets undefined; this
+    // answers for both - and it answers for the named exports too, which an earlier version
+    // of this comment said it could not. index.js's `useTVEventHandler` getter requires
+    // Libraries/Components/TV/useTVEventHandler, that module imports './TVEventHandler'
+    // relative to itself, and the resolver below matches the relative form - so redirecting
+    // the path is enough, and `import {useTVEventHandler} from 'react-native'` works without
+    // intercepting React Native's entry point. examples/conformance/behaviour imports it
+    // that way and checks that keys arrive.
     'Libraries/Components/AppleTV/TVEventHandler': path.join(
         __dirname, 'js', 'TVEventHandler.webos.js'),
     'Libraries/Components/TV/TVEventHandler': path.join(

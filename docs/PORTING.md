@@ -1811,6 +1811,9 @@ blended subtree. Each is documented above, each is the approximation every non-l
 renderer makes, and none is worth coupling this port to Qt's layer internals. `isolation`
 already works, because it needs only that a layer EXIST - not that anyone but Qt draw it.
 
+That was the last route open, and it is closed deliberately rather than merely unbuilt:
+**settled as not worth it; revisit only if the approximation actually bites an app.**
+
 ### One trap worth naming
 
 `needsDecorationMaterial()` has to return true when a blend mode is active. A view with no
@@ -2640,6 +2643,16 @@ already done and lends false weight to the items beside it. The remaining entrie
 being the JS stack only, and Qt's `childMouseEventFilter` never firing, which is still
 unexplained and still not in the way.
 
+**The same thing had happened to this file.** The list of open decisions that used to end
+it claimed `useTVEventHandler` was reachable only from its deep path, on the grounds that
+the named export from `'react-native'` would mean intercepting React Native's whole entry
+point. It would not, and it does not: `index.js`'s getter requires
+`Libraries/Components/TV/useTVEventHandler`, that module imports `./TVEventHandler`, and
+`metro-config.js` already redirects the relative form of that path to
+`js/TVEventHandler.webos.js` - so `import {useTVEventHandler} from 'react-native'` resolves,
+and has done since the shim grew the static `addListener` the fork's own hook calls.
+`examples/conformance/behaviour` imports it that way and checks that the keys arrive.
+
 ## Settling: paging and snapping
 
 `WebOSScrollView` was written with no motion after release, and its own comment explained
@@ -2990,6 +3003,75 @@ filter, which is how Flickable does it - and it was never called: 380 mouse even
 the window, 12 reached views, the filter saw none. Offering the gesture upward from the item
 that demonstrably receives the press was the path with evidence behind it. Whether the Qt
 mechanism could have been made to work here is still unknown.
+
+## Where the black text default comes from
+
+**`<Text>` stays black, and an unstyled one is invisible.** Limestone's answer is
+`#ffffff`, and this port shipped that for a while before reversing it. Black is not an iOS
+habit and it is not something Qt introduced here - it is React Native's genuine
+cross-platform default, decided in shared ReactCommon C++ before any host platform is asked
+anything. `ParagraphShadowNode::getContent` seeds every paragraph with
+`TextAttributes::defaultTextAttributes()` (`ParagraphShadowNode.cpp:78`), whose
+`foregroundColor` is `blackColor()`, and `blackColor()` has one definition for every platform
+(`Color.h:78`). There is no platform-specific behaviour to be consistent with; there is only
+a default to diverge from.
+
+The TV forks do not diverge from it either. Android's `TextAttributeProps.kt:174` looks like
+it might - `var color: Int? = null` - but that field initialiser never survives a real
+paragraph: `conversions.h:1247` serialises `foregroundColor` whenever it is truthy, which the
+seed guarantees, and `TextAttributeProps.kt:404` reads it straight back. tvOS and Android TV
+both draw black, and react-native-tvos changes neither path. *Settled: follow upstream.
+Changing it repaints every ported app that never set a colour, and makes this the only
+platform whose text default is its own.*
+
+**Which does mean an unstyled `<Text>` is invisible here, and the trap is worth stating
+plainly.** `app/main.cpp:225` clears the window to TRANSPARENT so a video plane can show
+through, and on an unlit panel that reads black - so unstyled text is not sitting on a dark
+theme, it is sitting on a hole. The very first `<Text>` anyone writes, before they have
+written any style at all, draws black on black and looks like a renderer bug. It is not one.
+**Set a colour.** `colors.foreground` from `js/theme.webos.js` is the one to reach for when
+there is no design to follow.
+
+**Where the seam is, if this is ever reopened.** Not in the Qt layer: by the time a paragraph
+arrives there the seed has already run, so "no colour given" and `color: '#000'` are the same
+bytes and cannot be told apart. The PROPS layer still can, because `BaseTextProps` converts
+against a fresh `TextAttributes{}` rather than against the defaults
+(`BaseTextProps.cpp:229-240`), so an unset `color` is still an empty `SharedColor` at that
+point. Acting on it means a descriptor overriding `cloneProps` for Paragraph ONLY - leaving
+`TextComponentDescriptor` alone is what keeps a nested `<Text>` inheriting its parent's
+colour instead of every fragment defaulting on its own.
+
+## Measured against Limestone: an input's width, an alert's type
+
+**An unstyled `TextInput` is 306 wide where Limestone's is 600.** Ours is content-driven with
+a floor of ten characters of its own font; Limestone's is fixed. A 600px minimum would fight
+every flex layout an app writes, and React Native inputs take their width from the layout
+around them. *Leaning: keep ours.* The 306 against 600 is measured rather than read - see
+`tools/limestone-compare`, which puts both toolkits on the same panel and prints the
+difference, and which found three geometry errors that reading Limestone's LESS had not.
+
+**The Alert's message font size is 30, and now measured.** It used to be 24 and guessed. The
+number is `@lime-alert-overlay-font-size`, `--primitive-font-size-60`, halved - applied
+through `.lime-alert-overlay-content()`, the mixin `Alert.module.less` puts on `.content`
+under `&.overlay`. The same mixin is where the message's semibold weight comes from. Its
+`line-height: 1.34em` is deliberately NOT applied, because `lineHeight` is one of the text
+props this renderer still drops.
+
+The `#guide` indirection that had not been chased resolves too, and it is worth writing down
+because several other numbers go through it: `#guide.header[standard-title-font-size]` is
+108px and `[standard-subtitle-font-size]` is 54px, so halved they are 54 and 27.
+
+One thing found on the way. Limestone would not draw a title on this dialog at all -
+`Alert.js` gates it on `fullscreen || size === 'large'`, and ours is a default-size overlay.
+A React Native `Alert` has a title whether or not Enact would show one, so it is drawn at
+the size Limestone gives the component it uses for titles: a `<Heading size="title">`, whose
+`@lime-heading-title-font-size` is that same 108px guide entry. 54 either way, but reached
+correctly now rather than through `@lime-alert-title-font-size`, which only applies to
+`.title` under `.fullscreen`.
+
+**`Sandstone_Icons.ttf` is on the set**, in a 1.2 MB fonts directory beside Miso and
+MuseoSans. If an `Icon` component is ever wanted, the glyphs exist - but shipping a font off
+a television is a licensing question, not a technical one.
 
 ## textAlign, and the button that looked wrong
 
@@ -3376,93 +3458,14 @@ WHAT NONE OF THEM COVER: anything that needs a television. Playback, the hardwar
 the on-screen keyboard, and every firmware-specific answer - `naturalSize` among them - are
 still checked by hand on a set.
 
-# Open decisions
+# Where the open work lives
 
-Things that are deliberately unfinished, each waiting on a judgement rather than on work.
-Written down because the reasoning is easy to lose and every one of them has a defensible
-answer either way. Where there is a recommendation it says so; where there is not, the
-trade is stated instead.
-
-## Defaults and look
-
-**`<Text>` still defaults to black.** That is React Native's default, chosen for a phone on
-a white background, and it is invisible on the dark background a television app will almost
-certainly paint. Limestone's answer is `#ffffff`. What makes this a decision rather than a
-fix: changing it repaints every ported app that never set a colour, and there is no platform
-background to argue from - `app/main.cpp` clears the window to TRANSPARENT so a video plane
-can show through, so unstyled text is not sitting on a dark theme, it is sitting on a hole.
-The "the platform is dark, so text should be light" argument is simply false here.
-*Leaning: leave it, and say why in this document rather than changing it.*
-
-**An unstyled `TextInput` is 306 wide where Limestone's is 600.** Ours is content-driven with
-a floor of ten characters of its own font; Limestone's is fixed. A 600px minimum would fight
-every flex layout an app writes, and React Native inputs take their width from the layout
-around them. *Leaning: keep ours.* The 306 against 600 is measured rather than read - see
-`tools/limestone-compare`, which puts both toolkits on the same panel and prints the
-difference, and which found three geometry errors that reading Limestone's LESS had not.
-
-**The Alert's message font size is 30, and now measured.** It used to be 24 and guessed. The
-number is `@lime-alert-overlay-font-size`, `--primitive-font-size-60`, halved - applied
-through `.lime-alert-overlay-content()`, the mixin `Alert.module.less` puts on `.content`
-under `&.overlay`. The same mixin is where the message's semibold weight comes from. Its
-`line-height: 1.34em` is deliberately NOT applied, because `lineHeight` is one of the text
-props this renderer still drops.
-
-The `#guide` indirection that had not been chased resolves too, and it is worth writing down
-because several other numbers go through it: `#guide.header[standard-title-font-size]` is
-108px and `[standard-subtitle-font-size]` is 54px, so halved they are 54 and 27.
-
-One thing found on the way. Limestone would not draw a title on this dialog at all -
-`Alert.js` gates it on `fullscreen || size === 'large'`, and ours is a default-size overlay.
-A React Native `Alert` has a title whether or not Enact would show one, so it is drawn at
-the size Limestone gives the component it uses for titles: a `<Heading size="title">`, whose
-`@lime-heading-title-font-size` is that same 108px guide entry. 54 either way, but reached
-correctly now rather than through `@lime-alert-title-font-size`, which only applies to
-`.title` under `.fullscreen`.
-
-**`Sandstone_Icons.ttf` is on the set**, in a 1.2 MB fonts directory beside Miso and
-MuseoSans. If an `Icon` component is ever wanted, the glyphs exist - but shipping a font off
-a television is a licensing question, not a technical one.
-
-## Television APIs
-
-Measured against react-native-tvos. Everything below is present in that fork and absent
-here; the rest of its list either exists already or is Siri-remote and tvOS only.
-
-**`TVFocusGuideView`** - `trapFocusUp/Down/Left/Right`, `autoFocus`, `destinations`,
-`onFocusEnter`/`onFocusLeave`. The modal case is already implemented, in
-`accessibilityViewIsModal`; this is the general form of the same idea.
-
-**`nextFocusUp/Down/Left/Right`.** `FocusManager` rejects these as the PRIMARY mechanism and
-is right to - an explicit graph puts the burden on every app and gets a reordering list
-wrong. As an OVERRIDE for the cases where geometry guesses badly they are cheap, and apps
-expect them to exist. *Leaning: add as an override, keep spatial navigation as the default.*
-
-**ScrollView `scrollAnimationEnabled` / `scrollAnimationDuration` / `scrollAnimationEasing`.**
-The animation already exists in `settleTarget`/`animateTo`; this is only exposing the knobs.
-
-**`RefreshControl`** is the one React Native core component with nothing behind it. Pull-to-
-refresh needs a drag and a remote has none, so it is arguably not applicable - but "arguably"
-is doing work in that sentence, and a stub that reports honestly may be better than a
-component that silently falls through to a plain view.
-
-**`useTVEventHandler` is importable only from its deep path.** The named export from
-`'react-native'` would mean intercepting React Native's whole entry point in `metro-config.js`,
-which is a much larger interception than the per-module shims this port uses. An app ported
-from a TV fork therefore has one import line to change. *Leaning: leave it; the shim is
-already a smaller surface than the alternative.*
-
-## Rendering
-
-**Compositing a layer texture with this port's own material** would make three approximations
-exact: group blending where a subtree overlaps itself, `filter` reaching descendants, and text
-inside a blended subtree. It was attempted and reverted - a layer texture drawn from any node
-that is not Qt's own effect source renders wrong, for a reason not established, and the
-details are above under mixBlendMode. *Settled as not worth it; revisit only if the
-approximation actually bites an app.*
-
-## Compatibility
-
-**The `ares-cli-rs` on this machine is four unmerged commits ahead of main**, and no release
-carries even the merged install-reporting fix. Anyone else's machine still reports a
-successful install as a failure. Nothing to do here except know it.
+Open questions are tracked in the GitHub Project at
+https://github.com/orgs/webosbrew/projects/2, one issue apiece, each carrying the reasoning
+that used to sit at the bottom of this file. A to-do list kept in the repository goes stale
+the moment something is implemented and nobody thinks to edit it, which is exactly what had
+happened to three of the items that used to sit down here - `TVFocusGuideView`, the
+`nextFocus*` overrides and `scrollAnimationEnabled` were all working by the time the list was
+read again. What
+stays here is the durable half: what was decided, what was measured, and why the code looks
+the way it does.
