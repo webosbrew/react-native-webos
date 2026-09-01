@@ -208,16 +208,50 @@ jobs:
       # Failures are console.error, which --smoke already treats as a failed run, so there
       # is no runner and no reporting protocol.
       #
-      # --type delivers a key, because two of the assertions are about the remote reaching
-      # JavaScript, and 20 seconds because the assertions wait for conditions rather than
-      # sleeping - a slow runner should make this take longer, not make it flaky.
+      # --type delivers the keys, because four of the assertions are about the remote: two
+      # that it reaches JavaScript at all, and two that an arrow key and OK cannot reach a
+      # control on a screen the viewer cannot see - which is the shape of issues #7 and #22,
+      # where a four-key run walked three controls behind a covering screen and pressed one.
+      # {play} is the one no focus code consumes; the four arrows and {enter} are aimed at a
+      # covering screen the suite raises for them.
+      #
+      # --click asks the SAME question through the other input. Focus placement by pointer
+      # is a separate entry point (issue #23), and on LG hardware the pointing remote is the
+      # flagship input rather than a fallback - so 500,450 is aimed at a control the
+      # covering screen hides, and the assertion is that the press lands and the highlight
+      # does NOT follow it. --click-after 6000 puts it after the key assertions have
+      # resolved, so the two inputs are never in flight at once.
+      #
+      # --type-after 3000, up from 2000, because the covering screen goes up only once every
+      # focus assertion that must be made WITHOUT it has resolved - the suite chains them
+      # rather than timing them - and the keys must arrive after that. 25 seconds because
+      # the assertions wait for conditions rather than sleeping: a slow runner should make
+      # this take longer, not make it flaky.
       - name: The platform still behaves
         run: |
           npx react-native bundle --platform webos \
             --entry-file examples/conformance/behaviour/index.js \
             --dev false --bundle-output /tmp/behaviour.js > /dev/null
-          xvfb-run -a ./build-host/host/rn-host --bundle /tmp/behaviour.js \
-            --smoke 20000 --type "{play}" --type-after 2000
+          xvfb-run -a ./build-host/host/rn-host --bundle /tmp/behaviour.js --size 1280x720 \
+            --smoke 25000 --type "{play}{up}{down}{left}{right}{enter}" --type-after 3000 \
+            --click 500,450 --click-after 6000
+
+      # A SECOND suite, and the reason it is second is mechanical rather than editorial:
+      # rn-host sends a whole --type burst in one synchronous loop, so React never
+      # re-renders between two keys of it. Everything the behaviour suite asserts can be
+      # asked in one state; a dialog that has to be OPEN before Back is pressed is a
+      # second state, and the behaviour suite has already spent its keys on the covered-
+      # screen checks. Five assertions, and all five were confirmed to FAIL against the
+      # platform as it stood before the focus work - <Modal> had no focus involvement and
+      # no event emitter at all (issue #9), and the nothing-focused-yet recovery filtered
+      # out text fields, so a screen whose only control was one had a dead remote (#20).
+      - name: A dialog traps the remote and can be closed with it
+        run: |
+          npx react-native bundle --platform webos \
+            --entry-file examples/conformance/dialog/index.js \
+            --dev false --bundle-output /tmp/dialog.js > /dev/null
+          xvfb-run -a ./build-host/host/rn-host --bundle /tmp/dialog.js \
+            --smoke 20000 --type "{up}{down}{left}{right}{back}" --type-after 3000
 
       # More than one, because they fail differently. basic is the smallest thing that mounts
       # anything at all; navigation drives the JavaScript native-stack, which is where a

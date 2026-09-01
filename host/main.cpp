@@ -180,7 +180,7 @@ int main(int argc, char *argv[]) {
     // a warning can pass "did anything mount"; and it arrives as a SIBLING of the root
     // rather than inside it, because React Native flattens the views it marks collapsable,
     // so FocusManager reads it as content and --type can move the focus into a Dismiss
-    // button - see platform/FocusManager.cpp:105 and docs/PORTING.md:1192.
+    // button - see platform/FocusManager.cpp:291 and docs/PORTING.md:1192.
     //
     // Hence `auto`, meaning suppressed under --grab and --smoke and drawn otherwise. That
     // is a default with a rule behind it rather than a preference: those two flags are the

@@ -3440,9 +3440,11 @@ decision.
 ### The guard, and two ways it nearly failed to be one
 
 `examples/conformance/behaviour` now asserts all four functions - eight checks, which took
-the suite to 16 at the time (it is 18 since the networking checks for issues #12 and #13
-joined it) - and every one of them was confirmed to FAIL against a host Hermes deliberately
-rebuilt `HERMES_UNICODE_LITE=ON`. That confirmation is the point: a Unicode assertion is
+the suite to 16 at the time (it is 23 since the networking checks for issues #12 and #13
+and the five focus checks for issues #7, #21, #22 and #23 joined it; the dialog behaviours
+for issues #9 and #20 needed a key burst of their own and are a second suite,
+`examples/conformance/dialog`) - and every one of them was confirmed to FAIL against a host
+Hermes deliberately rebuilt `HERMES_UNICODE_LITE=ON`. That confirmation is the point: a Unicode assertion is
 unusually easy to write in a form that cannot fail, and two such forms were hit on the way.
 
 **Metro's minifier answers the question at build time.** It evaluates `String` methods on

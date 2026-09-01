@@ -29,6 +29,19 @@
  *                            connection, a DNS miss and an untrusted certificate all
  *                            arrived as `TypeError: Network request timed out` and an app
  *                            could not branch on any of them (issue #12)
+ *   a covered screen        findInDirection filtered only by focusBarrier while placement
+ *                            filtered by the topmost branch, so an arrow key walked onto a
+ *                            control on a screen the viewer cannot see and Enter PRESSED
+ *                            it - four keys reached three separate controls behind an open
+ *                            dialog (issues #7, #22)
+ *   a click behind it        and the same, through the pointer, which is a separate focus
+ *                            entry point that did not consult the rule: a click passing
+ *                            through a box-none overlay moved the highlight to a control
+ *                            the viewer could not see, and no arrow key could then move it
+ *                            off (issue #23)
+ *   a deleted focused row    viewUnmounted forgot where the focused view was, so the next
+ *                            settle took reading order and deleting the fifth row of a list
+ *                            returned the viewer to the first (issue #21)
  *   Latin-1 response bodies  no BlobModule was registered, so whatwg-fetch's `new Blob()`
  *                            feature detection failed, fetch fell back to an arraybuffer
  *                            response, and its text decoder is String.fromCharCode per
@@ -74,12 +87,32 @@
  * non-zero when JavaScript reports an error. No runner, no protocol, no new CI plumbing.
  *
  * Two of these need a key press, which the run supplies with --type. See the smoke job.
+ *
+ * <Modal> IS NOT TESTED HERE, and the note that used to claim issue #9 among the covered
+ * screens above was wrong to. The covering screen below is a plain <View> - the shape a
+ * hand-rolled overlay produces, which is issue #22 - and it exercises the z-order rule but
+ * not one line of WebOSModalView. The dialog's own behaviours need a second state that the
+ * key burst cannot reach, because rn-host delivers a whole --type burst in one synchronous
+ * loop and React never re-renders between two of its keys. They live in
+ * examples/conformance/dialog, which the same CI job runs with a burst of its own.
+ *
+ * THE Z-ORDER CHECKS NEED FIVE MORE KEYS, and the smoke job sends them:
+ *
+ *     --type "{play}{up}{down}{left}{right}{enter}" --type-after 2000
+ *
+ * They are the only assertions here that depend on WHEN something happens, so the ordering
+ * is built rather than timed. `overlay` is mounted by the unmount check's own resolution -
+ * not by a timer - so the covering screen is guaranteed to be up before the keys arrive at
+ * two seconds, and every focus assertion before it is guaranteed to have been made while
+ * nothing covered the screen. The keys are sent as one burst, so by the time a press has
+ * been recorded all four arrows have already been offered and refused.
  */
 import React from 'react';
 import {
   FlatList,
   Pressable,
   ScrollView,
+  StyleSheet,
   Switch,
   Text,
   TextInput,
@@ -90,11 +123,17 @@ import {
 import {check, eventually, is, near, report} from './harness';
 
 export default function App() {
-  const seen = React.useRef({focus: [], keys: [], scroll: 0, layouts: {}});
+  const seen = React.useRef({focus: [], keys: [], presses: [], clicks: [], scroll: 0, layouts: {}});
   const input = React.useRef(null);
   const list = React.useRef(null);
   const target = React.useRef(null);
+  const middleRow = React.useRef(null);
   const [started, setStarted] = React.useState(false);
+  // The three rows the unmount check deletes the middle of, and the covering screen it
+  // raises afterwards. Both are state rather than props so that the checks below can drive
+  // them, which is what makes their ordering a fact rather than a hope.
+  const [rows, setRows] = React.useState(['rowA', 'rowB', 'rowC']);
+  const [overlay, setOverlay] = React.useState(false);
 
   useTVEventHandler(event => {
     // The fork's own hook, imported from 'react-native' rather than from this platform's
@@ -103,6 +142,13 @@ export default function App() {
   });
 
   const noteFocus = name => () => seen.current.focus.push(name);
+  const notePress = name => () => seen.current.presses.push(name);
+  // Pointer presses are recorded APART from OK presses. The check below asserts that
+  // 'everything OK pressed' is exactly 'overlay', and a click that deliberately reaches a
+  // covered control would otherwise appear in that list and make the two checks contradict
+  // each other - one of them describing a defect, the other the fixture that proves it.
+  const noteClick = name => () => seen.current.clicks.push(name);
+  const lastFocus = () => seen.current.focus[seen.current.focus.length - 1];
   const noteLayout = name => event => {
     seen.current.layouts[name] = event.nativeEvent.layout;
   };
@@ -142,26 +188,125 @@ export default function App() {
       ),
     );
 
-    check('TextInput can be focused by ref', () =>
-      eventually(() => input.current, {what: 'the input ref'})
-        .then(() => {
-          input.current.focus();
-          return eventually(() => seen.current.focus.includes('input'), {
-            what: 'the input to report focus',
-          });
-        })
-        .then(() => 'focused'),
+    // EVERYTHING THAT MOVES FOCUS RUNS IN ONE CHAIN, and that is not tidiness. These used
+    // to be independent promises that each polled for a ref and then took focus, so which
+    // of them acted last was decided by the poller's 50 ms tick - harmless while they only
+    // asserted "this view reported focus at some point", and not harmless at all for the
+    // checks below, which assert what holds focus RIGHT NOW. Written side by side, the
+    // unmount check watched rowB take focus and then lose it again to a requestTVFocus
+    // that had been racing it, and failed on a bug that was not there.
+    const inputFocused = eventually(() => input.current, {what: 'the input ref'})
+      .then(() => {
+        input.current.focus();
+        return eventually(() => seen.current.focus.includes('input'), {
+          what: 'the input to report focus',
+        });
+      })
+      .then(() => 'focused');
+
+    check('TextInput can be focused by ref', () => inputFocused);
+
+    const targetFocused = inputFocused
+      // A failure upstream must not turn every check after it into a timeout as well: the
+      // chain is about ORDER, and a rejected link has still finished moving focus.
+      .catch(() => {})
+      .then(() => eventually(() => target.current, {what: 'the target ref'}))
+      .then(() => {
+        target.current.requestTVFocus();
+        return eventually(() => seen.current.focus.includes('target'), {
+          what: 'the target to report focus',
+        });
+      })
+      .then(() => 'focused');
+
+    check('requestTVFocus moves focus', () => targetFocused);
+
+    // FOCUS AND Z-ORDER. Four checks, in a chain rather than side by side, because two of
+    // them are about what focus does NEXT and that cannot be asserted while something else
+    // is still moving it.
+    //
+    // First: deleting the view that holds focus must hand it to the NEIGHBOUR. rowB is
+    // given focus by ref and then removed; the row that slides up into its rectangle is
+    // rowC, and reading order - the old behaviour - would have answered 'button', the
+    // topmost focusable on the screen. Asserting the exact name is what tells those two
+    // apart; asserting merely "something took focus" would pass either way.
+    const unmounted = targetFocused
+      .catch(() => {})
+      .then(() => eventually(() => middleRow.current, {what: 'the middle row'}))
+      .then(() => {
+        middleRow.current.requestTVFocus();
+        return eventually(() => lastFocus() === 'rowB', {what: 'rowB to take focus'});
+      })
+      .then(() => {
+        setRows(previous => previous.filter(name => name !== 'rowB'));
+        return eventually(() => lastFocus() !== 'rowB', {what: 'focus to move off rowB'});
+      })
+      .then(() => is(lastFocus(), 'rowC', 'where focus went when rowB was deleted'));
+
+    check('deleting the focused view re-targets its neighbour', () => unmounted);
+
+    // Raising the covering screen is the LAST thing that chain does, whether it passed or
+    // failed, so the three checks below always get their turn and always get it after
+    // every focus assertion above has been made. A timer here would be a race with them.
+    unmounted.then(
+      () => setOverlay(true),
+      () => setOverlay(true),
     );
 
-    check('requestTVFocus moves focus', () =>
-      eventually(() => target.current, {what: 'the target ref'})
-        .then(() => {
-          target.current.requestTVFocus();
-          return eventually(() => seen.current.focus.includes('target'), {
-            what: 'the target to report focus',
-          });
-        })
-        .then(() => 'focused'),
+    // The covering screen must take focus. This is the placement half of the rule, and it
+    // was the half that already worked - it is here so that a failure below can be told
+    // apart from focus never having got onto the overlay at all.
+    check('a screen that covers the television takes focus', () =>
+      eventually(() => seen.current.focus.includes('overlay'), {
+        timeout: 8000,
+        what: 'the covering screen to take focus',
+      }).then(() => 'focused'),
+    );
+
+    // The two that stand for the bug. --type sends four arrows and then Enter; the arrows
+    // have nowhere to go on the overlay, which holds exactly one control, so focus must
+    // still be on it when the press lands - and the press must be on it too.
+    //
+    // This one waits on the KEYS rather than on the press, and the difference matters when
+    // it fails. useTVEventHandler is told about every key whether focus consumed it or
+    // not, so six of them - playPause and the five below - means the whole burst has been
+    // dispatched and focus has finished moving. Waiting on the press instead made a
+    // regression report "timed out waiting for OK to press something", because the control
+    // the arrows had wandered onto might be a <TextInput> or a bare focusable <View> with
+    // no onPress to fire; this reports the NAME of what the arrows reached.
+    check('an arrow key cannot reach a control on a covered screen', () =>
+      eventually(() => seen.current.keys.length >= 6, {
+        timeout: 12000,
+        what: 'every key from --type',
+      }).then(() => is(lastFocus(), 'overlay', 'what holds focus after four arrow keys')),
+    );
+
+    check('OK cannot press a control on a covered screen', () =>
+      eventually(() => seen.current.presses.length > 0, {
+        timeout: 12000,
+        what: 'OK to press something',
+      }).then(() => is(seen.current.presses.join(','), 'overlay', 'everything OK pressed')),
+    );
+
+    // THE SAME RULE, THROUGH THE OTHER INPUT. On LG hardware the pointing remote is the
+    // flagship input, and focus placement by pointer is a separate entry point from the
+    // arrow keys - it was added for issue #23 and did not consult the z-order rule, so a
+    // click that passed through the overlay moved the highlight onto a control the viewer
+    // could not see. What made that worse than the arrow-key version is where it left the
+    // remote: focus sat on an invisible control, and no arrow key could move it off,
+    // because the search scores only candidates in front of the frontmost screen and there
+    // were none in any direction. A dead remote, reached by clicking.
+    //
+    // Asserting the click LANDED is what stops this passing vacuously. If the press never
+    // reached the covered control - because the overlay swallowed it, or because the
+    // coordinates missed - then focus would not have moved either and the check would go
+    // green over a fixture that tested nothing. Both halves are needed: the click arrived,
+    // AND the highlight stayed where the viewer could see it.
+    check('a pointer click cannot move focus to a control on a covered screen', () =>
+      eventually(() => seen.current.clicks.includes('covered'), {
+        timeout: 12000,
+        what: 'the click to reach the covered control',
+      }).then(() => is(lastFocus(), 'overlay', 'what holds focus after clicking behind the overlay')),
     );
 
     check('a list can be scrolled by command', () =>
@@ -343,6 +488,13 @@ export default function App() {
   }, []);
 
   return (
+    // A FRAGMENT rather than one root view, so that `overlay` below is a child of the
+    // surface root and StyleSheet.absoluteFill really does mean the whole television.
+    // Inside the padded view it would have been inset by that padding - Yoga positions an
+    // absolute child against its parent's padding box - and a screen that covers all but a
+    // twenty pixel border is not a covered screen at all, so the check would have gone
+    // green while proving nothing.
+    <>
     <View style={{flex: 1, backgroundColor: '#111111', padding: 20}}>
       <Text onLayout={noteLayout('oneLine')} style={{color: '#ffffff', fontSize: 30}}>
         one line
@@ -354,7 +506,13 @@ export default function App() {
         tall line
       </Text>
 
-      <Pressable onFocus={noteFocus('button')} style={{height: 50}}>
+      {/* onPress on the controls the overlay COVERS, so that a regression of the z-order
+          rule fails with the name of what OK pressed rather than with a timeout. Nothing
+          presses these when the rule holds, which is the whole assertion. */}
+      <Pressable
+        onFocus={noteFocus('button')}
+        onPress={notePress('button')}
+        style={{height: 50}}>
         <Text style={{color: '#ffffff'}}>a button, above the preferred one</Text>
       </Pressable>
 
@@ -369,7 +527,11 @@ export default function App() {
         style={{height: 50, color: '#ffffff', borderWidth: 1, borderColor: '#555555'}}
       />
 
-      <Pressable ref={target} onFocus={noteFocus('target')} style={{height: 50}}>
+      <Pressable
+        ref={target}
+        onFocus={noteFocus('target')}
+        onPress={notePress('target')}
+        style={{height: 50}}>
         <Text style={{color: '#ffffff'}}>a target for requestTVFocus</Text>
       </Pressable>
 
@@ -392,9 +554,64 @@ export default function App() {
         />
       ) : null}
 
+      {/* The rows the unmount check deletes the middle of. Below the preferred switch and
+          above nothing, so that reading order's answer ('button', at the top of the
+          screen) and the neighbour's answer ('rowC') are different names. */}
+      {rows.map((name, index) => (
+        <Pressable
+          key={name}
+          ref={name === 'rowB' ? middleRow : null}
+          onFocus={noteFocus(name)}
+          onPress={notePress(name)}
+          style={{height: 40, backgroundColor: index % 2 ? '#1b1b1b' : '#222222'}}>
+          <Text style={{color: '#ffffff'}}>{name}</Text>
+        </Pressable>
+      ))}
+
+      {/* The pointer check's target, absolutely positioned so that --click can be aimed at
+          it by number. Yoga positions an absolute child against its parent's PADDING box,
+          so this sits at 420,420 on a 1280x720 screen and the click below is at 500,450.
+          It records into `clicks` rather than `presses` - see noteClick. */}
+      <Pressable
+        onFocus={noteFocus('covered')}
+        onPress={noteClick('covered')}
+        style={{position: 'absolute', left: 400, top: 400, width: 200, height: 60}}>
+        <Text style={{color: '#ffffff'}}>a control the overlay covers</Text>
+      </Pressable>
+
       <ScrollView style={{height: 80}}>
         <Text style={{color: '#8a8a8a'}}>scroll</Text>
       </ScrollView>
     </View>
+
+    {/* The covered screen, made real. collapsable={false} so React keeps a native view for
+        it - an app rolling its own overlay writes exactly that - and an opaque background
+        so it hides what it covers. Its one control sits in the MIDDLE, so that every one of
+        the four arrow keys has something on the screen behind it to find if the rule ever
+        stops being applied to the search as well as to placement. */}
+    {overlay ? (
+      <View
+        collapsable={false}
+        // WITHOUT THIS THE POINTER CHECK BELOW WOULD PASS VACUOUSLY. Qt hit-tests by
+        // stacking order, so an overlay with the default `auto` accepts the press itself
+        // and nothing behind it is ever reached - the click would land on the overlay, the
+        // highlight would not move, and the check would go green having tested nothing.
+        // `box-none` is the shape that makes the hole real, and it is a shape apps write:
+        // an overlay wrapper whose children are meant to be clickable and whose own
+        // background is not.
+        pointerEvents="box-none"
+        style={[
+          StyleSheet.absoluteFill,
+          {backgroundColor: '#101820', alignItems: 'center', justifyContent: 'center'},
+        ]}>
+        <Pressable
+          onFocus={noteFocus('overlay')}
+          onPress={notePress('overlay')}
+          style={{width: 300, height: 80, backgroundColor: '#2a2a2a'}}>
+          <Text style={{color: '#ffffff'}}>the only reachable control</Text>
+        </Pressable>
+      </View>
+    ) : null}
+    </>
   );
 }

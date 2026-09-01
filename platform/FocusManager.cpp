@@ -5,6 +5,7 @@
 
 #include <chrono>
 
+#include "WebOSModalView.h"
 #include "WebOSScrollView.h"
 #include "WebOSTextInputView.h"
 #include "WebOSView.h"
@@ -27,7 +28,55 @@ namespace {
 // what makes a column of buttons behave like a column.
 constexpr qreal kCrossAxisPenalty = 2.0;
 
+// Half a pixel of slack when asking whether an item fills the television. Yoga rounds
+// frames to the pixel grid and QQuickItem holds them as qreal, so a screen laid out at
+// 1279.9999 must still count as covering 1280 - and did not, in the first draft of
+// coversScreen, which made the rule silently do nothing on some layouts.
+constexpr qreal kCoverSlack = 0.5;
+
+// The one manager. See FocusManager::active() in the header for why this exists rather
+// than a back-pointer on every view.
+FocusManager *g_active = nullptr;
+
+// The order Qt will paint two SIBLINGS in. QQuickItemPrivate::paintOrderChildItems is a
+// stable sort of childItems() by z, and it is private API, so the rule is repeated here
+// rather than reached for: higher z paints later, and equal z keeps list order - which
+// for mounted views is the order Fabric inserted them in, since MountingManager assigns
+// z = the mutation's index (MountingManager.cpp:294).
+bool siblingPaintsBefore(const QQuickItem *parent, const QQuickItem *a, const QQuickItem *b) {
+    if (a->z() != b->z()) {
+        return a->z() < b->z();
+    }
+    const QList<QQuickItem *> children = parent->childItems();
+    return children.indexOf(const_cast<QQuickItem *>(a)) <
+           children.indexOf(const_cast<QQuickItem *>(b));
+}
+
+// Root-first chain of ancestors, ending with the item itself.
+std::vector<const QQuickItem *> ancestry(const QQuickItem *item) {
+    std::vector<const QQuickItem *> chain;
+    for (const QQuickItem *walk = item; walk != nullptr; walk = walk->parentItem()) {
+        chain.push_back(walk);
+    }
+    std::reverse(chain.begin(), chain.end());
+    return chain;
+}
+
 }  // namespace
+
+FocusManager *FocusManager::active() {
+    return g_active;
+}
+
+FocusManager::FocusManager() {
+    g_active = this;
+}
+
+FocusManager::~FocusManager() {
+    if (g_active == this) {
+        g_active = nullptr;
+    }
+}
 
 bool FocusManager::isDirection(const std::string &key) {
     return key == "ArrowUp" || key == "ArrowDown" || key == "ArrowLeft" || key == "ArrowRight";
@@ -35,6 +84,33 @@ bool FocusManager::isDirection(const std::string &key) {
 
 void FocusManager::viewMounted(Tag tag, WebOSView *view) {
     views_.emplace(tag, view);
+}
+
+void FocusManager::viewDetached(Tag tag) {
+    // Only the removal that takes the focused view with it, and only while the scene
+    // still says where that view is. A Remove is also half of a REPARENT - Fabric sends
+    // Remove then Insert - but in that case the Delete never comes, focusedTag_ stays
+    // valid, and the next settle keeps the highlight where it is without ever looking at
+    // this rectangle. So recording it costs one rect and is never wrong to have.
+    //
+    // `tag` is not necessarily the focused view: React removes the TOP of a removed
+    // subtree and then deletes everything under it, so a row inside a removed container
+    // gets no Remove of its own. Hence the isUnder test rather than a tag comparison.
+    if (focusedTag_ == 0) {
+        return;
+    }
+    auto *focused = viewForTag(focusedTag_);
+    auto *detached = viewForTag(tag);
+    if (focused == nullptr || detached == nullptr || !isUnder(focused, detached)) {
+        return;
+    }
+    unmountedFocusRect_ = absoluteRect(focused);
+    // Whose rectangle it is, so that viewUnmounted can tell a fresh record from a stale
+    // one. A Remove that is half of a REPARENT is never followed by a Delete, so the
+    // rectangle it recorded is left behind; without this tag the next unrelated deletion
+    // of a focused view would find that leftover rectangle valid and place focus near
+    // where some other view used to be, on a screen that may no longer exist.
+    unmountedFocusTag_ = focusedTag_;
 }
 
 void FocusManager::viewUnmounted(Tag tag) {
@@ -52,6 +128,15 @@ void FocusManager::viewUnmounted(Tag tag) {
     views_.erase(tag);
     if (focusedTag_ == tag) {
         focusedTag_ = 0;
+        // The next settle places focus by PROXIMITY to where this view was rather than by
+        // reading order (#21). Without this, deleting the fifth row of a list returned the
+        // viewer to the first - which on a television means scrolling all the way back
+        // down. viewDetached recorded the rectangle while the item was still in the scene,
+        // and recorded WHOSE it was; if no Remove preceded this Delete, or the record is
+        // left over from an earlier reparent, the tags disagree, findNearest is never
+        // asked, and reading order has it after all.
+        placeNearUnmounted_ = unmountedFocusTag_ == tag && unmountedFocusRect_.isValid();
+        unmountedFocusTag_ = 0;
     }
 }
 
@@ -95,9 +180,63 @@ bool FocusManager::isUnder(const QQuickItem *item, const QQuickItem *ancestor) {
     return false;
 }
 
-QQuickItem *FocusManager::topmostFocusBranch() const {
-    if (rootItem_ == nullptr) {
-        return nullptr;
+bool FocusManager::paintedBehind(const QQuickItem *item, const QQuickItem *screen) {
+    if (screen == nullptr || item == nullptr || item == screen) {
+        return false;
+    }
+    const std::vector<const QQuickItem *> mine = ancestry(item);
+    const std::vector<const QQuickItem *> theirs = ancestry(screen);
+
+    // Where the two branches part company. Everything before that is shared, so it says
+    // nothing about which paints first.
+    size_t shared = 0;
+    while (shared < mine.size() && shared < theirs.size() && mine[shared] == theirs[shared]) {
+        ++shared;
+    }
+
+    if (shared == mine.size()) {
+        // `item` is an ANCESTOR of the screen. Qt paints a parent before its children, so
+        // the wrapper around the top card is itself behind it - which is exactly the case
+        // #22 is about, and the case topmostFocusBranch got wrong by answering with the
+        // wrapper. Nothing focusable is normally a bare wrapper, but say the true thing.
+        return true;
+    }
+    if (shared == theirs.size()) {
+        // Inside the screen: in front of it, by the same rule.
+        return false;
+    }
+    if (shared == 0) {
+        // No common ancestor at all, so `item` is not in the same scene as the screen -
+        // which in practice means unparented: Fabric's Create arrives before the Insert
+        // that decides where a view goes, and a Remove detaches a view before its Delete.
+        // Nothing off the scene is on the television, so it is behind everything. Also the
+        // reason this branch exists at all rather than being unreachable: without it the
+        // sibling comparison below indexes mine[shared - 1] with shared == 0.
+        return true;
+    }
+    // Siblings under their lowest common ancestor, which is mine[shared - 1].
+    return siblingPaintsBefore(mine[shared - 1], mine[shared], theirs[shared]);
+}
+
+bool FocusManager::coversScreen(const WebOSView *view) const {
+    if (rootItem_ == nullptr || view == nullptr || !view->isVisible()) {
+        return false;
+    }
+    // On the scene at all, which is not pedantry: it is what makes frontmostScreen's sort
+    // legal. paintedBehind answers TRUE in both directions for two items with no common
+    // ancestor - deliberately, since neither is on the television - and a std::sort
+    // comparator for which comp(a,b) and comp(b,a) are both true violates the strict weak
+    // ordering it requires. libstdc++'s __unguarded_linear_insert then walks off the front
+    // of the range, which is memory corruption rather than a wrong answer.
+    //
+    // Reachable, and by the one view this rule cares most about: views_ gains a view on
+    // Fabric's CREATE, which arrives before the INSERT that parents it, and coversScreen
+    // says yes to a visible WebOSModalView whatever its rectangle - so a modal opening
+    // beside any mounted full-screen card is exactly the pair that breaks the ordering.
+    // Excluding what is not in the mounted tree is also simply the true answer: a view
+    // that is not on the scene covers nothing.
+    if (!isUnder(view, rootItem_)) {
+        return false;
     }
     // The window, not the item: mounted views hang off the window's contentItem, whose own
     // size is not what an app laid out against.
@@ -106,26 +245,61 @@ QQuickItem *FocusManager::topmostFocusBranch() const {
         windowSize = QSizeF(rootItem_->window()->width(), rootItem_->window()->height());
     }
     if (windowSize.isEmpty()) {
+        return false;
+    }
+    // A <Modal> is a screen whatever rectangle it happens to have, and this is not a
+    // convenience. Its host view is sized by ModalHostViewShadowNode from a screen size
+    // captured once at startup, it is laid out in FLOW inside whatever contains it - so a
+    // modal declared inside a padded container is offset and covers nothing - and
+    // animationType slides or fades it, which moves it off the window mid-animation. Every
+    // one of those would silently drop containment and let the remote onto the screen
+    // behind an open dialog, which is #9. Saying "a modal is a screen" once here is what
+    // makes that impossible instead of merely unlikely.
+    if (dynamic_cast<const WebOSModalView *>(view) != nullptr) {
+        return true;
+    }
+    const QRectF rect = absoluteRect(view);
+    return rect.left() <= kCoverSlack && rect.top() <= kCoverSlack &&
+           rect.right() >= windowSize.width() - kCoverSlack &&
+           rect.bottom() >= windowSize.height() - kCoverSlack;
+}
+
+QQuickItem *FocusManager::frontmostScreen() const {
+    if (rootItem_ == nullptr) {
         return nullptr;
     }
 
-    // A screen, meaning something that covers the whole television. Siblings are painted in
-    // order, so the last such child is the one in front - which is what a navigator's top
-    // card is, and what focus should be confined to while it is there.
+    // Every screen-covering view in the whole tree, not only the root's direct children.
+    // Depth is what topmostFocusBranch could not see: a hand-rolled overlay puts two
+    // full-window cards inside one collapsable={false} wrapper, the scan stopped at the
+    // wrapper, and "inside the topmost branch" then meant "anywhere at all" (#22).
     //
-    // The restriction only applies when such a thing exists. React Native flattens views it
-    // marks collapsable, so an ordinary app's tree arrives with no container at all: the
-    // buttons, the text and LogBox's notification strip all become siblings of the root.
-    // There is no screen to be inside then, and reading order over everything is both the
-    // right answer and the only one available.
-    const QList<QQuickItem *> children = rootItem_->childItems();
-    for (auto child = children.crbegin(); child != children.crend(); ++child) {
-        if ((*child)->width() < windowSize.width() || (*child)->height() < windowSize.height()) {
-            continue;
+    // Ranked by paint order rather than by tree position, which is the other half of the
+    // same fix - see paintedBehind for why the item tree is not the React tree.
+    std::vector<WebOSView *> screens;
+    for (const auto &[tag, view] : views_) {
+        if (coversScreen(view)) {
+            screens.push_back(view);
         }
+    }
+    // Frontmost first. There are only ever a handful of window-covering views - a root, a
+    // card or two, a modal - so the sort is over a tiny list even in a large app.
+    std::sort(screens.begin(), screens.end(), [](const QQuickItem *a, const QQuickItem *b) {
+        return paintedBehind(b, a);
+    });
+
+    // The restriction only applies to a screen that focus can actually live on. A
+    // decorative full-window overlay drawn on top of everything - a scrim, a gradient -
+    // has nothing focusable at or in front of it, and confining the remote to it would
+    // leave a television with a dead remote and no way out. The next one back answers
+    // instead, and when none of them does, nothing covers and every focusable is a
+    // candidate. That last case is the ordinary one for a small app: React Native
+    // flattens what it can, so the buttons, the text and LogBox's strip arrive as
+    // siblings with no screen among them at all.
+    for (WebOSView *screen : screens) {
         for (const auto &[tag, view] : views_) {
-            if (view->isFocusable() && isUnder(view, *child)) {
-                return *child;
+            if (view->isFocusable() && !paintedBehind(view, screen)) {
+                return screen;
             }
         }
     }
@@ -184,16 +358,19 @@ void FocusManager::settleFocusAfterTransaction() {
     // mutation reports it, and asking whether the focused view still exists answers yes.
     //
     // Z-order is what actually distinguishes them, and it needs no cooperation from the
-    // navigator: focus belongs in the frontmost branch that has anything focusable.
-    // May be null, which means "nothing covers the screen" rather than "give up".
-    QQuickItem *branch = topmostFocusBranch();
+    // navigator: focus belongs in front of the frontmost screen. May be null, which means
+    // "nothing covers the television" rather than "give up".
+    //
+    // Applied by findFirstFocusable and findInDirection too, which is the difference from
+    // what this used to be: restricting only the SETTLE meant an arrow key could still
+    // reach a control behind a dialog and Enter could press it, and the settle afterwards
+    // only put the highlight back - 256 ms too late, with the press already delivered (#7).
+    QQuickItem *const screen = frontmostScreen();
 
-    // A modal subtree wins over z-order: accessibilityViewIsModal says focus belongs
-    // inside it whatever else is mounted, and a <Modal> that lets the remote wander onto
-    // the screen behind it is worse than one that traps focus.
-    if (QQuickItem *contained = totalContainmentBranch()) {
-        branch = contained;
-    }
+    // A trapping subtree is stricter still: accessibilityViewIsModal and the four
+    // trapFocus* props say focus belongs inside THIS view whatever else is mounted, which
+    // a paint-order floor cannot express - a trapping row is not a screen.
+    QQuickItem *const branch = totalContainmentBranch();
 
     // autoFocus, before the "whoever holds focus keeps it" rule below and deliberately so:
     // that rule exists to stop a re-render stealing the highlight from the viewer, and
@@ -215,10 +392,13 @@ void FocusManager::settleFocusAfterTransaction() {
 
     auto *focused = viewForTag(focusedTag_);
     if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
-        fprintf(stderr, "[focus] transaction: root children=%d branch=%gx%g focused=%d\n",
-                rootItem_ != nullptr ? rootItem_->childItems().size() : -1,
-                branch != nullptr ? branch->width() : -1,
-                branch != nullptr ? branch->height() : -1,
+        fprintf(stderr,
+                "[focus] transaction: root children=%d screen=%d %gx%g branch=%d focused=%d\n",
+                rootItem_ != nullptr ? static_cast<int>(rootItem_->childItems().size()) : -1,
+                screen != nullptr ? static_cast<int>(static_cast<WebOSView *>(screen)->tag()) : 0,
+                screen != nullptr ? screen->width() : -1,
+                screen != nullptr ? screen->height() : -1,
+                branch != nullptr ? static_cast<int>(static_cast<WebOSView *>(branch)->tag()) : 0,
                 static_cast<int>(focusedTag_));
         if (rootItem_ != nullptr) {
             for (auto *child : rootItem_->childItems()) {
@@ -227,11 +407,30 @@ void FocusManager::settleFocusAfterTransaction() {
             }
         }
     }
-    if (focused != nullptr && focused->isFocusable() &&
+    if (focused != nullptr && focused->isFocusable() && !paintedBehind(focused, screen) &&
         (branch == nullptr || isUnder(focused, branch))) {
         // A viewer who moved the highlight keeps it, whatever else the app re-renders -
         // this must not fight a list that appends rows or a button that changes its label.
         return;
+    }
+
+    // The view holding focus was unmounted, so place by where it WAS rather than by
+    // reading order (#21). Before findFirstFocusable, and above hasTVPreferredFocus too:
+    // a screen's preferred control is a statement about ARRIVING at the screen, and
+    // deleting a row is not arriving anywhere - re-running it would send the viewer back
+    // to the "continue watching" button every time a list dropped an item.
+    if (placeNearUnmounted_) {
+        placeNearUnmounted_ = false;
+        const QRectF was = unmountedFocusRect_;
+        unmountedFocusRect_ = QRectF();
+        if (const Tag near = findNearest(was); near != 0) {
+            if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
+                fprintf(stderr, "[focus] unmounted at %g,%g %gx%g -> nearest %d\n", was.x(),
+                        was.y(), was.width(), was.height(), static_cast<int>(near));
+            }
+            focus(rememberedInsteadOf(near));
+            return;
+        }
     }
 
     // Not cleared first: focus() is what tells the view losing focus that it has, and
@@ -239,10 +438,10 @@ void FocusManager::settleFocusAfterTransaction() {
     // controls wearing a focus ring at once - the one behind a dialog, and the one in it.
     const Tag first = findFirstFocusable(branch);
     if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
-        fprintf(stderr, "[focus] root children=%d branch=%gx%g first=%d\n",
-                rootItem_ != nullptr ? rootItem_->childItems().size() : -1,
-                branch != nullptr ? branch->width() : -1,
-                branch != nullptr ? branch->height() : -1, static_cast<int>(first));
+        fprintf(stderr, "[focus] root children=%d screen=%gx%g first=%d\n",
+                rootItem_ != nullptr ? static_cast<int>(rootItem_->childItems().size()) : -1,
+                screen != nullptr ? screen->width() : -1,
+                screen != nullptr ? screen->height() : -1, static_cast<int>(first));
         for (const auto &[tag, view] : views_) {
             if (view->isFocusable()) {
                 const QRectF r = absoluteRect(view);
@@ -251,9 +450,10 @@ void FocusManager::settleFocusAfterTransaction() {
                 if (!label.isEmpty()) {
                     fprintf(stderr, "[focus]   \"%s\"\n", qPrintable(label));
                 }
-                fprintf(stderr, "[focus]   focusable %d at %g,%g %gx%g under=%d\n",
+                fprintf(stderr, "[focus]   focusable %d at %g,%g %gx%g covered=%d under=%d\n",
                         static_cast<int>(tag), r.x(), r.y(), r.width(), r.height(),
-                        isUnder(view, branch) ? 1 : 0);
+                        paintedBehind(view, screen) ? 1 : 0,
+                        branch == nullptr || isUnder(view, branch) ? 1 : 0);
             }
         }
     }
@@ -281,7 +481,8 @@ QRectF FocusManager::absoluteRect(const WebOSView *view) const {
 
 // The topmost-leftmost focusable view under `branch`, or under everything when branch is
 // null. Reading order, which is the answer when nothing has said anything better.
-Tag FocusManager::firstInReadingOrder(const QQuickItem *branch) const {
+Tag FocusManager::firstInReadingOrder(const QQuickItem *branch, bool textFieldsEligible) const {
+    const QQuickItem *screen = frontmostScreen();
     Tag best = 0;
     QPointF bestOrigin;
     for (const auto &[tag, view] : views_) {
@@ -291,12 +492,22 @@ Tag FocusManager::firstInReadingOrder(const QQuickItem *branch) const {
         if (branch != nullptr && !isUnder(view, branch)) {
             continue;
         }
+        if (paintedBehind(view, screen)) {
+            continue;
+        }
         // Never a text field, when nobody asked. Focusing one raises LG's on-screen
         // keyboard, and a keyboard that covers half the television because a screen
-        // happened to mount is worse than a screen with nothing focused. Arrow keys still
-        // reach it; a viewer choosing to type is a different thing from a screen deciding
-        // they are about to.
-        if (dynamic_cast<const WebOSTextInputView *>(view) != nullptr) {
+        // happened to mount is worse than a screen with nothing focused.
+        //
+        // "Nobody asked" is now a PARAMETER rather than an assumption, and that is #20.
+        // The comment here used to end "arrow keys still reach it", which was simply
+        // untrue: handleKey's nothing-focused-yet recovery came through this same filter,
+        // so a screen whose only focusables were <TextInput>s returned 0 for every key and
+        // the remote was inert - no arrows, no OK, no focus event, ever. A viewer pressing
+        // a key IS somebody asking, and raising the keyboard because they did is the
+        // wanted behaviour rather than the feared one. Automatic placement - a screen
+        // mounting, a transaction settling - still passes false.
+        if (!textFieldsEligible && dynamic_cast<const WebOSTextInputView *>(view) != nullptr) {
             continue;
         }
         const QRectF rect = absoluteRect(view);
@@ -309,7 +520,8 @@ Tag FocusManager::firstInReadingOrder(const QQuickItem *branch) const {
     return best;
 }
 
-Tag FocusManager::findFirstFocusable(const QQuickItem *branch) const {
+Tag FocusManager::findFirstFocusable(const QQuickItem *branch, bool textFieldsEligible) const {
+    const QQuickItem *screen = frontmostScreen();
     // hasTVPreferredFocus first, and it is not a tiebreak. An app that marks the control
     // a screen should open on has said something reading order cannot express - the
     // "continue watching" button is rarely the topmost-leftmost thing on the screen. Only
@@ -337,6 +549,12 @@ Tag FocusManager::findFirstFocusable(const QQuickItem *branch) const {
         if (branch != nullptr && !isUnder(view, branch)) {
             continue;
         }
+        // A screen that is not on top does not get to say where focus starts. Without
+        // this, @react-navigation pushing a card whose predecessor carries
+        // hasTVPreferredFocus put the highlight back on the covered screen every time.
+        if (paintedBehind(view, screen)) {
+            continue;
+        }
         const QRectF rect = absoluteRect(view);
         if (preferredView == nullptr || rect.y() < preferredOrigin.y() ||
             (rect.y() == preferredOrigin.y() && rect.x() < preferredOrigin.x())) {
@@ -350,7 +568,8 @@ Tag FocusManager::findFirstFocusable(const QQuickItem *branch) const {
         }
         // Inside it, by reading order. Not a recursive call to this function: the container
         // is under itself, so it would claim preference again and never terminate.
-        if (const Tag inside = firstInReadingOrder(preferredView); inside != 0) {
+        if (const Tag inside = firstInReadingOrder(preferredView, textFieldsEligible);
+            inside != 0) {
             return inside;
         }
         // A preferred container with nothing focusable in it says nothing useful; fall
@@ -358,7 +577,61 @@ Tag FocusManager::findFirstFocusable(const QQuickItem *branch) const {
     }
 
     // Topmost, then leftmost: reading order, which is where a viewer expects to start.
-    return firstInReadingOrder(branch);
+    return firstInReadingOrder(branch, textFieldsEligible);
+}
+
+Tag FocusManager::findNearest(const QRectF &origin) const {
+    if (!origin.isValid()) {
+        return 0;
+    }
+    const QQuickItem *screen = frontmostScreen();
+    const QQuickItem *branch = totalContainmentBranch();
+    const QPointF from = origin.center();
+
+    Tag best = 0;
+    qreal bestScore = std::numeric_limits<qreal>::max();
+    QPointF bestOrigin;
+    for (const auto &[tag, view] : views_) {
+        if (!view->isFocusable()) {
+            continue;
+        }
+        if (branch != nullptr && !isUnder(view, branch)) {
+            continue;
+        }
+        if (paintedBehind(view, screen)) {
+            continue;
+        }
+        // Still not a text field. The screen re-laying itself out is not somebody asking
+        // to type, and a delete that raised LG's keyboard would be worse than the bug.
+        if (dynamic_cast<const WebOSTextInputView *>(view) != nullptr) {
+            continue;
+        }
+        const QPointF center = absoluteRect(view).center();
+        const qreal dx = center.x() - from.x();
+        const qreal dy = center.y() - from.y();
+        // Plain distance between centres, and NOT findInDirection's along/across metric,
+        // which the issue suggested reusing: that metric needs a DIRECTION to decide which
+        // axis is "along", and an unmount has none. Weighting one axis without a direction
+        // would simply prefer rows over columns in every list, which is a guess dressed up
+        // as a rule.
+        //
+        // By the time this runs the transaction has already been laid out, so the row that
+        // moved up into the deleted one's place is sitting on the deleted rectangle and
+        // wins outright - which is what makes this Android's behaviour rather than an
+        // approximation of it.
+        const qreal score = dx * dx + dy * dy;
+        const QPointF corner = absoluteRect(view).topLeft();
+        // Reading order breaks a tie, so that deleting a row between two equidistant
+        // neighbours is deterministic rather than dependent on unordered_map's iteration.
+        if (score < bestScore ||
+            (score == bestScore && (corner.y() < bestOrigin.y() ||
+                                    (corner.y() == bestOrigin.y() && corner.x() < bestOrigin.x())))) {
+            bestScore = score;
+            best = tag;
+            bestOrigin = corner;
+        }
+    }
+    return best;
 }
 
 Tag FocusManager::findInDirection(const std::string &key) const {
@@ -380,6 +653,14 @@ Tag FocusManager::findInDirection(const std::string &key) const {
     // - four traps at once - that difference is the whole behaviour.
     const QQuickItem *modal = focusBarrier(current, key);
 
+    // And z-order, which is the fix for #7. The barrier above covers what an app DECLARED
+    // - accessibilityViewIsModal, trapFocus* - and covers nothing at all for two ordinary
+    // full-screen cards, which declare nothing because there is nothing to declare: the
+    // one in front is in front. Placement already knew that and the search did not, so a
+    // four-key run walked three controls on a covered screen and Enter pressed one of
+    // them. Both consult frontmostScreen() now, which is the whole of the fix.
+    const QQuickItem *screen = frontmostScreen();
+
     Tag best = 0;
     qreal bestScore = std::numeric_limits<qreal>::max();
     for (const auto &[tag, view] : views_) {
@@ -387,6 +668,9 @@ Tag FocusManager::findInDirection(const std::string &key) const {
             continue;
         }
         if (modal != nullptr && !isUnder(view, modal)) {
+            continue;
+        }
+        if (paintedBehind(view, screen)) {
             continue;
         }
         const QRectF rect = absoluteRect(view);
@@ -565,6 +849,20 @@ void FocusManager::focus(Tag tag) {
 
     focusedTag_ = tag;
 
+    // Every move, not only the settles. RN_WEBOS_FOCUS used to print the tree at each
+    // transaction and nothing at all when a key moved the highlight, so answering "where
+    // did focus actually go" meant reading a screenshot and guessing - which is how the
+    // reproductions for #7, #9 and #23 ended up phrased as pictures rather than as logs.
+    // One line per move makes every one of those a grep.
+    if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
+        auto *landed = viewForTag(tag);
+        const QString label = landed == nullptr ? QString()
+                              : landed->testId().isEmpty() ? landed->accessibilityLabel()
+                                                           : landed->testId();
+        fprintf(stderr, "[focus] -> %d%s%s\n", static_cast<int>(tag),
+                label.isEmpty() ? "" : " ", qPrintable(label));
+    }
+
     if (auto *next = viewForTag(tag)) {
         if (auto *input = dynamic_cast<WebOSTextInputView *>(next)) {
             input->setFocused(true);
@@ -576,6 +874,67 @@ void FocusManager::focus(Tag tag) {
         if (const auto &emitter = next->eventEmitter()) {
             emitter->onFocus();
         }
+    }
+}
+
+void FocusManager::pointerPressed(Tag tag) {
+    // The pressed item is rarely the focusable one: a <Pressable> renders a focusable
+    // <View> with a <Text> inside it, and the press lands on whichever accepts the button
+    // deepest. So walk up to the nearest focusable ancestor, which is the control the
+    // viewer believes they clicked.
+    auto *view = viewForTag(tag);
+    if (view == nullptr) {
+        // Before the two scans below, which are each a walk over every mounted view. A
+        // press on something this manager has never heard of is not worth them.
+        return;
+    }
+
+    // The same two filters placement and the arrow keys use, because this is placement -
+    // it is the fifth consumer of the rule in the header's list, and it was missing from
+    // it. Qt's own hit testing hides most of the hole: an opaque covering view accepts the
+    // press itself and nothing behind it is ever reached. It does not hide all of it. A
+    // covering view with `pointerEvents="box-none"` - an overlay wrapper whose children are
+    // meant to be clickable and whose own background is not - lets the press through to the
+    // screen behind, and this used to move the highlight there.
+    //
+    // Measured: a click at 500,350 through such an overlay focused AND pressed a control
+    // the viewer could not see, and the next arrow key then did nothing at all, because
+    // findInDirection scores only candidates that are not behind the frontmost screen and
+    // there was none in that direction. Focus was stranded on an invisible control with no
+    // key able to move it - a dead remote, which is #20's symptom arrived at through #7's
+    // defect and #23's input.
+    //
+    // The PRESS is left alone. box-none is the app saying pointer events pass through, and
+    // the responder system is entitled to believe it; what the app has not said is that the
+    // highlight should go somewhere invisible. So the touch is delivered and the focus is
+    // not moved, which is also the only choice that keeps the two inputs agreeing - the
+    // whole of what #23 asks for.
+    const QQuickItem *screen = frontmostScreen();
+    const QQuickItem *branch = totalContainmentBranch();
+    for (QQuickItem *walk = view; walk != nullptr; walk = walk->parentItem()) {
+        auto *candidate = dynamic_cast<WebOSView *>(walk);
+        if (candidate == nullptr || !candidate->isFocusable()) {
+            continue;
+        }
+        // Give up rather than keep walking up. Every ancestor of a covered control is
+        // itself covered or is the root, so there is nothing better further up, and
+        // "leave the highlight where the viewer last put it" is the right answer.
+        if (paintedBehind(candidate, screen) ||
+            (branch != nullptr && !isUnder(candidate, branch))) {
+            if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
+                fprintf(stderr, "[focus] pointer on %d refused: covered or outside a trap\n",
+                        static_cast<int>(candidate->tag()));
+            }
+            return;
+        }
+        // NOT rememberedInsteadOf: a container's memory of where focus last was is a guess
+        // about where the viewer would go, and pointing at something is a statement about
+        // where they are going. Same reasoning as the nextFocus* path in handleKey.
+        //
+        // A press on the view that already holds focus is a no-op inside focus(), so this
+        // costs nothing on the common repeat-click.
+        focus(candidate->tag());
+        return;
     }
 }
 
@@ -671,14 +1030,57 @@ bool FocusManager::handleKey(const std::string &key) {
         return true;
     }
 
+    // Back closes the dialog, which on a television is universal - there is no other way
+    // out of one, because there is no pointer to click the scrim with. #9: an open <Modal>
+    // was a dialog that could neither be escaped nor closed. Back itself was always
+    // delivered correctly; nothing listened for it on the modal's behalf.
+    //
+    // Offered to the FRONTMOST visible modal: a dialog opened from a dialog closes itself
+    // first. Paint order rather than tree depth, which is what this was written as and is
+    // the same mistake the rest of the file was opened to fix. Two modals are rarely
+    // nested - Fabric hoists the second out of the first's subtree unless the first forms
+    // a stacking context, and Modal.js renders each into the tree where it was declared -
+    // so in practice they arrive as SIBLINGS at equal depth, where "innermost" cannot
+    // choose between them and the winner was whichever unordered_map happened to yield
+    // first. Back would then close a dialog at random. paintedBehind orders them the way
+    // the viewer sees them stacked, which is the only order that makes the question
+    // meaningful.
+    //
+    // Consumed when a modal takes it, so it does NOT go on to reach BackHandler - the
+    // press must close the dialog rather than pop the navigation stack underneath it. When
+    // no modal is open this returns false and ReactHost's hardwareBackPress path runs
+    // exactly as before.
+    if (key == "Back") {
+        WebOSModalView *frontmost = nullptr;
+        for (const auto &[tag, view] : views_) {
+            auto *modal = dynamic_cast<WebOSModalView *>(view);
+            // Off the scene is not open. A modal exists in views_ from its Create, which
+            // arrives before the Insert that parents it, and Back must not be answered by
+            // a dialog that is not on the television yet.
+            if (modal == nullptr || !modal->isVisible() || !isUnder(modal, rootItem_)) {
+                continue;
+            }
+            if (frontmost == nullptr || paintedBehind(frontmost, modal)) {
+                frontmost = modal;
+            }
+        }
+        return frontmost != nullptr && frontmost->requestClose();
+    }
+
     if (!isDirection(key)) {
         return false;
     }
 
     // Nothing focused yet - the first key press lands somewhere sensible rather than
     // being swallowed.
+    //
+    // Text fields ARE eligible here, and only here (#20). This is the "somebody asked"
+    // that firstInReadingOrder's comment requires: the viewer has pressed a key. A screen
+    // whose only focusables are <TextInput>s used to answer 0 to this and return false, so
+    // no key did anything at all - a search screen, a PIN pad or a login form left the
+    // viewer holding an inert remote.
     if (viewForTag(focusedTag_) == nullptr) {
-        const Tag first = findFirstFocusable();
+        const Tag first = findFirstFocusable(nullptr, /*textFieldsEligible=*/true);
         if (first == 0) {
             return false;
         }

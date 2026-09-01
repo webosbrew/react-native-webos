@@ -311,6 +311,13 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
 
             case ShadowViewMutation::Remove: {
                 if (auto *view = viewForTag(mutation.oldChildShadowView.tag)) {
+                    // Before the unparenting, because that is the last moment the scene
+                    // still knows where the focused view IS. By the time the Delete
+                    // arrives its absoluteRect() walks a chain that no longer reaches the
+                    // root and answers with a position relative to nothing - which is why
+                    // removing the focused row used to throw the highlight to the top of
+                    // the screen instead of to its neighbour (#21).
+                    focusManager_.viewDetached(mutation.oldChildShadowView.tag);
                     // Unparented, not destroyed: a Remove can be followed by an Insert
                     // elsewhere. The Delete is what destroys it.
                     view->setParentItem(nullptr);

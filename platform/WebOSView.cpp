@@ -1,5 +1,7 @@
 #include "WebOSView.h"
 
+#include "FocusManager.h"
+
 #include "WebOSDefaults.h"
 
 #include "WebOSScrollView.h"
@@ -126,6 +128,39 @@ WebOSScrollView *WebOSView::scrollAncestor() const {
 }
 
 void WebOSView::mousePressEvent(QMouseEvent *event) {
+    // The pointer moves the highlight, and it does so BEFORE the touch is delivered so
+    // that the focus event an app sees arrives in the same order it would from the remote
+    // (#23). Activation by pointer goes through the responder system and activation by OK
+    // goes through FocusManager, and only the second used to know where the highlight was
+    // - so a viewer who clicked three things with the Magic Remote and then pressed Down
+    // moved from wherever the arrows had abandoned it. On LG hardware the pointing remote
+    // is the flagship input, not a fallback.
+    //
+    // A HOVER deliberately does not do this, which is the question the issue recorded as
+    // undecided. Four reasons, in order of weight:
+    //
+    //   1. Focus here fires onFocus/onBlur into the app and calls revealInAncestors, which
+    //      SCROLLS every container between the view and the root. A pointer passing over a
+    //      rail on its way somewhere else would scroll it under the viewer's hand. That is
+    //      a visible misbehaviour, not a theoretical one.
+    //   2. The Magic Remote's cursor auto-hides after a few seconds of stillness. With
+    //      hover-focus, waving the remote while looking at something else drags the
+    //      highlight and then abandons it wherever the cursor vanished - which is the very
+    //      complaint this issue is about, re-created by the other input.
+    //   3. Android TV, which this port follows for key dispatch and for the shadow model,
+    //      moves focus on click rather than on hover. webOS' own shells do move a spotlight
+    //      on hover, but Enact's spotlight is not React Native's focus and does not run an
+    //      app's onFocus handlers.
+    //   4. It is the reversible choice. Click-only can be extended to hover later; an app
+    //      ecosystem written against hover-focus cannot have it taken away.
+    //
+    // There is a cost argument too: hover needs setAcceptHoverEvents on every view, which
+    // makes Qt deliver an event to every item under the cursor on every mouse move, on a
+    // television SoC.
+    if (auto *focus = FocusManager::active()) {
+        focus->pointerPressed(tag_);
+    }
+
     lastTouchPoint_ = event->localPos();
     pressScenePoint_ = mapToScene(lastTouchPoint_);
     draggingToScroll_ = false;

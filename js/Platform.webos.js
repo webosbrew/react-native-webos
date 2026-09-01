@@ -31,7 +31,7 @@
  * covering the top of the screen with every warning the app produced. That strip is not
  * part of the app: it lands in every grabbed frame, it mounts views that `--smoke` counts,
  * and because React Native flattens collapsable views it arrives as a sibling of the root
- * where FocusManager can hand it the focus (platform/FocusManager.cpp:105).
+ * where FocusManager can hand it the focus (platform/FocusManager.cpp:291).
  *
  * Nothing is silenced. LogBox passes every warning to the original `console.warn` before
  * filing it, so `console.warn` and `console.error` still reach the native log and still

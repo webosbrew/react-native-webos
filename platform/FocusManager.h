@@ -29,6 +29,40 @@
  * not feels broken in a way viewers notice immediately. So each scrolling container
  * remembers the last thing focused inside it, and focus entering from outside is redirected
  * there.
+ *
+ * **What may be focused AT ALL**, which is a third question and the one this file got
+ * wrong for a long time in three different-looking ways. A television screen has layers:
+ * a navigator's cards stack, a dialog opens over a page, an app rolls its own overlay.
+ * The screen underneath stays MOUNTED - @react-navigation/stack only detaches inactive
+ * screens on web, Android and Apple, and CardStack.js decides that from Platform.OS - so
+ * every control on it is still focusable, still has a rectangle, and is still invisible.
+ *
+ * One rule answers for all of it: focus may go to anything that is not PAINTED BEHIND the
+ * frontmost screen. See frontmostScreen() and paintedBehind() below, which say why it is
+ * paint order and not tree containment, and settleFocusAfterTransaction, findFirstFocusable,
+ * findNearest, findInDirection and pointerPressed, which is the list of everything that
+ * consults it. That list is the actual fix, and it is the part to keep whole: placement
+ * used to consult one rule and the arrow-key search another, so a key could reach a control
+ * the viewer could not see and OK could press it, and the settle afterwards only put the
+ * highlight back - after the press had been delivered.
+ *
+ * Every entry on that list was a separate-looking bug before it joined. pointerPressed was
+ * the last, and it is worth naming because it shows the shape: a Magic Remote click passed
+ * through a covering view that had said `pointerEvents="box-none"`, moved the highlight to
+ * a control behind it, and stranded it there - no arrow key could move it off, because the
+ * arrow keys had already been taught the rule and would not score anything behind the
+ * screen. A new way to place focus that does not ask this question does not fail loudly; it
+ * fails as a remote that stops responding.
+ *
+ * Two things deliberately do NOT ask it, and both are an app stating an intent rather than
+ * the platform guessing one: requestFocus(), which is requestTVFocus() from JavaScript, and
+ * the nextFocus* override in handleKey. An app naming a tag has said something the geometry
+ * cannot, and the specific statement beats the general rule.
+ *
+ * Explicit containment sits on top of that, not instead of it. accessibilityViewIsModal and
+ * the four trapFocus* props name a SUBTREE that focus may not leave, which is a stricter
+ * statement than z-order and one that a trapping row - not a screen at all - could not
+ * make any other way.
  */
 #pragma once
 
@@ -51,10 +85,38 @@ public:
     // Directions, as the key names KeyInput produces.
     static bool isDirection(const std::string &key);
 
+    // The one focus manager, so that a view can hand it a pointer press without every
+    // WebOSView carrying a back-pointer to the mounting layer. There is exactly one per
+    // app - MountingManager owns it, and there is one MountingManager - and rn-host's
+    // --grab and --smoke runs are one app each. Null before the first mount and after
+    // teardown, which is why every caller checks.
+    static FocusManager *active();
+
+    FocusManager();
+    ~FocusManager();
+    FocusManager(const FocusManager &) = delete;
+    FocusManager &operator=(const FocusManager &) = delete;
+
     void viewMounted(Tag tag, WebOSView *view);
+    // About to be unparented. Separate from viewUnmounted because by the time the Delete
+    // arrives the item has already been detached from the scene, so absoluteRect() no
+    // longer knows where it WAS - and where it was is the whole answer to #21. Called for
+    // every Remove, and only interesting when the focused view is at or under it.
+    void viewDetached(Tag tag);
     void viewUnmounted(Tag tag);
     // Layout or focusability changed; the current focus may no longer be valid.
     void viewUpdated(Tag tag);
+
+    // A pointer press landed on `tag`, or on something inside it. Moves focus to the
+    // nearest focusable at-or-above it so that the highlight follows the Magic Remote and
+    // the next arrow key continues from what was just clicked - see #23, and the note in
+    // WebOSView::mousePressEvent for why a HOVER deliberately does not do this.
+    //
+    // Declines when that control is painted behind the frontmost screen or outside a
+    // trapping subtree, which is the same rule the arrow keys obey; the touch is still
+    // delivered. See the note in the definition for the box-none case that makes this
+    // reachable at all.
+    void pointerPressed(Tag tag);
 
     // Where mounted views hang, so that the topmost branch of the tree can be found.
     void setRootItem(QQuickItem *rootItem) { rootItem_ = rootItem; }
@@ -107,16 +169,55 @@ private:
     WebOSView *viewForTag(Tag tag) const;
     // Absolute rectangle, since views are positioned relative to their parents.
     QRectF absoluteRect(const WebOSView *view) const;
-    // The last child of the root that has anything focusable under it - which is the
-    // screen on top, because siblings are painted in order and a navigator appends.
-    QQuickItem *topmostFocusBranch() const;
+
+    // WHICH SUBTREE MAY RECEIVE FOCUS - one rule, consulted by everything.
+    //
+    // #7, #22 and the trapping half of #9 were one defect: settleFocusAfterTransaction
+    // restricted PLACEMENT to a branch while findInDirection filtered only by
+    // focusBarrier, so every mounted focusable was a candidate for every arrow key and
+    // the settle afterwards could only put the highlight back AFTER Enter had already
+    // pressed something behind a dialog. These four now answer for both.
+    //
+    // The frontmost visible view that covers the television, and that has anything
+    // focusable painted at or in front of it. Replaces topmostFocusBranch(), which
+    // scanned only rootItem_->childItems() and so saw the WRAPPER of a hand-rolled
+    // overlay rather than either card inside it (#22).
+    QQuickItem *frontmostScreen() const;
+    // True when `item` is painted BEFORE `screen` and is not inside it - which on a
+    // television means the viewer cannot see it, whatever the focus props say.
+    //
+    // Paint order rather than isUnder(), and that is the load-bearing part: the mounted
+    // item tree is NOT the React tree. Fabric parents a view only under an ancestor that
+    // forms a STACKING CONTEXT and hoists the children of everything else up to the
+    // nearest one that does, so a <View style={{flex:1, backgroundColor:'#111'}}> - which
+    // forms a view but not a stacking context - arrives with its buttons as SIBLINGS of
+    // it under the root. Measured with RN_WEBOS_FOCUS on examples/focus/tvapi and on
+    // every probe written for #7: "is this focusable inside the top screen" answers no
+    // for those and strands the remote, while "is it painted in front of it" answers yes.
+    static bool paintedBehind(const QQuickItem *item, const QQuickItem *screen);
+    // Does `item` fill the television? The test topmostFocusBranch made against the
+    // root's direct children, made against an ABSOLUTE rectangle so it can be asked of
+    // any item at any depth.
+    bool coversScreen(const WebOSView *view) const;
     static bool isUnder(const QQuickItem *item, const QQuickItem *ancestor);
-    // Restricted to `branch` when one is given, so that focus cannot land on a screen
-    // buried under the one being looked at.
-    Tag findFirstFocusable(const QQuickItem *branch = nullptr) const;
+
+    // Restricted to `branch` when one is given - an autoFocus container, a focus guide's
+    // destination, a modal - and ALWAYS to what is not behind the frontmost screen.
+    //
+    // textFieldsEligible splits the two cases firstInReadingOrder used to serve with one
+    // answer (#20). Automatic placement keeps skipping text fields, because a screen
+    // mounting must not raise LG's on-screen keyboard; the recovery in handleKey does
+    // not, because a viewer pressing a key IS somebody asking.
+    Tag findFirstFocusable(const QQuickItem *branch = nullptr,
+                           bool textFieldsEligible = false) const;
     // The reading-order half of that, on its own so hasTVPreferredFocus on a CONTAINER can
     // ask for the first focusable thing inside it without recursing into itself.
-    Tag firstInReadingOrder(const QQuickItem *branch) const;
+    Tag firstInReadingOrder(const QQuickItem *branch, bool textFieldsEligible = false) const;
+    // The focusable nearest a rectangle that is no longer there: where focus goes when the
+    // view holding it was unmounted (#21). Android re-targets the nearest focusable to the
+    // removed view's last rectangle, and a list that drops its focused row must not throw
+    // the highlight back to the top of the screen.
+    Tag findNearest(const QRectF &origin) const;
     Tag findInDirection(const std::string &key) const;
     // The innermost view at or above `from` that declares trapFocus<direction>. Focus may
     // not leave it in that direction. Null when nothing traps.
@@ -143,6 +244,16 @@ private:
 
     std::unordered_map<Tag, WebOSView *> views_;
     Tag focusedTag_{0};
+
+    // Where the focused view was, recorded as it leaves the scene rather than read back
+    // afterwards - a detached item's absoluteRect() is relative to nothing. Consumed by
+    // the next settle and then cleared, so an ordinary re-render never sees it.
+    QRectF unmountedFocusRect_;
+    // Which view that rectangle belongs to. A Remove that is half of a reparent records a
+    // rectangle and is never followed by a Delete, so without this the leftover would be
+    // spent on the next unrelated deletion. See viewDetached and viewUnmounted.
+    Tag unmountedFocusTag_{0};
+    bool placeNearUnmounted_{false};
 };
 
 }  // namespace facebook::react::webos

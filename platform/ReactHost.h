@@ -81,7 +81,7 @@ public:
     // counts as if the app had rendered them; and because React Native flattens the views
     // it marks collapsable, it arrives as a SIBLING of the root rather than inside it, so
     // FocusManager sees it as reading-order content and focus can land in it - see
-    // platform/FocusManager.cpp:105. All three corrupt the measurement they appear in.
+    // platform/FocusManager.cpp:291. All three corrupt the measurement they appear in.
     //
     // The lever is Platform.isTesting, which LogBox.install() reads to call
     // LogBoxData.setDisabled(true) (node_modules/react-native/Libraries/LogBox/LogBox.js
