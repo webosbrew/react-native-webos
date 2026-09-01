@@ -98,6 +98,29 @@ endif ()
 
 add_compile_definitions(TARGET_OS_TV=1)
 
+# Whoever built rn-app should not be legible in it. `strings build/runtime/rn-app` used to
+# print 47 copies of this checkout's absolute path - the developer's home directory,
+# shipped to every television - because assert(), the RN logging macros and folly's
+# CHECK() all expand __FILE__, and CMake compiles from absolute paths. It also means the
+# same source builds to different bytes in two different checkouts, which is the same
+# reproducibility problem the hermesc stage path was on the JavaScript side (see
+# scripts/package-webos.js): an artefact you cannot hash twice to the same value cannot be
+# checked against its source.
+#
+# -ffile-prefix-map is the one flag that covers all three places a path leaks - __FILE__
+# (-fmacro-prefix-map), DWARF (-fdebug-prefix-map) and profiling output - so the older
+# two-flag spelling is not needed. It wants GCC 8 or clang 10; verified accepted, and
+# verified to actually rewrite __FILE__, on all three compilers this builds with: the NDK's
+# arm-webos-linux-gnueabi-gcc 14.2.0, a Debian 12 host gcc 12.2.0, and clang 14.0.6 for the
+# webos-clang-toolchain path. Nothing this old is a plausible floor, so there is no version
+# gate here the way there is for -Wchanges-meaning above.
+#
+# CMAKE_SOURCE_DIR is the repository root - flags.cmake is included from the top-level
+# CMakeLists - and build/ lives under it, so build/_deps/qtdeclarative-src and the codegen
+# output are covered by the same mapping. C and CXX only: the qt5/ link stubs are .S, and
+# the assembler is not a compiler.
+add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.>")
+
 add_compile_options(
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error>"
         "$<$<COMPILE_LANGUAGE:C,CXX>:-Wno-error=class-memaccess>"

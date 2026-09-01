@@ -16,6 +16,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 const {spawnSync} = require('child_process');
 const {warnAboutReactNativeInstall} = require('./check-react-native-install');
 
@@ -134,6 +135,111 @@ function copyTree(from, to) {
     }
 }
 
+// Everything below here exists so that two runs of this script over identical sources
+// produce a byte-identical ipk - which matters because an ipk is what a user installs, and
+// "did the artefact I am about to publish come from the source I think it did" is only
+// answerable if the answer is a hash.
+//
+// Two things stood in the way. The first was hermesc being handed the absolute path of the
+// mkdtempSync stage, which it writes into the bytecode's string table; that is fixed at the
+// call site by running it with cwd set to the stage and a bare filename. The second is
+// ares-package, and it cannot be fixed at the call site: it stamps wall-clock time into
+// three separate places, and honours no SOURCE_DATE_EPOCH.
+//
+//   ar member headers      mtime of debian-binary, control.tar.gz, data.tar.gz
+//   control.tar            the control file is generated in memory, so its tar mtime is now
+//   data.tar               the leading usr/, usr/palm/ ... entries are synthesised, so is
+//                          their mtime; the real files carry their staged mtime, which is
+//                          also now, because they were copied a second ago
+//
+// So the ipk is rewritten after the fact. Only timestamps change - every payload byte, the
+// member order, and the tar header layout are left exactly as ares-package wrote them.
+// 2010-01-01T00:00:00Z, and it must not be zero.
+//
+// The obvious default for this is 0, and it is wrong: webosbrew-ipk-verify rejects the
+// result outright - "Every file in this package is dated 1970-01-01, and TVs refuse to
+// install a package like this" - which was found by running the verifier this repository's
+// own publish workflow runs, on an ipk built this way. So the constant has to be a
+// plausible date rather than the beginning of time. The particular value is arbitrary;
+// what matters is that it is fixed, and that it is not the epoch.
+const DEFAULT_EPOCH = 1262304000;
+
+const SOURCE_DATE_EPOCH = (() => {
+    // The reproducible-builds convention, so a release that wants a real date can set one.
+    // The fallback is a constant rather than the current time on purpose: a build that is
+    // only reproducible when you remember to export a variable is not reproducible.
+    //
+    // `> 0` rather than `>= 0`, which is a deliberate departure from the specification:
+    // SOURCE_DATE_EPOCH=0 is a legal value that would produce an ipk no television will
+    // install, so it falls back here instead of being honoured into a broken package.
+    const raw = Number(process.env.SOURCE_DATE_EPOCH);
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_EPOCH;
+})();
+
+// ar header fields are ASCII, left-aligned, space-padded to a fixed width - unlike tar's,
+// which are NUL-terminated octal. The two formats sit inside one file, hence two writers.
+function writeArField(header, offset, width, text) {
+    header.fill(0x20, offset, offset + width);
+    header.write(text, offset, 'ascii');
+}
+
+// Walk a tar stream block by block and restamp every member. The checksum has to be
+// recomputed, since it covers the mtime field: it is defined as the sum of all 512
+// header bytes with the checksum field itself read as eight spaces.
+//
+// The two field layouts are ares-package's own rather than POSIX's - it writes mtime as
+// %011o\0 and the checksum as %07o\0, where POSIX would use %011o and %06o\0<space> - and
+// they are reproduced exactly. GNU tar and opkg both parse either, and matching what the
+// packager wrote keeps this a pure timestamp rewrite instead of a reformat.
+function restampTar(tar, epoch) {
+    const stamp = epoch.toString(8).padStart(11, '0');
+    let off = 0;
+    while (off + 512 <= tar.length) {
+        // A zero byte where a name should be is the end-of-archive marker, not a member.
+        if (tar[off] === 0) break;
+        const size = parseInt(tar.toString('ascii', off + 124, off + 136).replace(/\0.*$/, '').trim() || '0', 8);
+        tar.write(stamp + '\0', off + 136, 'ascii');
+        tar.fill(0x20, off + 148, off + 156);
+        let sum = 0;
+        for (let i = off; i < off + 512; i++) sum += tar[i];
+        tar.write(sum.toString(8).padStart(7, '0') + '\0', off + 148, 'ascii');
+        // Header block, then the payload rounded up to whole blocks.
+        off += 512 + Math.ceil(size / 512) * 512;
+    }
+    return tar;
+}
+
+function restampIpk(file, epoch) {
+    const buf = fs.readFileSync(file);
+    // "!<arch>\n", then 60-byte headers: name 0, mtime 16, uid 28, gid 34, mode 40,
+    // size 48, "`\n" 58. Members are padded to an even length with a newline that is not
+    // counted in the size field.
+    const parts = [buf.subarray(0, 8)];
+    let off = 8;
+    while (off + 60 <= buf.length) {
+        const header = Buffer.from(buf.subarray(off, off + 60));
+        const name = buf.toString('ascii', off, off + 16).trim();
+        const size = parseInt(buf.toString('ascii', off + 48, off + 58).trim(), 10);
+        let data = buf.subarray(off + 60, off + 60 + size);
+        if (name.endsWith('.tar.gz')) {
+            // Node's zlib rather than ares-package's, which is a deliberate trade: the
+            // gzip stream is re-derived by a compressor whose output depends on the Node
+            // version. Two runs on one machine match, which is what is being asked for
+            // here; across Node majors the payload still matches, the framing may not.
+            // gzipSync writes mtime 0 into the gzip header itself, so that field - a
+            // fourth place a timestamp could have leaked in - is handled for free.
+            data = zlib.gzipSync(restampTar(zlib.gunzipSync(data), epoch), {level: 9});
+        }
+        writeArField(header, 16, 12, String(epoch));
+        // Recompression changes the length, so the size field cannot be left alone.
+        writeArField(header, 48, 10, String(data.length));
+        parts.push(header, data);
+        if (data.length % 2) parts.push(Buffer.from('\n'));
+        off += 60 + size + (size % 2);
+    }
+    fs.writeFileSync(file, Buffer.concat(parts));
+}
+
 function packageApp(argv) {
     const {
         id,
@@ -190,7 +296,18 @@ function packageApp(argv) {
             // -w because a Metro bundle is one enormous minified line, and hermesc
             // prints the offending line under every warning - so a single "variable was
             // not declared" buries the output under 800 KB of JavaScript.
-            run(hermesc, ['-w', '-emit-binary', '-O', '-out', bytecode, sourceBundle]);
+            //
+            // Bare filenames, with cwd set to the stage directory, because hermesc writes
+            // the input path it was given into the bytecode's string table - it is the
+            // file name a stack trace reports. `stage` is an mkdtempSync name with six
+            // random characters in it, so handing over the absolute path made two runs of
+            // this script over identical sources produce .hbc that differed in exactly
+            // those characters, and with them the ipk's SHA-256. That is the whole of the
+            // build's irreproducibility on the JavaScript side: Metro is deterministic and
+            // so is hermesc, given the same argument. Relative in, relative recorded.
+            run(hermesc, ['-w', '-emit-binary', '-O', '-out', path.basename(bytecode), path.basename(sourceBundle)], {
+                cwd: stage,
+            });
             // The application reads the .hbc whenever it is there, so the source it was
             // compiled from would be shipped and never read.
             fs.rmSync(sourceBundle);
@@ -239,11 +356,39 @@ function packageApp(argv) {
             path.join(stage, 'icon.png'),
         );
 
+        // The licences of what the runtime redistributes, shipped with the runtime.
+        //
+        // Not a formality and not a courtesy: folly is Apache-2.0 and statically linked
+        // into rn-app, and Apache-2.0 4(a) says a copy of the licence goes to whoever
+        // receives the work. The person who receives this work is whoever installs the
+        // ipk, so the file has to be in the ipk - a NOTICE that only exists in the GitHub
+        // repository discharges nothing. glog and double-conversion (BSD-3) want their
+        // notices reproduced "in binary form" for the same reason, and the two GCC
+        // runtime libraries in lib/ are GPL-3 with the Runtime Library Exception, which
+        // is the one item in there that is not permissive at all.
+        //
+        // Missing rather than fatal if it is absent: this is also run out of a checkout
+        // mid-development, and refusing to build an ipk over a missing text file would be
+        // a poor trade. A published package always has it - package.json's `files` names
+        // it - and the warning says so.
+        const notice = path.join(PACKAGE_ROOT, 'NOTICE');
+        if (fs.existsSync(notice)) {
+            fs.copyFileSync(notice, path.join(stage, 'NOTICE'));
+        } else {
+            console.warn(
+                'package-webos: no NOTICE beside this script, so the ipk will not carry ' +
+                    'the licences of what the runtime redistributes.',
+            );
+        }
+
         fs.mkdirSync(outDir, {recursive: true});
         run('ares-package', [stage, '-o', outDir, '--force-arch', 'arm']);
 
         const ipk = path.join(outDir, `${id}_${version}_arm.ipk`);
         if (fs.existsSync(ipk)) {
+            // See the comment above restampIpk: without this the same sources give a
+            // different SHA-256 every run, purely from the clock.
+            restampIpk(ipk, SOURCE_DATE_EPOCH);
             console.log(`\n${ipk}  ${(fs.statSync(ipk).size / 1048576).toFixed(2)} MB`);
         }
     } finally {
