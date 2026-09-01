@@ -16,6 +16,7 @@
 #include <limits>
 
 #include <react/renderer/attributedstring/AttributedString.h>
+#include <react/renderer/attributedstring/ParagraphAttributes.h>
 #include <react/renderer/attributedstring/primitives.h>
 
 namespace facebook::react::webos {
@@ -61,10 +62,46 @@ void applyFormats(QTextLayout &layout, const AttributedString &attributedString)
 // absence of eliding - the text simply stops - and is what this did before the others
 // existed. It changes the string the layout holds, so it must reach measuring and painting
 // alike, like lineHeight and unlike alignment.
+// `fit` is adjustsFontSizeToFit and its bounds. It runs BEFORE eliding - it tries to remove
+// the overflow, and eliding is what marks the overflow that is left once it has run out of
+// room - and it changes the size that comes back, so it too must reach both halves.
+// What a shrink-to-fit pass may do, in one place, because the four props it is built from
+// only mean anything together: adjustsFontSizeToFit is the switch and the other three are
+// bounds on how far it may go. minimumFontScale is RELATIVE to the paragraph's own size and
+// runs 0.01-1.0; minimumFontSize and maximumFontSize are ABSOLUTE pixels. All three are NaN
+// when unset - not zero, which would be a floor of nothing and a ceiling of nothing.
+//
+// `maximumHeight` is the one number React Native does not put in ParagraphAttributes and the
+// one this cannot be done without. layoutText is given a maximum WIDTH and Yoga decides the
+// height from whatever comes back, so the height of the box the text has to fit INTO can
+// only arrive from the caller: the item's own height when painting, the layout constraint
+// when measuring.
+//
+// Not every caller has one, and a non-finite value says so rather than standing in for a
+// height. That case is not a failure and not a reason to refuse to shrink, because the line
+// LIMIT is the other thing text can overflow and `numberOfLines={1} adjustsFontSizeToFit` is
+// this prop's commonest use by a distance: with no height, the pass shrinks until
+// maximumNumberOfLines stops cutting the text off. With neither a height nor a line limit
+// there is genuinely nothing to fit to, and then nothing is overflowing either, so the pass
+// finds the text already fits and changes nothing.
+struct FontFit {
+    bool enabled = false;
+    Float minimumFontSize = std::numeric_limits<Float>::quiet_NaN();
+    Float maximumFontSize = std::numeric_limits<Float>::quiet_NaN();
+    Float minimumFontScale = std::numeric_limits<Float>::quiet_NaN();
+    qreal maximumHeight = std::numeric_limits<qreal>::infinity();
+};
+
+// The four props plus the height only the caller knows. A function rather than four field
+// assignments at each call site, for the same reason lineHeightOf is one: measuring and
+// painting must resolve this identically or they disagree about how big the text is.
+FontFit fontFitFor(const ParagraphAttributes &paragraphAttributes, qreal maximumHeight);
+
 QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
                   TextAlignment alignment = TextAlignment::Natural,
                   Float lineHeight = std::numeric_limits<Float>::quiet_NaN(),
-                  EllipsizeMode ellipsizeMode = EllipsizeMode::Clip);
+                  EllipsizeMode ellipsizeMode = EllipsizeMode::Clip,
+                  const FontFit &fit = FontFit());
 
 // One fragment's length in the string toQString built - which is its transformed length,
 // since textTransform can change it. Anything computing offsets into that string must use

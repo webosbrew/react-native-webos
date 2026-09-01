@@ -137,6 +137,18 @@ Float lineHeightOf(const AttributedString &attributedString) {
     return fragments.front().textAttributes.lineHeight;
 }
 
+FontFit fontFitFor(const ParagraphAttributes &paragraphAttributes, qreal maximumHeight) {
+    FontFit fit;
+    fit.enabled = paragraphAttributes.adjustsFontSizeToFit;
+    fit.minimumFontSize = paragraphAttributes.minimumFontSize;
+    fit.maximumFontSize = paragraphAttributes.maximumFontSize;
+    fit.minimumFontScale = paragraphAttributes.minimumFontScale;
+    // Straight through, NaN and all: the bounds are resolved against the paragraph's own
+    // font size, which is a thing only layoutText knows, since it is the layout's base font.
+    fit.maximumHeight = maximumHeight;
+    return fit;
+}
+
 QFont fontFor(const TextAttributes &textAttributes, float defaultPixelSize) {
     QFont font;
     if (!textAttributes.fontFamily.empty()) {
@@ -398,10 +410,200 @@ QList<QTextLayout::FormatRange> remapFormats(const QList<QTextLayout::FormatRang
     return out;
 }
 
+// A copy of `font` at `scale`.
+//
+// The pixel size is the one to scale: every font here comes from fontFor, which sets a pixel
+// size because React Native's sizes are device-independent pixels and a television renders
+// them 1:1. The point-size branch is for a font that arrived some other way - leaving such a
+// font alone would break the one thing this must not break, which is that EVERY fragment
+// comes down together, and a paragraph where one run kept its size is worse than one that
+// never shrank.
+//
+// Rounding to a whole pixel is QFont::setPixelSize's doing rather than a choice - it takes
+// an int - and it is why the search below always scales from the ORIGINAL fonts rather than
+// from the last pass it laid out. Seven passes of round() would walk a 40 and a 30 out of
+// proportion with each other, and keeping that RATIO is the entire reason this scales the
+// format ranges instead of one font.
+//
+// letterSpacing is deliberately left alone even though QFont::AbsoluteSpacing is measured in
+// the same pixels. That is iOS's behaviour: scaleFontSizeWithRatio: touches the font
+// attribute and nothing else - see node_modules/react-native/Libraries/Text/Text/
+// NSTextStorage+FontScaling.m line 108 - and an app that asked for 2px between letters asked
+// for 2px.
+QFont scaledFont(const QFont &font, qreal scale) {
+    QFont out = font;
+    if (font.pixelSize() > 0) {
+        out.setPixelSize(std::max(1, static_cast<int>(std::round(font.pixelSize() * scale))));
+    } else if (font.pointSizeF() > 0) {
+        out.setPointSizeF(std::max(qreal(1), font.pointSizeF() * scale));
+    }
+    return out;
+}
+
+// Put the whole layout at `scale` of the fonts it started with - its base font and every one
+// of its format ranges.
+//
+// The ranges are read back off the LAYOUT rather than rebuilt from the AttributedString,
+// which this function never sees. Both callers run applyFormats before layoutText, so the
+// per-fragment fonts are already here as QTextCharFormats, and a QTextCharFormat carries a
+// whole QFont; the elide pass three functions down already reads and rewrites the same list
+// for its own reasons. That is what keeps this out of the measure/paint plumbing entirely.
+void applyFontScale(QTextLayout &layout, const QFont &baseFont,
+                    const QList<QTextLayout::FormatRange> &baseFormats, qreal scale) {
+    layout.setFont(scaledFont(baseFont, scale));
+    QList<QTextLayout::FormatRange> scaled = baseFormats;
+    for (int i = 0; i < scaled.size(); ++i) {
+        scaled[i].format.setFont(scaledFont(scaled[i].format.font(), scale));
+    }
+    QT_WARNING_PUSH
+    QT_WARNING_DISABLE_DEPRECATED
+    layout.setAdditionalFormats(scaled);
+    QT_WARNING_POP
+}
+
+// adjustsFontSizeToFit: the largest whole pixel size, at or below the one the app asked for,
+// at which the text stops overflowing its box. Re-lays the layout at that size and returns
+// the size it then occupies; `overflowedAt` is updated for the elide pass that follows.
+//
+// SHRINKING ONLY, never growing, even though maximumFontSize sounds like an invitation.
+// That is iOS's rule and it is the one to follow: RCTTextShadowView passes the paragraph's
+// OWN font size as the maximum (RCTTextShadowView.mm line 239), so the prop can never make
+// text bigger than the app asked for. Android's autosize does grow to its max, and following
+// it would mean every app that sets adjustsFontSizeToFit gets larger text than it wrote,
+// which is not a thing to do to an app on the strength of a prop name. maximumFontSize is
+// therefore a CAP on where the search starts, and it only bites when it is below the
+// paragraph's own size.
+//
+// WHAT COUNTS AS FITTING is both of the things text can overflow: the box's height, when the
+// caller had one, and the line LIMIT, whose being exceeded is reported by layoutLines. The
+// second is what makes `numberOfLines={1} adjustsFontSizeToFit` - the way this prop is
+// almost always written - work in a box whose height nobody constrained.
+//
+// AND ELIDING IS WHAT HAPPENS AFTERWARDS. The two do not fight: this pass tries to remove
+// the overflow and stops at the floor, and if the floor was not enough the text is still
+// being cut by maximumNumberOfLines, so layoutText's elide pass marks it exactly as it would
+// have without this. Shrinking first and eliding second is also the order iOS and Android
+// both use, and the alternative - eliding first - would hand this pass a string that always
+// fits and so always looks like it needs no shrinking.
+//
+// lineHeight is NOT scaled with the fonts. iOS scales the font attribute and leaves the
+// paragraph style's line height where the app put it, and a line box the app gave an exact
+// height to is not a thing to quietly renegotiate. Shrinking still helps such a paragraph,
+// because fewer lines are needed once the glyphs are narrower.
+QSizeF fitFontToBox(QTextLayout &layout, qreal maximumWidth, int maxLines,
+                    TextAlignment alignment, Float lineHeight, const FontFit &fit,
+                    QSizeF size, int *overflowedAt) {
+    const QFont baseFont = layout.font();
+    // Taken once, before anything is scaled, and every candidate is derived from THESE. See
+    // scaledFont for why: a search that scaled the last pass's fonts would round seven times.
+    QT_WARNING_PUSH
+    QT_WARNING_DISABLE_DEPRECATED
+    const QList<QTextLayout::FormatRange> baseFormats = layout.additionalFormats();
+    QT_WARNING_POP
+    const qreal basePixels =
+            baseFont.pixelSize() > 0 ? qreal(baseFont.pixelSize()) : baseFont.pointSizeF();
+    if (basePixels <= 0) {
+        return size;
+    }
+
+    // Half a pixel of slack on the height, because the height the box was given is a MEASURED
+    // height that went through std::ceil in TextMeasure and then Yoga's pixel grid. Without
+    // it, a paragraph that was measured with this pass and is now being painted with it can
+    // find itself one hundredth of a pixel over its own measurement and shrink a step further
+    // than the measurement it was laid out from - and text painted smaller than it was
+    // measured is precisely the disagreement this file exists to prevent. Half a pixel is
+    // safe because the smallest overflow that can matter is a whole line.
+    const qreal kHeightSlack = 0.5;
+    auto fitsNow = [&](const QSizeF &laid, int overflowed) {
+        if (overflowed >= 0) {
+            return false;  // maximumNumberOfLines threw text away
+        }
+        if (std::isfinite(fit.maximumHeight) && laid.height() > fit.maximumHeight + kHeightSlack) {
+            return false;
+        }
+        // Width is normally impossible to overflow - the wrap mode breaks anywhere - but a
+        // single glyph wider than the box is the case that gets through, and it is the only
+        // thing left to fit to when a caller has neither a height nor a line limit.
+        if (std::isfinite(maximumWidth) && laid.width() > maximumWidth + kHeightSlack) {
+            return false;
+        }
+        return true;
+    };
+
+    // The ceiling: the paragraph's own size, capped by maximumFontSize if that is lower.
+    qreal highest = basePixels;
+    if (isSet(fit.maximumFontSize) && fit.maximumFontSize > 0) {
+        highest = std::min(highest, qreal(fit.maximumFontSize));
+    }
+    // The floor: the LARGEST of the floors that were asked for, since each is a promise not
+    // to go below it. minimumFontScale is relative to the paragraph's own size - which is
+    // what makes it scale-preserving, since one factor applies to every fragment - and
+    // minimumFontSize is absolute pixels.
+    qreal lowest = 0;
+    if (isSet(fit.minimumFontScale)) {
+        const qreal scale = std::min(qreal(1), std::max(qreal(0.01), qreal(fit.minimumFontScale)));
+        lowest = std::max(lowest, scale * basePixels);
+    }
+    if (isSet(fit.minimumFontSize) && fit.minimumFontSize > 0) {
+        lowest = std::max(lowest, qreal(fit.minimumFontSize));
+    }
+    if (lowest <= 0) {
+        // Nothing asked for a floor. 4 pixels is iOS's own hard minimum for exactly this
+        // case - MAX(_minimumFontScale * pointSize, 4.0), RCTTextShadowView.mm line 236 - and
+        // a floor of none would let a long enough string shrink to an unreadable smear rather
+        // than admit it does not fit.
+        lowest = std::min(qreal(4), basePixels);
+    }
+    lowest = std::max(qreal(1), std::min(lowest, highest));
+
+    const int baseSize = static_cast<int>(std::round(basePixels));
+    // The epsilon keeps a floor that lands exactly on a whole pixel - 0.8 of 30 is 24 - from
+    // being pushed a pixel up by the rounding rather than by the app.
+    const int floorSize = static_cast<int>(std::ceil(lowest - 0.001));
+    const int ceilingSize = static_cast<int>(std::floor(highest + 0.001));
+    if (ceilingSize >= baseSize && fitsNow(size, *overflowedAt)) {
+        return size;  // it already fits at the size the app wrote, which is the usual answer
+    }
+    if (floorSize > ceilingSize || floorSize >= baseSize) {
+        return size;  // the floor is the asked-for size: there is nothing to give
+    }
+
+    // A binary search over WHOLE pixel sizes, which is the whole of the space: QFont rounds
+    // to one anyway, so a search over ratios - iOS's shape, halving 1/128..128 until the
+    // ratio stops moving - would spend passes distinguishing sizes that are the same font.
+    // A 40-down-to-4 range is six layouts and a seventh to put the winner back.
+    //
+    // It assumes fitting is monotonic in the size, which is not a theorem - a narrower glyph
+    // can change where a word wraps - but is true of every real paragraph, and is the same
+    // assumption iOS's search makes.
+    int best = floorSize;  // if nothing fits, the floor is the answer and eliding takes over
+    int applied = baseSize;
+    int low = floorSize;
+    int high = ceilingSize;
+    while (low <= high) {
+        const int candidate = low + (high - low) / 2;
+        applyFontScale(layout, baseFont, baseFormats, candidate / basePixels);
+        size = layoutLines(layout, maximumWidth, maxLines, alignment, lineHeight, overflowedAt);
+        applied = candidate;
+        if (fitsNow(size, *overflowedAt)) {
+            best = candidate;
+            low = candidate + 1;
+        } else {
+            high = candidate - 1;
+        }
+    }
+    if (applied != best) {
+        applyFontScale(layout, baseFont, baseFormats, best / basePixels);
+        size = layoutLines(layout, maximumWidth, maxLines, alignment, lineHeight, overflowedAt);
+    }
+    return size;
+}
+
 }  // namespace
 
 QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
-                  TextAlignment alignment, Float lineHeight, EllipsizeMode ellipsizeMode) {
+                  TextAlignment alignment, Float lineHeight, EllipsizeMode ellipsizeMode,
+                  const FontFit &fit) {
     QTextOption option = layout.textOption();
     option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     layout.setTextOption(option);
@@ -409,6 +611,15 @@ QSizeF layoutText(QTextLayout &layout, qreal maximumWidth, int maxLines,
     int overflowedAt = -1;
     QSizeF size = layoutLines(layout, maximumWidth, maxLines, alignment, lineHeight,
                               &overflowedAt);
+
+    // adjustsFontSizeToFit, before eliding rather than after it: eliding makes any string
+    // fit, so a pass that ran second would be handed text that never needs shrinking. What
+    // is left over once this has shrunk as far as its floor allows is what the elide pass
+    // then marks.
+    if (fit.enabled) {
+        size = fitFontToBox(layout, maximumWidth, maxLines, alignment, lineHeight, fit, size,
+                            &overflowedAt);
+    }
 
     const Qt::TextElideMode elide = elideModeFor(ellipsizeMode);
     if (elide == Qt::ElideNone || !std::isfinite(maximumWidth)) {

@@ -324,11 +324,19 @@ void auditParagraphAttributes(const char *component, const ParagraphAttributes &
 
     AUDIT_IN(attributes, textBreakStrategy, Status::Missing);
     AUDIT_IN(attributes, textAlignVertical, Status::Missing);
-    // Shrink-to-fit, and its three bounds, which only mean anything together.
-    AUDIT_IN(attributes, adjustsFontSizeToFit, Status::Missing);
-    AUDIT_IN(attributes, minimumFontSize, Status::Missing);
-    AUDIT_IN(attributes, maximumFontSize, Status::Missing);
-    AUDIT_IN(attributes, minimumFontScale, Status::Missing);
+    // Shrink-to-fit, and its three bounds, which only mean anything together. The text is
+    // laid out again at smaller whole pixel sizes until it stops overflowing either the box's
+    // height or maximumNumberOfLines, and every fragment comes down by the same factor so
+    // their sizes stay in proportion. All four are read in TextSupport's fitFontToBox.
+    //
+    // minimumFontSize and maximumFontSize have no <Text> prop of their own in React Native's
+    // JavaScript - only adjustsFontSizeToFit and minimumFontScale are in Text's view config -
+    // but conversions.h parses all four out of the raw props, so an app can set them and this
+    // audit is about what arrives rather than about what is documented.
+    AUDIT_IN(attributes, adjustsFontSizeToFit, Status::Handled);
+    AUDIT_IN(attributes, minimumFontSize, Status::Handled);
+    AUDIT_IN(attributes, maximumFontSize, Status::Handled);
+    AUDIT_IN(attributes, minimumFontScale, Status::Handled);
 
     // Android's own typesetting, named for it in ReactCommon.
     AUDIT_IN(attributes, includeFontPadding, Status::NotApplicable);

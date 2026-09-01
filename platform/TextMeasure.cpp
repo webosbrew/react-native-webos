@@ -43,11 +43,20 @@ TextMeasurement measureWithQt(const AttributedStringBox &attributedStringBox,
     // measurement taken without it and a paint taken with it disagree, and the visible
     // result is text clipped by the box Yoga was told to make. Alignment is the opposite
     // case and stays absent here - it moves lines inside a width without changing the size.
+    // adjustsFontSizeToFit needs a HEIGHT, and this is the only side that has one: the
+    // constraint Yoga is measuring against. It is usually infinite - a <Text> whose height
+    // nobody fixed is measured with an unbounded one - and FontFit takes that as "no height
+    // to fit to" rather than as zero, leaving maximumNumberOfLines as the thing to fit
+    // inside. The case where the app DID fix a height never reaches here at all: Yoga skips
+    // the measure callback entirely when both dimensions are exact, so a fixed-size <Text>
+    // is shrunk in WebOSTextView and nowhere else.
     const auto size = webos::layoutText(layout, layoutConstraints.maximumSize.width,
                                         paragraphAttributes.maximumNumberOfLines,
                                         TextAlignment::Natural,
                                         webos::lineHeightOf(attributedString),
-                                        paragraphAttributes.ellipsizeMode);
+                                        paragraphAttributes.ellipsizeMode,
+                                        webos::fontFitFor(paragraphAttributes,
+                                                          layoutConstraints.maximumSize.height));
 
     // Attachments are inline views. Fabric lays them out itself and only needs to be told
     // where the text put them; each occupies one object-replacement character.

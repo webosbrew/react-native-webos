@@ -119,9 +119,16 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
         layout.setFont(fontFor(attributedString_.getFragments().front().textAttributes));
         applyFormats(layout, attributedString_);
         const auto &attributes = attributedString_.getFragments().front().textAttributes;
+        // The item's own height is the box adjustsFontSizeToFit has to fit into, and it is
+        // a real one here rather than the constraint TextMeasure passes: this is the frame
+        // Yoga produced. For a <Text> with a fixed width and height it is the ONLY place the
+        // fit can happen, since Yoga answers such a node itself and never calls the measure
+        // function. When the height came from measuring instead, the same pass ran there and
+        // reached the same size, which is what keeps the glyphs the size they were measured.
         layoutText(layout, width(), paragraphAttributes_.maximumNumberOfLines,
                    attributes.alignment.value_or(TextAlignment::Natural),
-                   lineHeightOf(attributedString_), paragraphAttributes_.ellipsizeMode);
+                   lineHeightOf(attributedString_), paragraphAttributes_.ellipsizeMode,
+                   fontFitFor(paragraphAttributes_, height()));
         layout.draw(&painter, QPointF(0, 0));
         painter.end();
 
