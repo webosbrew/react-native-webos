@@ -13,7 +13,16 @@
 #                            the kernel reports "Unhandled prefetch abort ... at
 #                            0x79532072", an address made of ASCII bytes. Hermes is
 #                            developed with Clang, where this path is exercised
-#   UNICODE_LITE             no ICU dependency
+#   UNICODE_QT               platform_unicode through QLocale/QString/QDateTime, which is
+#                            the ICU libQt5Core already links on every set. Replaces
+#                            UNICODE_LITE, whose convertToCase and normalize have empty
+#                            bodies and whose dateFormat returns the string "dateFormat
+#                            not implemented" - so toUpperCase, normalize, localeCompare
+#                            and toLocaleDateString were all silently wrong on a
+#                            television. Passed to BOTH configures below on purpose: the
+#                            host used to get Hermes' default and link the desktop's ICU,
+#                            which is why no check in this repository ever saw it. See
+#                            patches/hermes-platform-unicode-qt.patch and issue #43
 #   JSI_DIR                  build against React Native's JSI rather than the copy Hermes
 #                            vendors. Two JSI implementations in one process is an ODR
 #                            violation with a SIGBUS at the end of it: RN compiles
@@ -95,7 +104,16 @@ done
 # -DHERMES_ENABLE_DEBUGGER=1 whenever CMAKE_BUILD_TYPE matches Debug, so without it here
 # the host target cannot be built as Debug at all. Verified not to change what hermesc
 # emits: the bytecode is byte-identical to the npm compiler's either way.
-cmake -S "$src" -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release -DHERMES_ENABLE_DEBUGGER=ON
+# HERMES_UNICODE_QT here as well as on the target, and that is the whole point of it.
+# The host build used to take Hermes' default - system ICU - while the television took
+# UNICODE_LITE, so rn-host, which is the target every automated check in this repository
+# runs against, had WORKING Unicode and the set did not. A bug that only exists where
+# nothing looks is not a bug anyone finds. Both halves now compile the same
+# PlatformUnicodeQt.cpp, so the desktop's answers are the television's answers.
+# This is what makes the host need Qt5 development headers to build Hermes at all; it
+# already needed them for rn-host itself, see qt5/CMakeLists.txt.
+cmake -S "$src" -B "$host" -G Ninja -DCMAKE_BUILD_TYPE=Release -DHERMES_ENABLE_DEBUGGER=ON \
+    -DHERMES_UNICODE_QT=ON
 # hermesc compiles bundles; shermes compiles Hermes' own built-in JavaScript into the lean
 # VM's internal unit, so it is needed to build libhermesvmlean.so even though nothing here
 # compiles anything with it.
@@ -110,12 +128,41 @@ if [ -n "$host_only" ]; then
     exit 0
 fi
 
+# The Qt the TARGET half links: a stub, never the NDK's real libQt5Core.
+#
+# qt5/CMakeLists.txt says why for the application - "Qt5::Core is deliberately never
+# linked, because that would put the NDK's 5.15 library on the link line and undo
+# everything above" - and Hermes needs the same treatment now that platform_unicode is
+# Qt-backed. Linking the NDK's copy was tried and produced a binary that
+# webosbrew-ipk-verify rejected on all fourteen firmwares: the NDK's library carries
+# glibc-style symbol versions, so every reference came out `...@Qt_5` while the dumps
+# record bare names, and webOS 1's Qt 5.0 has no version definitions at all.
+#
+# Headers still come from the NDK, which is what find_package(Qt5) in Hermes' own
+# lib/Platform/Unicode/CMakeLists.txt is for. Only the library is swapped.
+#
+# Inside "$target" so that it is cached and restored with the build it belongs to; build.yml
+# caches hermes/build-webos and would otherwise restore a CMakeCache naming a file that no
+# longer exists. Never shipped: it exports addresses of a four-byte dummy and exists only to
+# satisfy the linker and to stamp DT_NEEDED libQt5Core.so.5 onto libhermesvm.so.
+qt_stub="$target/qt-stub"
+mkdir -p "$qt_stub"
+python3 "$here/scripts/qt-core-stub.py" \
+    --data "${WEBOS_FW_DATA_DIR:-/usr/share/webosbrew/compat-checker/data}" \
+    --cache "$qt_stub/fw" \
+    --firmware "${QT5_FLOOR_FIRMWARE:-03.40.82.01-HE_DTV_W21P_AFADATAA}" \
+    --firmware "${QT5_SECOND_FIRMWARE:-03.23.06.01-HE_DTV_WT1M_AFAAABAA}" \
+    --soname libQt5Core.so.5 --out "$qt_stub/libQt5Core.S"
+"$sdk/bin/arm-webos-linux-gnueabi-gcc" -shared -nostdlib \
+    -Wl,-soname,libQt5Core.so.5 -o "$qt_stub/libQt5Core.so.5" "$qt_stub/libQt5Core.S"
+
 cmake -S "$src" -B "$target" -G Ninja \
+    -DHERMES_QT_CORE_LIBRARY="$qt_stub/libQt5Core.so.5" \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
     -DCMAKE_BUILD_TYPE=Release \
     -DIMPORT_HOST_COMPILERS="$host/ImportHostCompilers.cmake" \
     -DHERMES_ENABLE_DEBUGGER=OFF \
-    -DHERMES_UNICODE_LITE=ON -DICU_FOUND=1 \
+    -DHERMES_UNICODE_QT=ON -DHERMES_UNICODE_LITE=OFF -DICU_FOUND=1 \
     -DJSI_DIR="$rn/ReactCommon/jsi" \
     -DHERMESVM_ALLOW_COMPRESSED_POINTERS=OFF \
     -DHERMESVM_INDIRECT_THREADING=OFF \

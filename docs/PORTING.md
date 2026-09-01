@@ -3320,6 +3320,152 @@ that share an edge each cover it partly and leave a thread of background between
 most obvious where a side meets another of its own colour, which should be seamless. The
 ring clips the growth outward, so the only thing it changes is the seam.
 
+## Unicode, and a bug that only existed where nothing looked
+
+`'é'.toUpperCase()` returned `'é'` on a television. `'ä'.localeCompare('b')` returned `1`, so
+every accented word sorted after `z`. `new Date().toLocaleDateString()` printed the string
+**`dateFormat not implemented`** where a date belonged. None of it reproduced on a desktop.
+
+Hermes reaches four functions out to a platform - `convertToCase`, `normalize`,
+`localeCompare` and `dateFormat` - and ships five implementations of them. The target build
+was configured `HERMES_UNICODE_LITE=ON`, whose `PlatformUnicodeLite.cpp` is fifty-five lines
+in which two of the four have **empty bodies** behind a `// FIXME: implement this.`, a third
+assigns that literal error string, and the fourth is a UTF-16 code-unit comparison. Only the
+ASCII fast path in Hermes' own `String.cpp` kept `toUpperCase` from being useless outright.
+
+**The interesting part is why it survived.** `scripts/build-hermes.sh` passed
+`-DHERMES_UNICODE_LITE=ON` to the *target* configure and not to the host one, so the host
+build took Hermes' default and linked the desktop's ICU. `rn-host` is the target every
+automated check in this repository runs against. It had working Unicode. The television did
+not, and nothing in the method could see the difference - an earlier audit even reported
+`toLocaleDateString('en-US')` as "a fixed format regardless of locale", which was the host
+answering with ICU while a set was answering with the error string. The fix passes
+`HERMES_UNICODE_QT` to **both** configures for exactly that reason. A divergence between the
+build that is checked and the build that ships is worth more attention than the bug it hid.
+
+### Qt, because Qt is already ICU
+
+Every release from webOS 1.2 to 11.2 ships `libQt5Core.so.5`, and all fourteen firmware dumps
+list `libicuuc` and `libicui18n` in that library's `DT_NEEDED`. The ICU tables are already
+mapped into the process. What is *not* stable is which ICU: the SONAME runs from
+`libicuuc.so.50` on webOS 1.2 to `.74` on webOS 11.2, so naming it directly would pin the
+binary to one generation of television. Qt is the same library behind a C++ ABI that has not
+moved.
+
+| Hermes | Qt |
+| --- | --- |
+| `convertToCase` | `QLocale::toUpper` / `toLower` - `QLocale()` when the caller wants the current locale, `QLocale::c()` when it does not |
+| `normalize` | `QString::normalized(NormalizationForm, UnicodeVersion)` |
+| `localeCompare` | `QString::localeAwareCompare` |
+| `dateFormat` | `QLocale::toString(QDateTime/QDate/QTime, ShortFormat)` |
+
+`patches/hermes-platform-unicode-qt.patch` carries it, in the same way and for the same
+reason as `patches/hermes-metadata-max-fields.patch`: this repository builds Hermes from
+source and ships the result as a prebuilt binary, so patching it is something a consumer
+*receives* rather than has to repeat. `libhermesvm.so` gains `DT_NEEDED libQt5Core.so.5`,
+which it never had. That was weighed and taken - the renderer *is* Qt Quick, so nothing here
+starts without Qt in any case.
+
+### Two spellings that a firmware chose
+
+**`QString::localeAwareCompare`, not `QCollator`.** `QCollator` is the class Qt documents for
+collation, and from webOS 2.2.3 onwards its constructor is `QCollator(const QLocale &)` -
+which is what the 5.15 headers here call. webOS 1's Qt 5.0 has the class in a
+pre-stabilised form whose constructor is `QCollator(const QLocale &, QCollator::Collation)`,
+and there is no overload the newer header could bind. One `libhermesvm.so` serves the whole
+fleet, so a constructor missing on two sets of fourteen is not usable on any of them. The
+static `QString::localeAwareCompare` is inline and forwards to a member exported since Qt 4 -
+and *inside* `libQt5Core` it is a thread-local `QCollator` over the default locale. webOS 1
+therefore gets the same ICU collation as everything else, with Qt constructing the collator
+on its own side of an ABI that never moved.
+
+**`QLocale::toUpper`, not `QString::toUpper`.** The same landmine as `mapCase` in
+`platform/TextSupport.cpp`, recorded above: `QString::toUpper()` is an inline call to
+`QString::toUpper_helper`, introduced in Qt 5.5 and absent from webOS 2.2.3, 3.4.0 and 3.9.2.
+The renderer works around it per character with `QChar::toUpper`, which cannot change length -
+`ß` stays `ß`. Inside a text renderer that is a fair trade. Inside
+`String.prototype.toUpperCase` it is not: the specification points at the Unicode Default Case
+Conversion, and `'ß'.toUpperCase()` must be `'SS'`. `QLocale::toUpper(const QString &)` is an
+exported out-of-line member on all fourteen dumps and does the full mapping inside the
+library, so the helper is Qt's problem rather than ours.
+
+### A stub for Hermes too, and the version tags that forced it
+
+The first working cross build linked Hermes against the NDK's real `libQt5Core.so.5.15.14`,
+because Hermes is built by `scripts/build-hermes.sh` outside the CMake project that owns the
+stubs. `webosbrew-ipk-verify` then rejected the result on **all fourteen firmwares**, which
+was a surprise until it was read closely: the NDK's library carries glibc-style symbol
+versions, so every reference came out `_ZNK7QLocale7toUpperERK7QString@Qt_5` while the dumps
+record bare names. On webOS 1, whose Qt 5.0 has no version definitions at all, that is not a
+cosmetic difference - and one of the eighteen, `QArrayData::shared_null`, is a *data*
+relocation resolved at load, so the process would not have started there.
+
+`qt5/CMakeLists.txt` already knew all of this. It strips version tags when it generates the
+application's stubs - "an unversioned reference binds to the default version on the sets that
+have one, the only form that works on both" - and it says in as many words that `Qt5::Core`
+is never linked because that would put the NDK's library on the link line. Hermes now gets
+the same treatment: `scripts/qt-core-stub.py` assembles an unversioned stub from the dumps and
+`build-hermes.sh` passes it as `HERMES_QT_CORE_LIBRARY`, so headers come from the NDK and the
+library does not. `find_package(Qt5)` survives in the Hermes patch for its include paths
+alone, exactly as in `qt5/CMakeLists.txt`.
+
+One difference from that file: it emits the **union** of the firmwares it is given, and this
+emits the **intersection**. A compat build compiles the Qt layer once per ABI and each half
+only ever runs where it was built to run, so a symbol present on one generation and not the
+other is fine there. `libhermesvm.so` is built once and shipped to every set, so nothing it
+binds may be missing anywhere - and intersecting turns that into a link error naming the
+symbol instead of a television that will not start.
+
+Eighteen Qt symbols in total, every one of them resolved against all fourteen dumps by
+running `nm` over the compiled ARM object rather than by reading headers. None encodes a
+`float` or `double` parameter and none names a type whose layout depends on `qreal`, which is
+what makes one shared copy safe in a compat build, where the Qt layer is compiled twice and
+`libhermesvm.so` is compiled once.
+
+### What is different from ICU, and what is still missing
+
+`dateFormat` asks ICU for `UDAT_MEDIUM`; `QLocale` has only Long, Short and Narrow. Short is
+used - the locale's own numeric date, which is what ECMA-402 describes as the default field
+set and what `strftime %x` prints. So `new Date(0).toLocaleDateString()` is `1/1/70` where
+ICU would give `Jan 1, 1970`: the month name is lost, and in several locales two digits of the
+year with it. Rewriting the locale's own pattern to widen the year was tried and rejected, on
+the grounds that it has to be right in every locale Qt ships and being wrong in one of them is
+worse than a short year. Hermes' own `test/hermes/date-locale.js` checks for ICU's exact
+strings and would not match under this option.
+
+None of this is `Intl`, which is still absent - see #18. `toLocaleDateString` no longer lies,
+which was the worst part of that issue, but `Intl.NumberFormat` and friends remain a separate
+decision.
+
+### The guard, and two ways it nearly failed to be one
+
+`examples/conformance/behaviour` now asserts all four functions - eight checks, taking the
+suite to 16 - and every one of them was confirmed to FAIL against a host Hermes deliberately
+rebuilt `HERMES_UNICODE_LITE=ON`. That confirmation is the point: a Unicode assertion is
+unusually easy to write in a form that cannot fail, and two such forms were hit on the way.
+
+**Metro's minifier answers the question at build time.** It evaluates `String` methods on
+string *literals* while bundling - on the build machine, with Node's ICU - and then deletes
+any branch it can decide from the result. So
+
+```js
+const upper = '\u00e9'.toUpperCase();
+if (upper !== '\u00c9') { throw new Error(...); }
+```
+
+reaches the television as the call and nothing else. The throw is gone before the bundle
+exists, and the check passes on an engine whose `convertToCase` is an empty function - which
+is exactly what happened the first time. Every comparison in the suite therefore goes through
+`harness.is()`, which lives in a different module: Metro bundles modules separately, so the
+minifier cannot see into it and the comparison happens at runtime on the device.
+
+**Qt answers the C locale without collating.** `QCollator` short-circuits `QLocale::c()` to a
+plain UTF-16 compare, which is precisely the answer `PlatformUnicodeLite` gave, so under
+`LANG=C` - a CI runner's default - the collation check cannot tell the fix from the bug.
+`test.yml` sets `LANG=en_US.UTF-8` for the behavioural job. The locale does not have to be
+generated on the machine: Qt parses the name itself and takes its data from ICU, confirmed by
+running the suite under locales absent from `locale -a`.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers

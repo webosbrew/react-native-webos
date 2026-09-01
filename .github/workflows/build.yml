@@ -81,7 +81,12 @@ jobs:
           sudo apt-get update
           # cmake for the same reason as the smoke job below: the runner image happens to
           # carry it, which is not the same as this workflow asking for it.
-          sudo apt-get install -y cmake ninja-build ccache clang
+          # qtbase5-dev is for HERMES, not for anything this job renders. Hermes'
+          # platform_unicode is Qt-backed now (see patches/hermes-platform-unicode-qt.patch),
+          # and scripts/build-hermes.sh builds a HOST Hermes before it can cross-build the
+          # target one - that host half wants the desktop's Qt headers. The cross half takes
+          # Qt from the NDK sysroot and needs nothing here.
+          sudo apt-get install -y cmake ninja-build ccache clang qtbase5-dev
           # Into the Hermes cache key below. Hermes is built with clang - the GCC build of
           # the pinned version jumps to a garbage address during VM init on armv7 - so the
           # compiler is an input to what comes out, and a runner image that bumps clang
@@ -167,7 +172,7 @@ jobs:
             hermes/src
             hermes/build-webos
             hermes/build-host
-          key: hermes-v2-${{ env.NDK_TAG }}-${{ steps.tools.outputs.clang }}-${{ hashFiles('scripts/build-hermes.sh', 'patches/hermes-*.patch', 'package-lock.json') }}
+          key: hermes-v2-${{ env.NDK_TAG }}-${{ steps.tools.outputs.clang }}-${{ hashFiles('scripts/build-hermes.sh', 'scripts/qt-core-stub.py', 'patches/hermes-*.patch', 'package-lock.json') }}
       - name: Build Hermes for armv7
         if: steps.hermes-cache.outputs.cache-hit != 'true'
         run: npm run hermes

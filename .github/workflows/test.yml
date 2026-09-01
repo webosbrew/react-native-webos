@@ -99,6 +99,14 @@ jobs:
       # run a custom QSGMaterial, and this port draws its backgrounds, shadows, gradients and
       # image effects with them - it would test a renderer nobody ships.
       LIBGL_ALWAYS_SOFTWARE: '1'
+      # A named locale, because one of the behavioural assertions is about COLLATION and a
+      # runner's default is C.UTF-8. Qt answers the C locale with a plain UTF-16 compare -
+      # the same answer the PlatformUnicodeLite stub gave - so under C that assertion cannot
+      # tell a working implementation from the bug it guards, which is the one failure mode
+      # a test must not have. Nothing needs the locale to be GENERATED on the runner: Qt
+      # parses the name and takes its collation and date data from ICU, which was confirmed
+      # by running the suite under locales absent from `locale -a`.
+      LANG: en_US.UTF-8
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -155,7 +163,7 @@ jobs:
             hermes/src
             hermes/build-webos
             hermes/build-host
-          key: hermes-v2-${{ env.NDK_TAG }}-${{ steps.tools.outputs.clang }}-${{ hashFiles('scripts/build-hermes.sh', 'patches/hermes-*.patch', 'package-lock.json') }}
+          key: hermes-v2-${{ env.NDK_TAG }}-${{ steps.tools.outputs.clang }}-${{ hashFiles('scripts/build-hermes.sh', 'scripts/qt-core-stub.py', 'patches/hermes-*.patch', 'package-lock.json') }}
           # Broad, because this job no longer runs after libs and may see a key that job
           # has not saved yet. Any hermes-v2- entry carries a usable host build.
           restore-keys: hermes-v2-
@@ -196,8 +204,9 @@ jobs:
       # other than a crash. Every other check here asks whether the app STARTS; this one
       # asks whether it WORKS, and each of its assertions stands for something that broke
       # silently once - a text input that could not be focused, a list that would not
-      # scroll, a newline that vanished. Failures are console.error, which --smoke already
-      # treats as a failed run, so there is no runner and no reporting protocol.
+      # scroll, a newline that vanished, a television whose toUpperCase did nothing.
+      # Failures are console.error, which --smoke already treats as a failed run, so there
+      # is no runner and no reporting protocol.
       #
       # --type delivers a key, because two of the assertions are about the remote reaching
       # JavaScript, and 20 seconds because the assertions wait for conditions rather than

@@ -19,6 +19,31 @@
  *   newline                  QTextLayout does not break on \n, so every literal newline
  *                            was swallowed
  *   lineHeight               read by nothing, so the prop did nothing
+ *   Unicode                  Hermes was configured HERMES_UNICODE_LITE for the television,
+ *                            and two of that file's four functions have literally empty
+ *                            bodies while a third assigns the string "dateFormat not
+ *                            implemented" - so toUpperCase, normalize, localeCompare and
+ *                            toLocaleDateString were all silently wrong on a set (issue #43)
+ *
+ * WHY A HOST RUN IS TRUSTED TO JUDGE THE TELEVISION'S UNICODE. It was not, until the fix
+ * these checks guard. `scripts/build-hermes.sh` passed -DHERMES_UNICODE_LITE=ON to the
+ * TARGET configure and not to the host one, so the host build took Hermes' default and
+ * linked the desktop's ICU. rn-host is the target every automated check in this repository
+ * runs against, this suite included: it had working Unicode while the television had none,
+ * and no check here could see the difference - which is exactly why the bug survived. The
+ * fix passes -DHERMES_UNICODE_QT=ON to BOTH configures, so desktop and set now compile the
+ * same PlatformUnicodeQt.cpp and the desktop's answers ARE the set's answers. That shared
+ * code path is the whole reason an assertion made from here means anything about a
+ * television. If the two configures ever diverge again these go back to proving nothing,
+ * and that - not a red run - is the failure mode to watch for.
+ *
+ * Their inputs are written as \u escapes deliberately. An editor or a tool that normalises
+ * this file would otherwise rewrite the very characters the NFC/NFD checks are about, and
+ * the test would quietly start asking a different question.
+ *
+ * One of them needs a REAL LOCALE. Qt short-circuits the C locale to a plain code-unit
+ * comparison, which is the same answer the lite stub gave, so a run with LANG unset or C
+ * cannot tell collation from no collation. test.yml sets LANG for that reason.
  *
  * WHY IT RUNS AT ALL: failures are console.error, and rn-host's --smoke already exits
  * non-zero when JavaScript reports an error. No runner, no protocol, no new CI plumbing.
@@ -129,6 +154,112 @@ export default function App() {
         what: 'a key from --type',
       }).then(keys => `saw ${seen.current.keys.join(',')}`),
     );
+
+    // Unicode. Nothing below renders anything - these read Hermes' platform_unicode layer
+    // directly, and each one is an answer the lite stub got wrong. \u00e9 is e-acute,
+    // \u00c9 E-acute, \u00df sharp s, \u00e4 a-umlaut, \ufb01 the fi ligature and
+    // \u0301 a combining acute.
+    //
+    // EVERY COMPARISON BELOW GOES THROUGH is(), AND THAT IS LOAD-BEARING. Metro's minifier
+    // evaluates String methods on string LITERALS while it bundles - on the build machine,
+    // with Node's ICU - and then deletes any branch it can decide from the result. So
+    //
+    //     const upper = '\u00e9'.toUpperCase();
+    //     if (upper !== '\u00c9') { throw new Error(...); }
+    //
+    // reaches the television as the call and nothing else: the throw is gone, and the check
+    // can never fail however broken the engine is. That was not hypothetical - the collation
+    // check below was written that way first and passed against a deliberately lite build.
+    // is() is imported from another module, which the minifier bundles separately and cannot
+    // see into, so a comparison made inside it is made at RUNTIME on the device. The one
+    // exception is the date check, whose operand is a Date rather than a literal and so
+    // cannot be folded; it was confirmed to fail under the lite build all the same.
+
+    // convertToCase, the locale-INDEPENDENT arm (QLocale::c()). Lite's body is empty, so it
+    // returns its input; Hermes' own ASCII fast path is why this has to use a letter that is
+    // not ASCII to reach the platform at all. Both directions, because ToUpper and ToLower
+    // are separate calls.
+    check('toUpperCase maps a letter outside ASCII', () => {
+      is('\u00e9'.toUpperCase(), '\u00c9', 'e-acute upcased');
+      return is('\u00c9'.toLowerCase(), '\u00e9', 'E-acute downcased');
+    });
+
+    // The reason the implementation calls QLocale::toUpper rather than QString::toUpper:
+    // this port's renderer maps case per character (platform/TextSupport.cpp mapCase), which
+    // cannot change a string's length, and String.prototype.toUpperCase requires that it can.
+    // A per-character implementation passes the check above and fails this one.
+    check('toUpperCase can change a string length', () =>
+      is('\u00df'.toUpperCase(), 'SS', 'sharp s upcased'),
+    );
+
+    // convertToCase's other arm, useCurrentLocale = true (QLocale() rather than QLocale::c()).
+    // A different call into Qt, so a different thing that can be missing.
+    check('toLocaleUpperCase takes the locale-sensitive path', () =>
+      is('\u00e9'.toLocaleUpperCase(), '\u00c9', 'e-acute upcased for the locale'),
+    );
+
+    // normalize, whose lite body is also empty. Two forms, because they are opposite
+    // directions through the same function: NFKC folds a compatibility ligature to two
+    // ordinary letters...
+    check('normalize NFKC folds a compatibility ligature', () =>
+      is('\ufb01'.normalize('NFKC'), 'fi', 'fi-ligature under NFKC'),
+    );
+
+    // ...and NFD splits one composed letter into a base and a combining mark, which NFC then
+    // puts back. An implementation that returns its input passes neither.
+    check('normalize NFD decomposes and NFC recomposes', () => {
+      const d = '\u00e9'.normalize('NFD');
+      is(d.length, 2, 'e-acute under NFD, in code units');
+      is(d.charCodeAt(1), 0x0301, 'the combining mark NFD produced');
+      return is(d.normalize('NFC'), '\u00e9', 'NFD then NFC');
+    });
+
+    // localeCompare. Lite compares UTF-16 code units, which puts a-umlaut (U+00E4) after
+    // every ASCII letter - so every accented word sorted after 'z'.
+    //
+    // Through is() and not a hand-written `if`, for the reason in the note above. Written as
+    // `const order = '\u00e4'.localeCompare('b'); if (order !== -1) throw ...` this check
+    // passed under the lite build, because the minifier had already deleted the throw.
+    check('localeCompare collates rather than comparing code units', () =>
+      is(
+        '\u00e4'.localeCompare('b'),
+        -1,
+        'a-umlaut against b (1 is the code-unit answer, and also the C locale\'s)',
+      ),
+    );
+
+    // The same fault as a user would meet it. A pairwise compare can be right by accident;
+    // an ordering cannot. Plain .sort() gives banana,zebra,apfel here, so this also proves
+    // the comparator did the work.
+    check('a sort by localeCompare puts an accent in the alphabet', () =>
+      is(
+        ['zebra', '\u00e4pfel', 'banana'].sort((a, b) => a.localeCompare(b)).join(','),
+        '\u00e4pfel,banana,zebra',
+        'collated order',
+      ),
+    );
+
+    // dateFormat, which under lite writes the literal "dateFormat not implemented" WITH A
+    // TRAILING NUL - so a plain !== against that text passes while the bug is present, and
+    // the substring search below is not fastidiousness. Neither the exact string nor a
+    // locale's date pattern is asserted, because both differ by locale (en_US 5/17/24, C
+    // 17 May 2024, ja 2024/05/17): what every locale must contain is the day and the year,
+    // and what no fixed string can do is differ between two dates. Noon UTC so that the
+    // calendar day is the same in every timezone a build machine is plausibly in.
+    check('toLocaleDateString formats the date it was given', () => {
+      const may = new Date(Date.UTC(2024, 4, 17, 12)).toLocaleDateString();
+      const nov = new Date(Date.UTC(1999, 10, 3, 12)).toLocaleDateString();
+      if (may.indexOf('not implemented') !== -1) {
+        throw new Error(`platform_unicode is the stub: toLocaleDateString said "${may}"`);
+      }
+      if (may.indexOf('17') === -1 || may.indexOf('24') === -1) {
+        throw new Error(`17 May 2024 rendered as "${may}", with no day or year in it`);
+      }
+      if (may === nov) {
+        throw new Error(`two different dates both rendered as "${may}"`);
+      }
+      return `${may} / ${nov}`;
+    });
 
     setStarted(true);
     report();

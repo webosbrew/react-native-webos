@@ -1,0 +1,466 @@
+Implement platform_unicode with Qt, so that a television's Unicode is not a stub.
+
+Hermes' target build here was configured HERMES_UNICODE_LITE=ON, and PlatformUnicodeLite.cpp
+is fifty-five lines of which two functions have literally empty bodies:
+
+    void convertToCase(..., CaseConversion, bool) {
+      // FIXME: implement this.
+    }
+    void normalize(llvh::SmallVectorImpl<char16_t> &, NormalizationForm) {
+      // FIXME: implement this.
+    }
+
+a third assigns the literal string "dateFormat not implemented", and localeCompare is a
+UTF-16 code-unit comparison. So on a set 'é'.toUpperCase() returned 'é', 'ﬁ'.normalize('NFKC')
+returned 'ﬁ', 'ä'.localeCompare('b') returned 1 - every accented word sorting after 'z' - and
+new Date().toLocaleDateString() printed the error text where a date belonged. Only the ASCII
+fast path in lib/VM/JSLib/String.cpp saved toUpperCase from being useless outright.
+
+None of it reproduced on a development machine, and that is the part worth recording. The
+host build got Hermes' default and linked the desktop's ICU, so rn-host - the target every
+automated check in this repository runs against - had working Unicode while the television
+did not. scripts/build-hermes.sh now passes HERMES_UNICODE_QT to BOTH configures for that
+reason: the hole was in the method as much as in the code, and a fix that leaves the two
+halves disagreeing leaves the hole.
+
+Qt is the implementation because Qt is already there. libQt5Core.so.5 ships on every webOS
+release from 1.2 to 11, and all fourteen firmware dumps under
+/usr/share/webosbrew/compat-checker/data list libicuuc and libicui18n in its DT_NEEDED - so
+the ICU tables are already mapped into the process, at a SONAME that runs from .50 on webOS
+1.2 to .74 on webOS 11.2. Linking ICU directly would pin the binary to one generation of
+television; going through Qt reaches the same library through a C++ ABI that has not moved.
+
+libhermesvm.so gains DT_NEEDED libQt5Core.so.5 from this, which it did not have before. That
+is deliberate and was weighed: this runtime cannot start without Qt in any case, since the
+renderer is Qt Quick. Compare patches/hermes-metadata-max-fields.patch - patching Hermes is
+legitimate here in a way that patching react-native is not, because this repository builds
+Hermes from source and ships the result as a prebuilt binary, so a consumer receives the fix
+rather than needing the patch.
+
+Every Qt call in PlatformUnicodeQt.cpp was chosen by resolving its mangled name against all
+fourteen dumps, and the file records why beside each one. The two that shaped the design:
+
+  * QString::localeAwareCompare rather than QCollator. QCollator is what Qt documents for
+    collation, but webOS 1's Qt 5.0 has it in a pre-stabilised form whose constructor is
+    QCollator(const QLocale &, QCollator::Collation) - the QCollator(const QLocale &) that
+    the 5.15 headers call arrived in 5.2. One binary serves the whole fleet, so a
+    constructor missing on two sets of fourteen is not usable at all. localeAwareCompare's
+    static form is inline and forwards to an exported member present since Qt 4, and inside
+    libQt5Core it *is* a QCollator over the default locale - so webOS 1 gets the same ICU
+    collation as everything else, with Qt constructing the collator on its own side of an
+    ABI that never moved.
+
+  * QLocale::toUpper rather than QString::toUpper. Against the 5.15 headers QString::toUpper()
+    is an inline call to QString::toUpper_helper, a static member introduced in Qt 5.5 that
+    webOS 2.2.3, 3.4.0 and 3.9.2 do not export - see docs/PORTING.md and the mapCase() note
+    in platform/TextSupport.cpp. QLocale::toUpper(const QString &) is an exported out-of-line
+    member on all fourteen, and unlike mapCase()'s per-character workaround it can change
+    length, which String.prototype.toUpperCase requires: 'ß' must become 'SS'.
+
+HERMES_QT_CORE_LIBRARY is the other half of the compatibility story, and it exists because
+the obvious build was wrong. Linking the NDK's real libQt5Core.so.5.15.14 produced a
+libhermesvm.so that webosbrew-ipk-verify rejected on ALL FOURTEEN firmwares: that library
+carries glibc-style symbol versions, so every reference came out
+`_ZNK7QLocale7toUpperERK7QString@Qt_5` while the dumps record bare names - and on webOS 1,
+whose Qt 5.0 has no version definitions at all, the versioned reference genuinely is not
+what the library exports. One of the eighteen, QArrayData::shared_null, is a data
+relocation resolved at load, so that binary would not have started there. qt5/CMakeLists.txt
+already knew: it strips the tags when it generates the application's stubs, because "an
+unversioned reference binds to the default version on the sets that have one - the only form
+that works on both", and it never links Qt5::Core for the same reason. So the target build
+takes Qt's HEADERS from the NDK and its LIBRARY from a stub that scripts/build-hermes.sh
+assembles out of the dumps, which is also what turns linking into the compatibility check.
+A host build leaves the variable unset and links the machine's own Qt, which is a real,
+versioned library, and that is correct there.
+
+The compat build is safe with one shared copy of this. It compiles the Qt layer twice, for
+qreal=float and qreal=double, and seals the halves apart; libhermesvm.so is built once for
+both. The eighteen Qt symbols this object binds encode no float or double parameter and no
+type whose layout depends on qreal - QString, QChar, QLocale, QDate, QTime, QDateTime and
+QArrayData only. That was read off the compiled ARM object with nm, not assumed.
+
+Known difference from the ICU implementation, and the reason lit's test/hermes/date-locale.js
+would not match under this option: ICU is asked for UDAT_MEDIUM ("Dec 31, 1969"), and QLocale
+has no medium - only Long, Short and Narrow. Short is used, which gives the locale's own
+numeric date ("12/31/69"), matching what ECMA-402 describes as the default field set and what
+strftime %x prints. The month name and, in several locales, two digits of the year are lost;
+rewriting the locale's own pattern to widen the year was tried and rejected as a thing that
+has to be right in every locale Qt ships.
+
+Verified end to end by building the host Hermes with HERMES_UNICODE_QT=ON - the same source
+the television compiles - and running the assertions through the real VM: 'é'.toUpperCase()
+=== 'É', 'ß'.toUpperCase() === 'SS', 'ﬁ'.normalize('NFKC') === 'fi', 'ä'.localeCompare('b')
+=== -1, ['zebra','äpfel','banana'] collating as äpfel,banana,zebra, and toLocaleDateString
+varying with both the date and the locale. The same build with HERMES_UNICODE_LITE instead
+fails all of them, which is what says the assertions are sensitive to the thing they claim
+to test.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3479d8c..3236ead 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -228,6 +228,16 @@ set(HERMES_USE_STATIC_ICU OFF CACHE BOOL
+ set(HERMES_UNICODE_LITE OFF CACHE BOOL
+   "Enable to use internal no-op unicode functionality instead of relying on underlying system libraries")
+ 
++# react-native-webos: platform_unicode through Qt, which is ICU wearing a stable C++ ABI.
++# UNICODE_LITE's convertToCase and normalize have empty bodies and its dateFormat returns
++# an error string, and a television took that path while the desktop linked real ICU - so
++# three ordinary String and Date methods were silently wrong on a set and correct in every
++# check. Takes precedence over HERMES_UNICODE_LITE when both are set, because a cache from
++# before this option existed still has LITE on. See webosbrew/react-native-webos#43 and
++# lib/Platform/Unicode/PlatformUnicodeQt.cpp.
++set(HERMES_UNICODE_QT OFF CACHE BOOL
++  "Implement platform_unicode with Qt (QLocale, QString, QDateTime) instead of ICU. Adds a link dependency on Qt5Core.")
++
+ set(HERMES_CHECK_NATIVE_STACK ON CACHE BOOL
+   "Check the native stack for stack overflow")
+ 
+@@ -319,7 +329,11 @@ endif()
+ # Static Hermes, but needs to behave differently in each case.
+ add_definitions(-DSTATIC_HERMES)
+ 
+-if (HERMES_UNICODE_LITE)
++# HERMES_UNICODE_QT sets HERMES_PLATFORM_UNICODE on the one target that reads it, in
++# lib/Platform/Unicode/CMakeLists.txt, rather than here - only the five implementation
++# sources test the macro, and a directory-wide add_definitions makes toggling it recompile
++# the entire engine. The guard is what stops LITE defining it to something else underneath.
++if (HERMES_UNICODE_LITE AND NOT HERMES_UNICODE_QT)
+   add_definitions(-DHERMES_PLATFORM_UNICODE=HERMES_PLATFORM_UNICODE_LITE)
+ endif()
+ 
+@@ -587,8 +601,9 @@ endif()
+ # to analyze the source code of the project.
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ 
+-# Don't need ICU on Apple, Emscripten, and Android.
+-if (APPLE OR EMSCRIPTEN OR HERMES_IS_ANDROID OR HERMES_UNICODE_LITE)
++# Don't need ICU on Apple, Emscripten, and Android - nor with HERMES_UNICODE_QT, which
++# reaches the ICU that Qt already links rather than one of its own.
++if (APPLE OR EMSCRIPTEN OR HERMES_IS_ANDROID OR HERMES_UNICODE_LITE OR HERMES_UNICODE_QT)
+   set(ICU_FOUND 1)
+ endif()
+ 
+diff --git a/include/hermes/Platform/Unicode/PlatformUnicode.h b/include/hermes/Platform/Unicode/PlatformUnicode.h
+index cc88736..3d3332c 100644
+--- a/include/hermes/Platform/Unicode/PlatformUnicode.h
++++ b/include/hermes/Platform/Unicode/PlatformUnicode.h
+@@ -17,6 +17,10 @@
+ #define HERMES_PLATFORM_UNICODE_ICU 3
+ #define HERMES_PLATFORM_UNICODE_EMSCRIPTEN 4
+ #define HERMES_PLATFORM_UNICODE_LITE 5
++/// react-native-webos: Qt, which on webOS is the ICU that libQt5Core already links.
++/// Never selected by default - lib/Platform/Unicode/CMakeLists.txt defines this only when
++/// HERMES_UNICODE_QT is on, because it puts a Qt5Core dependency on the engine.
++#define HERMES_PLATFORM_UNICODE_QT 6
+ 
+ #ifndef HERMES_PLATFORM_UNICODE
+ #if defined(__ANDROID__)
+diff --git a/lib/Platform/Unicode/CMakeLists.txt b/lib/Platform/Unicode/CMakeLists.txt
+index dda0e7d..043d6fd 100644
+--- a/lib/Platform/Unicode/CMakeLists.txt
++++ b/lib/Platform/Unicode/CMakeLists.txt
+@@ -8,13 +8,52 @@ set(source_files
+    PlatformUnicodeCF.cpp
+    PlatformUnicodeICU.cpp
+    PlatformUnicodeLite.cpp
++   PlatformUnicodeQt.cpp
+    PlatformUnicodeEmscripten.cpp
+    CharacterProperties.cpp
+ )
+ 
+ add_hermes_library(hermesPlatformUnicode ${source_files})
+ 
+-if(HERMES_UNICODE_LITE)
++# react-native-webos: Qt-backed platform_unicode. See PlatformUnicodeQt.cpp for why, and
++# webosbrew/react-native-webos#43 for what was broken without it.
++#
++# The macro is set here rather than by add_definitions() at the top level, because these
++# five sources are the only ones that read it and a global definition makes toggling the
++# option rebuild the whole engine.
++#
++# Qt5::Core is linked onto the _obj library exactly as hermes_link_icu() below links ICU:
++# add_hermes_library gives hermesPlatformUnicode (the static library) that object library
++# as a PUBLIC dependency, lib/CMakeLists.txt gives hermesvm_a the same, and the usage
++# requirement carries -lQt5Core through to the libhermesvm.so and libhermesvmlean.so link
++# lines. That is where the new DT_NEEDED libQt5Core.so.5 comes from.
++#
++# HERMES_QT_CORE_LIBRARY is how the webOS cross build says "the headers from here, the
++# library from over there". Its value is an unversioned stub assembled from LG's firmware
++# symbol dumps, so that linking is the compatibility check and no reference carries a
++# glibc-style @Qt_5 version tag the sets do not all have. scripts/build-hermes.sh builds
++# it; scripts/qt-core-stub.py explains what goes wrong without it. Unset - a host build -
++# links the machine's own Qt, which is a real one and versioned, and that is correct there.
++if(HERMES_UNICODE_QT)
++  # For the include paths and nothing else when a stub is supplied, exactly as
++  # qt5/CMakeLists.txt uses it.
++  find_package(Qt5 REQUIRED COMPONENTS Core)
++  target_compile_definitions(hermesPlatformUnicode_obj PRIVATE
++    HERMES_PLATFORM_UNICODE=HERMES_PLATFORM_UNICODE_QT)
++  if(HERMES_QT_CORE_LIBRARY)
++    target_include_directories(hermesPlatformUnicode_obj SYSTEM PRIVATE ${Qt5Core_INCLUDE_DIRS})
++    target_link_libraries(hermesPlatformUnicode_obj ${HERMES_QT_CORE_LIBRARY})
++    message(STATUS "platform_unicode: Qt ${Qt5Core_VERSION} headers, "
++      "linking ${HERMES_QT_CORE_LIBRARY}")
++  else()
++    target_link_libraries(hermesPlatformUnicode_obj Qt5::Core)
++    message(STATUS "platform_unicode: Qt ${Qt5Core_VERSION}")
++  endif()
++endif()
++
++if(HERMES_UNICODE_QT)
++  # nothing: Qt brings its own ICU and the block below must not run
++elseif(HERMES_UNICODE_LITE)
+   # nothing
+ elseif(HERMES_IS_ANDROID)
+   target_link_libraries(hermesPlatformUnicode_obj fbjni::fbjni)
+diff --git a/lib/Platform/Unicode/PlatformUnicodeQt.cpp b/lib/Platform/Unicode/PlatformUnicodeQt.cpp
+new file mode 100644
+index 0000000..1d2c20e
+--- /dev/null
++++ b/lib/Platform/Unicode/PlatformUnicodeQt.cpp
+@@ -0,0 +1,244 @@
++/*
++ * Copyright (c) Meta Platforms, Inc. and affiliates.
++ *
++ * This source code is licensed under the MIT license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++/*
++ * platform_unicode, backed by Qt - which on a television means backed by ICU.
++ *
++ * Added by react-native-webos. Upstream ships four implementations of this interface -
++ * Java, CoreFoundation, ICU and Emscripten - plus PlatformUnicodeLite next door, whose
++ * convertToCase() and normalize() have EMPTY BODIES and whose dateFormat() assigns the
++ * literal string "dateFormat not implemented". A webOS build was taking the lite path, so
++ * on a set 'e-acute'.toUpperCase() came back unchanged, 'a-umlaut'.localeCompare('b')
++ * answered 1, and toLocaleDateString() printed the error text as if it were a date. None
++ * of that reproduced on a development desktop, because the host build of Hermes had
++ * HERMES_UNICODE_LITE off and linked the machine's own ICU. See
++ * webosbrew/react-native-webos#43.
++ *
++ * WHY QT AND NOT ICU DIRECTLY. Every webOS release from 1.2 to 11 ships libQt5Core, and
++ * every one of the fourteen firmware dumps under /usr/share/webosbrew/compat-checker/data
++ * lists libicuuc and libicui18n in that library's DT_NEEDED - so ICU is already loaded in
++ * the process, but only Qt's copy of it, at a SONAME version that runs from libicuuc.so.50
++ * on webOS 1.2 to .74 on webOS 11.2. Naming libicuuc.so.NN ourselves would pin the binary
++ * to one generation of set; going through Qt reaches the same library through a stable
++ * C++ ABI. The host desktop's Qt is ICU-backed for the same reason, so the two agree.
++ *
++ * WHY IT IS ACCEPTABLE FOR THE VM TO NEED QT. libhermesvm.so had no Qt dependency before
++ * this and gains DT_NEEDED libQt5Core.so.5 from it. That was weighed and accepted: this
++ * runtime cannot start without Qt in any case - the renderer IS Qt Quick - and the whole
++ * fleet ships libQt5Core.so.5. The alternative that was written and then discarded was an
++ * installable table of function pointers in the style of platform/TextMeasure.h, so that
++ * the Qt code could live in this repository's own platform layer. It works, but it buys
++ * nothing here: the indirection exists in TextMeasure's case because a COMPAT build
++ * compiles the Qt layer twice against two ABIs and neither copy may be the one the neutral
++ * side binds. That argument does not apply to anything below - see the next paragraph.
++ *
++ * WHY ONE COPY IS SAFE IN A COMPAT BUILD. A compat binary carries two Qt halves, compiled
++ * against qreal=float (webOS 1, Qt 5.0) and qreal=double (everything since), sealed apart
++ * because sizeof(QRectF) differs between them. libhermesvm.so is built ONCE and shared by
++ * both halves, so it may only touch Qt types whose layout and whose signatures are the
++ * same either way. QString, QChar, QLocale, QDate, QTime and QDateTime carry no qreal
++ * anywhere in the API used here, and none of the mangled names this file binds encodes a
++ * float or a double parameter. That was checked against the built object, not assumed.
++ *
++ * WHY EVERY CALL BELOW IS SPELLED THE WAY IT IS. This compiles against the NDK's Qt
++ * 5.15.14 headers and runs against firmware Qt from 5.0.0 to 5.12.12, so an API that
++ * became an inline wrapper around a newer private helper after 5.0 links here and is
++ * missing there. Each choice below was made by resolving the mangled symbol against all
++ * fourteen dumps; the rejected spellings are recorded beside the ones that survived.
++ */
++
++#include "hermes/Platform/Unicode/PlatformUnicode.h"
++
++#if HERMES_PLATFORM_UNICODE == HERMES_PLATFORM_UNICODE_QT
++
++#include <QtCore/QDateTime>
++#include <QtCore/QLocale>
++#include <QtCore/QString>
++
++namespace hermes {
++namespace platform_unicode {
++
++namespace {
++
++/// The engine's UTF-16 as a QString.
++///
++/// QString::fromUtf16(const char16_t *, int) is inline in the 5.15 header and forwards to
++/// fromUtf16(const ushort *, int), which every dump exports. Taking the length explicitly
++/// rather than letting it stop at a NUL matters: a JavaScript string may contain U+0000,
++/// and ArrayRef already knows how long it is.
++///
++/// An empty ArrayRef may have a null data() pointer; QString::fromUtf16 documents a null
++/// argument as producing a null QString, which converts back to an empty result.
++QString toQString(llvh::ArrayRef<char16_t> chars) {
++  return QString::fromUtf16(chars.data(), static_cast<int>(chars.size()));
++}
++
++QString toQString(const llvh::SmallVectorImpl<char16_t> &chars) {
++  return toQString(llvh::ArrayRef<char16_t>(chars.data(), chars.size()));
++}
++
++/// Replace \p buf with \p text, which may be a different length - case conversion and
++/// normalization both change length, which is why the interface passes a growable buffer
++/// rather than converting in place.
++///
++/// QString::utf16() is used rather than constData() because it is an exported member on
++/// every dump, whereas constData() is inline and reaches into QString's private d-pointer.
++/// Both would work - this port already depends on QString's layout being stable across
++/// these Qt versions - but binding a symbol is the cheaper assumption of the two. QChar
++/// and char16_t are the same sixteen bits either way.
++void assign(llvh::SmallVectorImpl<char16_t> &buf, const QString &text) {
++  const auto *begin = reinterpret_cast<const char16_t *>(text.utf16());
++  buf.assign(begin, begin + text.length());
++}
++
++} // namespace
++
++/// String.prototype.localeCompare.
++///
++/// QString::localeAwareCompare, NOT QCollator, and that is the one decision here that was
++/// forced by a firmware. QCollator is the API Qt documents for this, and on webOS 2.2.3
++/// and later its constructor is QCollator(const QLocale &) - the symbol the 5.15 header
++/// calls. webOS 1.2.0 and 1.4.0 ship Qt 5.0, where the class had not been stabilised: its
++/// constructor is QCollator(const QLocale &, QCollator::Collation), and there is no
++/// overload this header could bind. libhermesvm.so is one binary for the whole fleet, so a
++/// constructor that exists on twelve sets of fourteen is not usable at all.
++///
++/// localeAwareCompare sidesteps it. The static two-argument form is inline and forwards to
++/// QString::localeAwareCompare(const QString &) const, which every dump exports, and whose
++/// implementation inside libQt5Core is a thread-local QCollator over the default locale
++/// when Qt is built with ICU - which, per the DT_NEEDED check above, it is on all fourteen.
++/// So webOS 1 gets the same ICU collation as everything else, by letting Qt construct the
++/// collator on the far side of an ABI that has been stable since Qt 4.
++///
++/// Qt returns "negative, zero or positive"; the interface wants exactly -1, 0 or 1.
++int localeCompare(
++    llvh::ArrayRef<char16_t> left,
++    llvh::ArrayRef<char16_t> right) {
++  const int order =
++      QString::localeAwareCompare(toQString(left), toQString(right));
++  if (order < 0) {
++    return -1;
++  }
++  return order > 0 ? 1 : 0;
++}
++
++/// Date.prototype.toLocaleDateString / toLocaleTimeString / toLocaleString.
++///
++/// QDateTime::fromMSecsSinceEpoch(qint64) with no Qt::TimeSpec is deliberate twice over:
++/// it is the overload every dump exports, including webOS 1 - the (qint64, Qt::TimeSpec,
++/// int) and (qint64, const QTimeZone &) forms both arrived in Qt 5.2 and are absent from
++/// 1.2.0 and 1.4.0 - and its default spec is Qt::LocalTime, which is what these three
++/// JavaScript methods are specified to print. QTimeZone is not touched at all; it does not
++/// exist on webOS 1.
++///
++/// FORMAT. The ICU implementation next door asks for UDAT_MEDIUM, which has no equivalent
++/// in Qt: QLocale offers Long, Short and Narrow, and there is nothing in between. Short is
++/// the choice. Long spells the weekday out - "Tuesday, September 2, 2025" - which is not
++/// what any engine prints for toLocaleDateString and is far too wide for a television.
++/// Short is the locale's own numeric date, which is both what ECMA-402 describes as the
++/// default (year, month and day, all numeric) and what strftime %x gives; it moves with
++/// the locale, which is the property that was actually missing. What is lost against ICU
++/// is the month name and, in several locales, two digits of the year - en_US short is
++/// M/d/yy, so 1969 prints as 69. Rewriting the locale's pattern to widen the year was
++/// tried and rejected: it means editing a format string this code did not author,
++/// correctly, in every locale Qt ships, and getting that wrong in one of them is worse
++/// than a short year.
++void dateFormat(
++    double unixtimeMs,
++    bool formatDate,
++    bool formatTime,
++    llvh::SmallVectorImpl<char16_t> &buf) {
++  const QDateTime when =
++      QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(unixtimeMs));
++  // Default-constructed: the process's default locale, which Qt initialises from the
++  // system and which QCoreApplication keeps up to date. Not QLocale::system() directly,
++  // so that an application calling QLocale::setDefault() is obeyed.
++  const QLocale locale;
++
++  QString text;
++  if (formatDate && formatTime) {
++    text = locale.toString(when, QLocale::ShortFormat);
++  } else if (formatDate) {
++    text = locale.toString(when.date(), QLocale::ShortFormat);
++  } else if (formatTime) {
++    text = locale.toString(when.time(), QLocale::ShortFormat);
++  }
++  assign(buf, text);
++}
++
++/// String.prototype.toUpperCase / toLowerCase, and their toLocale* siblings.
++///
++/// NEVER QString::toUpper(). Against the 5.15 headers that is an inline call to
++/// QString::toUpper_helper(const QString &), a static member introduced in Qt 5.5 that no
++/// firmware here exports - webOS 2.2.3, 3.4.0 and 3.9.2 are the sets where it bites, and
++/// docs/PORTING.md records the first time it did. platform/TextSupport.cpp's mapCase()
++/// exists for exactly this reason and works around it per character with QChar::toUpper.
++///
++/// This file does NOT use that workaround, and the difference is worth stating because the
++/// two look like they should agree. mapCase() maps one QChar at a time, so a mapping that
++/// changes length cannot happen: U+00DF stays a single sharp s where the correct uppercase
++/// is "SS", and a non-BMP character is two surrogates neither of which is a letter, so it
++/// is left alone. Inside a text renderer that is a fair trade - it is wrong only for text
++/// the television's fonts largely cannot draw. Inside String.prototype.toUpperCase it is
++/// not: the specification points at the Unicode Default Case Conversion, length changes
++/// and all, and an engine that quietly disagrees with it is the very bug this file exists
++/// to fix.
++///
++/// QLocale::toUpper(const QString &) is the way out. It is an exported out-of-line member
++/// on all fourteen dumps - no helper, no inline - and its implementation inside libQt5Core
++/// calls ICU when Qt has it and falls back to QString::toUpper() when it does not. Either
++/// path is a full case mapping, and both happen on the far side of the library boundary,
++/// so toUpper_helper is Qt's problem rather than ours.
++///
++/// The locale-independent path uses QLocale::c(), which is inline and constructs
++/// QLocale(QLocale::C) through QLocale(Language, Country) - exported everywhere. Verified
++/// on Qt 5.15 with ICU 72: QLocale::c().toUpper() maps the sharp s to "SS" and leaves 'i'
++/// as 'I', while the Turkish locale gives 'I with dot above' - which is exactly the split
++/// between toUpperCase and toLocaleUpperCase that the specification asks for.
++void convertToCase(
++    llvh::SmallVectorImpl<char16_t> &buf,
++    CaseConversion targetCase,
++    bool useCurrentLocale) {
++  const QLocale locale = useCurrentLocale ? QLocale() : QLocale::c();
++  const QString text = toQString(buf);
++  assign(
++      buf,
++      targetCase == CaseConversion::ToUpper ? locale.toUpper(text)
++                                            : locale.toLower(text));
++}
++
++/// String.prototype.normalize.
++///
++/// QString::normalized(NormalizationForm, QChar::UnicodeVersion) is one exported symbol on
++/// all fourteen dumps; the header declares a single function with a defaulted version
++/// argument, so writing the one-argument call still binds the two-argument symbol. The
++/// default, QChar::Unicode_Unassigned, means "whatever Unicode version this Qt knows",
++/// which is the right answer for a normalizer - the alternative is pinning the fleet to
++/// the oldest set's tables.
++void normalize(llvh::SmallVectorImpl<char16_t> &buf, NormalizationForm form) {
++  QString::NormalizationForm qtForm = QString::NormalizationForm_C;
++  switch (form) {
++    case NormalizationForm::C:
++      qtForm = QString::NormalizationForm_C;
++      break;
++    case NormalizationForm::D:
++      qtForm = QString::NormalizationForm_D;
++      break;
++    case NormalizationForm::KC:
++      qtForm = QString::NormalizationForm_KC;
++      break;
++    case NormalizationForm::KD:
++      qtForm = QString::NormalizationForm_KD;
++      break;
++  }
++  assign(buf, toQString(buf).normalized(qtForm));
++}
++
++} // namespace platform_unicode
++} // namespace hermes
++
++#endif // HERMES_PLATFORM_UNICODE_QT
