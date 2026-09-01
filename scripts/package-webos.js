@@ -382,7 +382,19 @@ function packageApp(argv) {
         }
 
         fs.mkdirSync(outDir, {recursive: true});
-        run('ares-package', [stage, '-o', outDir, '--force-arch', 'arm']);
+        // SOURCE_DATE_EPOCH is handed to ares-package rather than only used by the restamp
+        // below. Newer ares-package HONOURS it - measured: with it set, two runs two seconds
+        // apart produce an identical SHA-256; without it they differ - so where the tool
+        // supports it the ipk is already deterministic when it lands, and restampIpk rewrites
+        // the same values it finds, which costs nothing and changes nothing.
+        //
+        // The restamp is not redundant yet. That support is unreleased at the time of writing
+        // (v0.7.0, 2026-09-01, does not carry it), so anyone on a released ares-package still
+        // needs it, and so does CI. Drop restampIpk when a release carries the support and the
+        // consumer path can rely on it - not before, because the failure mode is silent: the
+        // package still builds, it just stops being reproducible.
+        run('ares-package', [stage, '-o', outDir, '--force-arch', 'arm'],
+            {env: {...process.env, SOURCE_DATE_EPOCH: String(SOURCE_DATE_EPOCH)}});
 
         const ipk = path.join(outDir, `${id}_${version}_arm.ipk`);
         if (fs.existsSync(ipk)) {
