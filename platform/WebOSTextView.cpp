@@ -203,7 +203,7 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
     // never sets textShadow pays nothing.
     if (textShadowColor_.alpha() > 0) {
         if (shadowNode_ == nullptr) {
-            shadowNode_ = new QSGGeometryNode();
+            shadowNode_ = new WebOSTextShadowNode();
             auto *geometry = new QSGGeometry(maskedAttributes(), 4);
             geometry->setDrawingMode(QSGGeometry::DrawTriangleStrip);
             shadowNode_->setGeometry(geometry);
@@ -222,16 +222,26 @@ QSGNode *WebOSTextView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *d
         if (!shadowImageForUpload_.isNull()) {
             shadowMaterial_->setOwnedTexture(
                     window()->createTextureFromImage(shadowImageForUpload_));
-            shadowMaterial_->setTexture(shadowMaterial_->ownedTexture());
-            shadowBlur_.invalidate();
+            shadowNode_->blur.invalidate();
             shadowImageForUpload_ = QImage();
         }
-        if (shadowMaterial_->ownedTexture() != nullptr && textShadowRadius_ > 0) {
-            if (QSGTexture *blurred = shadowBlur_.apply(window(), shadowMaterial_->ownedTexture(),
-                                                        textShadowRadius_)) {
-                shadowMaterial_->setTexture(blurred);
-            }
+        // Unconditionally, radius or no radius - that is issue #48. apply() releases its
+        // framebuffers itself when the radius reaches zero (WebOSBlurPass.cpp:186-190), and
+        // guarding the CALL on the radius is what made that path unreachable: a shadow
+        // animated from radius 14 down to 0 simply stopped calling apply(), and two RGBA
+        // render targets stayed allocated for the life of the node. Letting the zero
+        // through is also what puts the material back on the unblurred texture; the old
+        // shape left setTexture() pointing at a stale blur result on the way down.
+        //
+        // Borrowed, and safe to borrow: the pass hangs off the node (see
+        // WebOSTextShadowNode), so its result and the framebuffer behind it live exactly as
+        // long as the node that draws them.
+        QSGTexture *drawn = shadowMaterial_->ownedTexture();
+        if (QSGTexture *blurred =
+                    shadowNode_->blur.apply(window(), drawn, textShadowRadius_)) {
+            drawn = blurred;
         }
+        shadowMaterial_->setTexture(drawn);
         shadowMaterial_->setColorFilter(colorFilter());
         RoundedRect shadowAncestor;
         shadowMaterial_->setClip(effectiveClip(shadowAncestor), shadowAncestor);

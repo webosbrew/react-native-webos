@@ -30,6 +30,30 @@
 
 namespace facebook::react::webos {
 
+// The shadow's geometry node, with the blur pass hanging off it.
+//
+// The same rule, and for the same reason, as WebOSImageNode in WebOSImageView.h:43 -
+// everything a node draws must outlive that node. The blur pass held this ONE step higher,
+// as a member of the QQuickItem, is what issue #44 was: MountingManager.cpp:325 deletes the
+// item on the GUI thread, taking the pass and its framebuffers with it, while the shadow
+// node and the material that borrows the pass's result are deleted later, by the scene
+// graph, on the render thread. In between, the renderer bound a QSGTexture wrapping an FBO
+// that no longer existed - SIGSEGV at WebOSImageMaterial.cpp:183, inside
+// QSGBatchRenderer::Renderer::renderMergedBatch, reached within the first generation of a
+// probe that remounts twelve shadowed labels every 150ms.
+//
+// Owning the pass here puts all of it on one clock. The scene graph deletes this node on
+// the render thread with the context current, which is what QOpenGLFramebufferObject and
+// QOpenGLShaderProgram need to be destroyed against - so the same move also ends the
+// FBO-destroyed-without-a-context leak, which cost two driver textures on every unmount and
+// is worse on a television than on the desktop host. And because the pass's cache
+// (sourceTexture_, result_) now dies with the node, a node rebuild can no longer leave a
+// result behind that describes a texture the rebuild threw away.
+class WebOSTextShadowNode : public QSGGeometryNode {
+public:
+    WebOSBlurPass blur;
+};
+
 // Derives from WebOSView because a <Text> is a box that happens to contain glyphs: it has
 // layout, opacity and a background colour like any other view. The base class draws the
 // box; this adds the glyphs on top, as a child node.
@@ -86,9 +110,11 @@ private:
     // The shadow reaches OUTSIDE the item: an offset of 2 with a radius of 12 lands twelve
     // pixels past every edge, and a texture the size of the item would cut it off square.
     // Hence a padded image and a node whose geometry is the padded rectangle.
-    QSGGeometryNode *shadowNode_{nullptr};
+    //
+    // The blur is inside that node (see WebOSTextShadowNode), not a member here: an item
+    // outlives nothing the scene graph draws.
+    WebOSTextShadowNode *shadowNode_{nullptr};
     WebOSImageMaterial *shadowMaterial_{nullptr};
-    WebOSBlurPass shadowBlur_;
     QColor textShadowColor_{Qt::transparent};
     QPointF textShadowOffset_;
     qreal textShadowRadius_{0};

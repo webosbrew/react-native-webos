@@ -317,15 +317,21 @@ QSGNode *WebOSImageView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *
     // The blur runs here rather than in the material because it needs a render target
     // between its two passes. It redraws only when the image or the radius changed, and
     // hands back a texture the material treats like any other.
+    //
+    // Called unconditionally, radius or no radius - that is issue #48. apply() releases its
+    // framebuffers itself when the radius reaches zero (WebOSBlurPass.cpp:186-190), so
+    // guarding the CALL on `blurRadius_ > 0`, as this did, made that path unreachable:
+    // animating blurRadius back to 0 - focus sharpens the poster, the ordinary television
+    // pattern - stopped calling apply() rather than telling it to let go, and two RGBA
+    // render targets at image resolution stayed allocated for the life of the node. The
+    // radius still decides which texture is DRAWN, which is all it was ever needed for.
+    //
+    // Borrowed, and safe to borrow: the pass hangs off the node (see WebOSImageNode),
+    // so its result and the framebuffer behind it live exactly as long as the node
+    // that draws them.
     QSGTexture *drawn = material_->ownedTexture();
-    if (blurRadius_ > 0) {
-        // Borrowed, and safe to borrow: the pass hangs off the node (see WebOSImageNode),
-        // so its result and the framebuffer behind it live exactly as long as the node
-        // that draws them.
-        if (QSGTexture *blurred =
-                    imageNode_->blur.apply(window(), material_->ownedTexture(), blurRadius_)) {
-            drawn = blurred;
-        }
+    if (QSGTexture *blurred = imageNode_->blur.apply(window(), drawn, blurRadius_)) {
+        drawn = blurred;
     }
     material_->setTexture(drawn);
     material_->setTint(tintColor_);
