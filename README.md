@@ -486,4 +486,13 @@ gh act -j javascript            # actually run the fast one
 
 ## License
 
-Apache-2.0, matching React Native.
+MIT, matching React Native - which has been MIT since Meta relicensed it from BSD+Patents
+in 2017. See [LICENSE](LICENSE).
+
+The runtime shipped in an ipk carries other people's code, and [NOTICE](NOTICE) is the
+inventory: folly under Apache-2.0, glog and double-conversion under BSD-3-Clause, fmt and
+fast_float under MIT, React Native and Hermes under MIT, and the NDK's `libstdc++.so.6` and
+`libatomic.so.1` under GPL-3.0-or-later with the GCC Runtime Library Exception. NOTICE is
+staged into every ipk, because that is where the obligation actually lands - Apache-2.0
+4(a) is about whoever receives the binary, not whoever reads this file. Qt is not in there:
+the runtime links against the television's own.
