@@ -61,7 +61,7 @@ std::optional<jsi::String> Appearance::getColorScheme(jsi::Runtime &runtime) {
 // setting to change. Remembering it is what makes a later getColorScheme agree with what
 // the app asked for; the event is what tells everything already listening, through
 // RCTDeviceEventEmitter, which is where NativeEventEmitter is looking.
-void Appearance::setColorScheme(jsi::Runtime &runtime, const jsi::String &colorScheme) {
+void Appearance::setColorScheme(jsi::Runtime &runtime, jsi::String colorScheme) {
     const std::string requested = colorScheme.utf8(runtime);
     // "unspecified" means stop overriding, which is what an empty override is here.
     override_ = requested == "unspecified" ? std::string() : requested;
@@ -73,7 +73,7 @@ void Appearance::setColorScheme(jsi::Runtime &runtime, const jsi::String &colorS
     }
 }
 
-void Appearance::addListener(jsi::Runtime & /*runtime*/, const jsi::String & /*eventName*/) {
+void Appearance::addListener(jsi::Runtime & /*runtime*/, jsi::String /*eventName*/) {
     // Nothing to subscribe to here: the events come from setColorScheme, and the method
     // exists because the generated spec requires it.
 }

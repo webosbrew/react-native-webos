@@ -43,8 +43,18 @@ public:
     Appearance(std::shared_ptr<CallInvoker> jsInvoker, EventEmitter emitEvent);
 
     std::optional<jsi::String> getColorScheme(jsi::Runtime &runtime);
-    void setColorScheme(jsi::Runtime &runtime, const jsi::String &colorScheme);
-    void addListener(jsi::Runtime &runtime, const jsi::String &eventName);
+    // BY VALUE, not by const reference, and that is not a style choice - see
+    // ExceptionsManager.h, which carries the same note for the same reason. ReactCommon's
+    // bridging layer builds each argument inside callFromJs and hands it over as
+    // `static_cast<ReturnT>(...)`; when ReturnT is a reference, the temporary it refers to
+    // is destroyed at the end of that full expression, so the callee reads a jsi::String
+    // whose pointer is already dangling. It compiles, it links, and it segfaults inside
+    // HermesRuntimeImpl::utf8 on the first use - which is exactly what
+    // Appearance.setColorScheme('light') did: a theme toggle killed the process with no
+    // JavaScript error and no redbox.
+    void setColorScheme(jsi::Runtime &runtime, jsi::String colorScheme);
+    // Latent rather than harmless: this one only survived by ignoring its argument.
+    void addListener(jsi::Runtime &runtime, jsi::String eventName);
     void removeListeners(jsi::Runtime &runtime, double count);
 
 private:
