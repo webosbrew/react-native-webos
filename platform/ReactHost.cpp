@@ -491,6 +491,22 @@ void ReactHost::installBindings() {
                                             emitDeviceEvent(event, std::move(payload));
                                         });
                             }
+                            // Blob and FileReader, which are networking modules in
+                            // everything but name. React Native's fetch IS whatwg-fetch,
+                            // and whatwg-fetch feature-detects Blob by calling `new
+                            // Blob()`: without BlobModule that throws, fetch falls back to
+                            // an arraybuffer response, and its text decoder is one byte to
+                            // one code point - so every UTF-8 body came back as Latin-1
+                            // mojibake (issue #13). Registering them is what puts fetch on
+                            // the blob path it was written for, and it is also what makes
+                            // Blob, File and FileReader exist at all for the libraries
+                            // that feature-detect them (issue #15).
+                            if (name == BlobModule::kModuleName) {
+                                return std::make_shared<BlobModule>(callInvoker);
+                            }
+                            if (name == FileReaderModule::kModuleName) {
+                                return std::make_shared<FileReaderModule>(callInvoker);
+                            }
                             if (name == WebSocketModule::kModuleName) {
                                 return std::make_shared<WebSocketModule>(
                                         callInvoker,

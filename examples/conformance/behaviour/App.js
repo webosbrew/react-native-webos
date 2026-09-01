@@ -24,6 +24,31 @@
  *                            bodies while a third assigns the string "dateFormat not
  *                            implemented" - so toUpperCase, normalize, localeCompare and
  *                            toLocaleDateString were all silently wrong on a set (issue #43)
+ *   failure is a timeout     platform/Networking.cpp computed XHR's timeOutError argument
+ *                            from "was there any error at all", so a 404, a refused
+ *                            connection, a DNS miss and an untrusted certificate all
+ *                            arrived as `TypeError: Network request timed out` and an app
+ *                            could not branch on any of them (issue #12)
+ *   Latin-1 response bodies  no BlobModule was registered, so whatwg-fetch's `new Blob()`
+ *                            feature detection failed, fetch fell back to an arraybuffer
+ *                            response, and its text decoder is String.fromCharCode per
+ *                            byte - every UTF-8 body came back as mojibake and
+ *                            `response.json()` parsed the wrong string (issue #13)
+ *
+ * WHAT THE TWO NETWORKING CHECKS CANNOT REACH, and why they are shaped as they are. This
+ * suite runs with `--smoke` against a bundle on disk; there is no HTTP server, and adding
+ * one would mean the runner and the CI plumbing this file exists to avoid. So each of the
+ * two asks its question through the part of the path that needs no server:
+ *
+ *   - the timeout one uses a REFUSED CONNECTION, which is the same completion event a 404
+ *     travels on and which loopback port 1 supplies in a millisecond with nothing
+ *     listening. It cannot see the other half of #12 - that a 404 now arrives as a 404
+ *     rather than a rejection - which stays a manual probe against a local server.
+ *   - the UTF-8 one builds the Blob itself instead of fetching one. Everything after the
+ *     socket is identical: whatwg-fetch's `support.blob` decides the same way, Response
+ *     takes the same branch, and Body.text() runs the same readBlobAsText -> FileReader ->
+ *     native decode. It fails in both directions - before the fix `new Blob()` throws
+ *     outright, and a Latin-1 decode gives the wrong string and the wrong length.
  *
  * WHY A HOST RUN IS TRUSTED TO JUDGE THE TELEVISION'S UNICODE. It was not, until the fix
  * these checks guard. `scripts/build-hermes.sh` passed -DHERMES_UNICODE_LITE=ON to the
@@ -259,6 +284,58 @@ export default function App() {
         throw new Error(`two different dates both rendered as "${may}"`);
       }
       return `${may} / ${nov}`;
+    });
+
+    // Networking. Both of these stand for a measured bug in platform/Networking.cpp; the
+    // note at the top of this file says why neither needs a server.
+
+    // #12. The third element of didCompleteNetworkResponse is XHR's timeOutError
+    // argument, and it used to be computed as `error.empty() ? false : true` - the same
+    // expression as the error itself - so EVERY failure was a timeout. XMLHttpRequest
+    // then dispatches 'timeout' rather than 'error', and whatwg-fetch turns that into
+    // `TypeError: Network request timed out`.
+    //
+    // Port 1 because only root can bind it, so a connect there is refused immediately and
+    // deterministically, on any runner, with no server and no waiting. The status is
+    // asserted alongside because the same fix stopped the C++ side reporting 200 for a
+    // request that never reached a server.
+    check('a refused connection is not reported as a timeout', () => {
+      const settled = new Promise(resolve => {
+        const request = new XMLHttpRequest();
+        // Which terminal event fired, rather than xhr._timedOut: the private field is what
+        // the port sets, and the event is what an app actually sees.
+        for (const name of ['load', 'error', 'timeout', 'abort']) {
+          request.addEventListener(name, () => resolve({event: name, status: request.status}));
+        }
+        request.open('GET', 'http://127.0.0.1:1/');
+        request.send();
+      });
+      return settled.then(r => {
+        is(r.event, 'error', 'the event a refused connection fires');
+        return is(r.status, 0, 'xhr.status after a refused connection');
+      });
+    });
+
+    // #13. The characters are the ones from the issue: e-diaeresis, an em dash, e-acute
+    // and a check mark, which between them cover the two-, three- and one-byte cases.
+    // Written as \u escapes for the same reason the Unicode checks above are - a tool
+    // that normalises this file would otherwise rewrite the very bytes under test.
+    //
+    // Both the length AND the string are asserted. A Latin-1 decode of this body yields 18
+    // characters where 12 were sent, and the length is the assertion that says WHY when it
+    // fails; the string is the one that cannot pass by accident.
+    check('a response body decodes as UTF-8 rather than Latin-1', () => {
+      const sent = 'Zo\u00eb \u2014 caf\u00e9 \u2713';
+      // JSON.stringify rather than a literal, so that what is decoded is a real body
+      // rather than something the minifier could fold: Metro evaluates String methods on
+      // literals at build time, which is the trap the note above the Unicode checks
+      // records. new Blob() and new Response() are opaque to it.
+      return new Response(new Blob([JSON.stringify({name: sent})]))
+        .json()
+        .then(parsed => {
+          is(parsed.name.length, sent.length, 'characters in the decoded name');
+          return is(parsed.name, sent, 'the decoded name');
+        });
     });
 
     setStarted(true);

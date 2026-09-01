@@ -3439,8 +3439,9 @@ decision.
 
 ### The guard, and two ways it nearly failed to be one
 
-`examples/conformance/behaviour` now asserts all four functions - eight checks, taking the
-suite to 16 - and every one of them was confirmed to FAIL against a host Hermes deliberately
+`examples/conformance/behaviour` now asserts all four functions - eight checks, which took
+the suite to 16 at the time (it is 18 since the networking checks for issues #12 and #13
+joined it) - and every one of them was confirmed to FAIL against a host Hermes deliberately
 rebuilt `HERMES_UNICODE_LITE=ON`. That confirmation is the point: a Unicode assertion is
 unusually easy to write in a form that cannot fail, and two such forms were hit on the way.
 
