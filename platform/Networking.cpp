@@ -1,5 +1,7 @@
 #include "Networking.h"
 
+#include "AsciiText.h"
+
 #include <QtCore/QBuffer>
 
 #include <QtCore/QByteArray>
@@ -100,7 +102,7 @@ std::string mimeTypeOf(QNetworkReply *reply) {
     const QByteArray raw = reply->rawHeader("Content-Type");
     const int semicolon = raw.indexOf(';');
     const QByteArray type = semicolon < 0 ? raw : raw.left(semicolon);
-    return type.trimmed().toLower().toStdString();
+    return asciiLower(asciiTrimmed(type)).toStdString();
 }
 
 // Released when JavaScript drops the last reference to a blob.
@@ -364,12 +366,12 @@ QByteArray encodeMultipart(jsi::Runtime &runtime, const jsi::Array &parts, int i
 // The header loop in sendRequest has already run, so anything present here came from
 // JavaScript.
 void applyMultipartContentType(QNetworkRequest &request, const QByteArray &boundary, int id) {
-    const QByteArray existing = request.rawHeader("Content-Type").trimmed();
+    const QByteArray existing = asciiTrimmed(request.rawHeader("Content-Type"));
     if (existing.isEmpty()) {
         request.setRawHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
         return;
     }
-    if (existing.toLower().startsWith("multipart/")) {
+    if (asciiLower(existing).startsWith("multipart/")) {
         // An app that wrote `multipart/form-data` by hand cannot have known the boundary,
         // which is generated here. Keep the subtype it chose, replace the parameters.
         const int semicolon = existing.indexOf(';');

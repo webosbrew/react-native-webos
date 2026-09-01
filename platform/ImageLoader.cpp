@@ -1,5 +1,7 @@
 #include "ImageLoader.h"
 
+#include "AsciiText.h"
+
 #include "QtEventLoop.h"
 
 #include <QtCore/QBuffer>
@@ -235,7 +237,7 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
     body->setData(request.body);
     body->open(QIODevice::ReadOnly);
     const QByteArray verb =
-            request.method.isEmpty() ? QByteArray("GET") : request.method.toUpper().toUtf8();
+            request.method.isEmpty() ? QByteArray("GET") : asciiUpper(request.method.toUtf8());
     QNetworkReply *reply = network_->sendCustomRequest(networkRequest, verb, body);
     body->setParent(reply);
 
