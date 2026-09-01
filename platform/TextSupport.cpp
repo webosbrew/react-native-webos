@@ -1,5 +1,7 @@
 #include "TextSupport.h"
 
+#include "WebOSDefaults.h"
+
 #include <QtGui/QFontMetrics>
 
 #include <react/renderer/graphics/ColorComponents.h>
@@ -153,6 +155,13 @@ QFont fontFor(const TextAttributes &textAttributes, float defaultPixelSize) {
     QFont font;
     if (!textAttributes.fontFamily.empty()) {
         font.setFamily(QString::fromStdString(textAttributes.fontFamily));
+    } else {
+        // Unstyled text gets a family too, rather than whatever fontconfig happens to
+        // prefer - which on a television is Miso, a condensed clock face 24% narrower than
+        // the one LG's own UI reads in. defaults::kFontFamily says which face, why, and why
+        // it is a comma-separated stack in a single setFamily call rather than the
+        // setFamilies this cannot use.
+        font.setFamily(defaults::kFontFamily);
     }
 
     // Pixels, not points: React Native sizes are device-independent pixels, and a TV
@@ -167,13 +176,40 @@ QFont fontFor(const TextAttributes &textAttributes, float defaultPixelSize) {
         // Both scales run 100-900 in CSS terms, but Qt's QFont::Weight enum is 0-99 in
         // Qt 5. QFont::setWeight takes the Qt scale, so map rather than assign.
         const int cssWeight = static_cast<int>(*textAttributes.fontWeight);
+        // 100 is 1, NOT QFont::Thin, and that one substitution is a real bug fixed rather
+        // than a rounding. `fontWeight: 100` came out HEAVIER than 200 or 300 - measured on
+        // the television (uh6100, webOS 3.4.0, Qt 5.4.1), on the set's own default family
+        // and on Museo alike, as ink integrals over the same string:
+        //
+        //     100  614,880     the heaviest of the three, and asked to be the lightest
+        //     200  301,361
+        //     300  452,880
+        //
+        // The MECHANISM is not established, and it is worth saying so rather than leaving a
+        // plausible story here. "QFont::Thin is 0 and Qt reads a zero weight as unset" was
+        // the first explanation and the Qt sources do not support it: in 5.6.2's
+        // qfontdatabase.cpp, load() normalises a zero STRETCH to 100 and leaves weight
+        // alone, match() copies the request's weight straight through, and bestStyle()
+        // scores on a plain absolute difference - under which 0 should select the lightest
+        // face, which is exactly what it does on this desktop's Qt 5.15. The sets run 5.4.1
+        // and 5.12, and no source for either is on this machine.
+        //
+        // So this is a reproduced symptom with an unidentified cause. It may not be present
+        // on the 5.12 firmwares at all. The guard is cheap and cannot hurt a Qt that was
+        // already right - verified on the desktop, where 1 and 0 select the same face - but
+        // anyone revisiting this should re-measure on a panel rather than trust a mechanism.
+        //
+        // 1 is the lightest weight Qt will actually carry: it is a weight rather than a
+        // silence, and it is still well under ExtraLight's 12, so the ladder stays ordered.
+        // Hence int rather than QFont::Weight here - the value wanted has no enumerator, and
+        // QFont::setWeight takes the int in Qt 5 anyway.
         static const struct {
             int css;
-            QFont::Weight qt;
-        } kWeights[] = {{100, QFont::Thin},      {200, QFont::ExtraLight}, {300, QFont::Light},
+            int qt;
+        } kWeights[] = {{100, 1},                {200, QFont::ExtraLight}, {300, QFont::Light},
                         {400, QFont::Normal},    {500, QFont::Medium},     {600, QFont::DemiBold},
                         {700, QFont::Bold},      {800, QFont::ExtraBold},  {900, QFont::Black}};
-        QFont::Weight weight = QFont::Normal;
+        int weight = QFont::Normal;
         for (const auto &candidate : kWeights) {
             if (cssWeight >= candidate.css) {
                 weight = candidate.qt;

@@ -36,6 +36,7 @@
  */
 #pragma once
 
+#include <QtCore/QString>
 #include <QtGui/QColor>
 
 namespace facebook::react::webos::defaults {
@@ -99,5 +100,49 @@ inline const QColor kFocusShadowColor = QColor(0, 0, 0, 89);  // black at 0.35
 // from. Ten characters of the field's own font, so it scales with the text rather than
 // being a magic width that only suits one size.
 inline constexpr int kInputMinCharacters = 10;
+
+// --- text -------------------------------------------------------------------------------
+
+// What unstyled text is set in.
+//
+// Nothing set this before, so an unstyled <Text> got whatever fontconfig picked, and on a
+// television that is MISO - the condensed face LG uses for clock readouts, not for reading.
+// Measured on a UH6100 (webOS 3.4.0, Qt 5.4.1), same 84-character string at the same 30px
+// em: Miso 951px wide, Museo Sans 1246px. The same x-height packed into 76% of the width,
+// so the counters close up and digits smear at three metres. Museo Sans is what LG's own UI
+// is set in - 600-odd `font-family:"MuseoSans ..."` rules across
+// /usr/palm/applications/*/*.css on that set - so this is the television's own text face
+// rather than a taste.
+//
+// A COMMA-SEPARATED STACK IN ONE STRING, which looks like a mistake and is not.
+// QFont::setFamilies is the API that takes a real list, and it is Qt 5.13: no libQt5Gui in
+// the firmware corpus exports it (all 14 dumps grepped - only setFamily is there, and that
+// one is Qt 4). But QFontDatabase splits setFamily's string on commas, and that was
+// verified on the panel: asking for "Nope Not A Font, Museo Sans" rendered Museo. A set
+// carrying none of the three falls back exactly as it did before this existed, so no
+// television can be made worse by it.
+//
+// TWO TRAPS, both found the hard way:
+//
+//   "Moon Museo Sans" is NOT a family and must never be added here. The Moon set registers
+//   per-style families - "Moon Museo Sans Medium", "... Bold" - so the bare stem matches
+//   nothing and falls silently back to Miso, pixel-identical to setting no family at all.
+//   That identity is exactly how it hides.
+//
+//   Museo Sans has NO REGULAR. `fc-list ':family=Museo Sans' weight` gives 0/50/100/200/210
+//   - Thin/Light/Medium/Bold/Black - and the filenames lie: MuseoSans-Normal.ttf is Museo
+//   Sans *300* and MuseoSans-DemiBold.ttf is Museo Sans *500*. So `fontWeight: 400` resolves
+//   to Museo 500 Medium, which is correct nearest-match behaviour and is NOT to be
+//   special-cased. Biasing the default weight down far enough to reach Museo 300 would break
+//   fontWeight for every app that sets it on purpose.
+//
+// AND IT CHANGES EXISTING APPS, deliberately. docs/PORTING.md:2840-2845 records that webOS 3
+// ships a condensed default where webOS 6 ships a normal one, and that the geometry tuned
+// against Limestone therefore lands differently on older firmware. Naming a family FIXES
+// that divergence, at the price of every existing app's unstyled text becoming about 31%
+// wider on a webOS 3 set. That is the intended outcome rather than a regression: it is the
+// text the app would have got on webOS 6 all along.
+inline const QString kFontFamily =
+        QStringLiteral("Museo Sans, LG Display-Regular, Droid Sans");
 
 }  // namespace facebook::react::webos::defaults
