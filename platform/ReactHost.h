@@ -58,6 +58,46 @@ public:
     // can start at all.
     static int jsErrorCount();
 
+    // How many times JavaScript has reported a warning - a console.warn, which is what
+    // React Native itself uses for a deprecation, a missing key, and every other thing
+    // that is wrong but not fatal.
+    //
+    // Counted for the same reason the errors are, and reported by rn-host's --smoke
+    // beside them: a warning that nothing counts is a warning nobody notices, because the
+    // place it used to appear was a strip drawn over the app - see setTestRun below for
+    // why that strip is now suppressed under --grab and --smoke. A count in the smoke line
+    // is what makes a NEW warning visible on the day it appears rather than months later.
+    // Warnings never fail a run; that remains the errors' job.
+    static int jsWarningCount();
+
+    // Tell the bundle that this process is an automated run rather than someone watching
+    // the screen. Static, and set BEFORE a host is constructed, because it has to be in
+    // the runtime's global object before the bundle is evaluated - see installBindings.
+    //
+    // What it buys: React Native's LogBox installs itself during InitializeCore in every
+    // development bundle, patches console.warn, and mounts a notification strip over the
+    // app for every warning and every error. That strip is not the app. It lands in the
+    // grabbed frame that was meant to measure the app; it mounts QQuickItems that --smoke
+    // counts as if the app had rendered them; and because React Native flattens the views
+    // it marks collapsable, it arrives as a SIBLING of the root rather than inside it, so
+    // FocusManager sees it as reading-order content and focus can land in it - see
+    // platform/FocusManager.cpp:105. All three corrupt the measurement they appear in.
+    //
+    // The lever is Platform.isTesting, which LogBox.install() reads to call
+    // LogBoxData.setDisabled(true) (node_modules/react-native/Libraries/LogBox/LogBox.js
+    // :119) - and js/Platform.webos.js is this platform's own module, redirected into
+    // every webos bundle by metro-config.js, so the suppression reaches an app that never
+    // asked for it and never edited a line. LogBox.ignoreAllLogs() would do the same thing
+    // one call later, but there is nowhere to make that call from: install() runs inside
+    // InitializeCore before any app module exists, and the one file of ours that is loaded
+    // earlier - Platform.webos.js - cannot require LogBox, which imports Platform.
+    //
+    // Nothing is silenced by this. LogBox's console.warn wrapper passes every warning to
+    // the original before it files it (LogBox.js:245), so console.warn and console.error
+    // still reach nativeLoggingHook and still print to stderr as [js warn] / [js error];
+    // what stops is the drawing.
+    static void setTestRun(bool testRun);
+
     // Reads and evaluates a Metro bundle from a file. Returns false if it cannot be read.
     bool loadBundle(const std::string &path);
 

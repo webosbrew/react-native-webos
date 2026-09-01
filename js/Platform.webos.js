@@ -16,6 +16,41 @@
  */
 'use strict';
 
+/**
+ * Whether anyone is watching this screen, as the native side sees it.
+ *
+ * The host sets `__webosIsTesting` on the runtime's global before the bundle is evaluated
+ * - see platform/ReactHost.cpp, installBindings - and rn-host turns it on for `--grab` and
+ * `--smoke`, the two modes whose whole purpose is to measure the app rather than look at
+ * it. It is false in an ordinary run and false on a television, so nothing an app or a
+ * viewer sees changes.
+ *
+ * It matters because of what React Native does with `Platform.isTesting`. In a development
+ * bundle LogBox installs itself during InitializeCore and, if this is true, immediately
+ * calls `LogBoxData.setDisabled(true)` - so its notification strip renders null instead of
+ * covering the top of the screen with every warning the app produced. That strip is not
+ * part of the app: it lands in every grabbed frame, it mounts views that `--smoke` counts,
+ * and because React Native flattens collapsable views it arrives as a sibling of the root
+ * where FocusManager can hand it the focus (platform/FocusManager.cpp:105).
+ *
+ * Nothing is silenced. LogBox passes every warning to the original `console.warn` before
+ * filing it, so `console.warn` and `console.error` still reach the native log and still
+ * print as `[js warn]` and `[js error]`, and `--log-file` still records them. What stops
+ * is the drawing.
+ *
+ * This file rather than an app's entry point because it is the only module of ours that
+ * every webos bundle loads - metro-config.js redirects `Libraries/Utilities/Platform` here
+ * for all of them - and, more to the point, the only one loaded before LogBox installs. An
+ * app therefore gets this without writing a line, and without this platform having to hope
+ * that it did.
+ *
+ * The other thing React Native does with the flag is hide a TextInput's caret so that
+ * screenshot tests do not flicker, which is the same wish as `--grab`'s.
+ */
+function isTesting() {
+    return global.__webosIsTesting === true;
+}
+
 const Platform = {
     __constants: null,
     OS: 'webos',
@@ -29,7 +64,7 @@ const Platform = {
             // TODO: from a PlatformConstants TurboModule, reading webOS's own
             // /var/run/nyx/os_info.json (webos_release, webos_manufacturing_version).
             this.__constants = {
-                isTesting: false,
+                isTesting: isTesting(),
                 reactNativeVersion: {major: 0, minor: 86, patch: 3, prerelease: null},
                 Version: 6,
                 Release: '6.5.2',
@@ -41,7 +76,7 @@ const Platform = {
     },
 
     get isTesting() {
-        return false;
+        return isTesting();
     },
 
     get isDisableAnimations() {

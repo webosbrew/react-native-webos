@@ -1,6 +1,12 @@
 #include "ExceptionsManager.h"
 
+// An exception is one of the two places JavaScript reports trouble - the console binding
+// in platform/ReactHost.cpp is the other - and both have to reach --log-file, or the file
+// meant to explain a run is missing the thing that ended it.
+#include "JsLog.h"
+
 #include <cstdio>
+#include <string>
 
 namespace facebook::react::webos {
 
@@ -24,8 +30,15 @@ void printStack(jsi::Runtime &runtime, const jsi::Array &stack) {
             auto value = object.getProperty(runtime, name);
             return value.isNumber() ? static_cast<long>(value.asNumber()) : -1;
         };
-        fprintf(stderr, "    at %s (%s:%ld:%ld)\n", text("methodName").c_str(),
-                text("file").c_str(), number("lineNumber"), number("column"));
+        char frameLine[1024];
+        snprintf(frameLine, sizeof(frameLine), "    at %s (%s:%ld:%ld)",
+                 text("methodName").c_str(), text("file").c_str(), number("lineNumber"),
+                 number("column"));
+        fprintf(stderr, "%s\n", frameLine);
+        // Same level as the line the frames belong to would be a lie - a frame is not an
+        // error - so they are filed under "stack", which also makes the message lines
+        // greppable on their own.
+        writeJsLog("stack", frameLine);
     }
 }
 
@@ -37,28 +50,34 @@ ExceptionsManager::ExceptionsManager(std::shared_ptr<CallInvoker> jsInvoker)
 void ExceptionsManager::reportFatalException(jsi::Runtime &runtime, const std::string &message,
                                              jsi::Array stack, double /*exceptionId*/) {
     fprintf(stderr, "[js] fatal: %s\n", message.c_str());
+    writeJsLog("fatal", message);
     printStack(runtime, stack);
 }
 
 void ExceptionsManager::reportSoftException(jsi::Runtime &runtime, const std::string &message,
                                             jsi::Array stack, double /*exceptionId*/) {
     fprintf(stderr, "[js] error: %s\n", message.c_str());
+    writeJsLog("error", message);
     printStack(runtime, stack);
 }
 
 void ExceptionsManager::reportException(jsi::Runtime &runtime, jsi::Object data) {
     auto messageValue = data.getProperty(runtime, "message");
     auto isFatal = data.getProperty(runtime, "isFatal");
-    fprintf(stderr, "[js] %s: %s\n", isFatal.isBool() && isFatal.getBool() ? "fatal" : "error",
-            messageValue.isString() ? messageValue.asString(runtime).utf8(runtime).c_str()
-                                    : "(no message)");
+    const char *const level = isFatal.isBool() && isFatal.getBool() ? "fatal" : "error";
+    const std::string message = messageValue.isString()
+                                        ? messageValue.asString(runtime).utf8(runtime)
+                                        : std::string("(no message)");
+    fprintf(stderr, "[js] %s: %s\n", level, message.c_str());
+    writeJsLog(level, message);
 
     // React adds this for errors thrown during render, and it is the most useful line in
     // the whole report: which component was rendering when it broke.
     auto componentStack = data.getProperty(runtime, "componentStack");
     if (componentStack.isString()) {
-        fprintf(stderr, "  component stack:%s\n",
-                componentStack.asString(runtime).utf8(runtime).c_str());
+        const std::string frames = componentStack.asString(runtime).utf8(runtime);
+        fprintf(stderr, "  component stack:%s\n", frames.c_str());
+        writeJsLog("stack", "component stack:" + frames);
     }
 
     auto stack = data.getProperty(runtime, "stack");

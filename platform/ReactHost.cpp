@@ -9,6 +9,7 @@
 #include "VideoComponent.h"
 #endif
 #include "ExceptionsManager.h"
+#include "JsLog.h"
 #include "JSRuntimeFactory.h"
 #include "KeyInput.h"
 #include "LunaService.h"
@@ -65,6 +66,24 @@ static std::atomic<int> jsErrors{0};
 
 int ReactHost::jsErrorCount() {
     return jsErrors.load();
+}
+
+// And the warnings, beside them and for the same reason. Kept apart because they mean
+// different things to a run: an error fails it, a warning is only reported - see
+// rn-host's --smoke, which prints both and exits on one of them.
+static std::atomic<int> jsWarnings{0};
+
+int ReactHost::jsWarningCount() {
+    return jsWarnings.load();
+}
+
+// Whether this process is an automated run. Read once, when the runtime's globals are
+// installed, and handed to JavaScript as __webosIsTesting - see installBindings and the
+// header for what reads it and why it is the lever that stops LogBox drawing.
+static std::atomic<bool> testRun{false};
+
+void ReactHost::setTestRun(bool value) {
+    testRun.store(value);
 }
 
 // Which of React Native's staged features this platform asks for.
@@ -343,6 +362,20 @@ void ReactHost::installBindings() {
         capabilities.setProperty(runtime, "video", jsi::Value(haveVideo));
         runtime.global().setProperty(runtime, "__webosCapabilities", capabilities);
 
+        // Whether anyone is watching this screen.
+        //
+        // Read by js/Platform.webos.js, which answers Platform.isTesting with it - which
+        // is in turn what React Native's LogBox reads when it installs itself, to decide
+        // whether to draw its notification strip over the app. See ReactHost::setTestRun
+        // for the whole of that chain and why the lever is here rather than in an app's
+        // JavaScript; see rn-host's --dev-overlay for what turns it on.
+        //
+        // Set here, in the same breath as the capabilities, because both have to exist
+        // before the bundle is evaluated: LogBox installs during InitializeCore, which is
+        // the first thing a bundle runs, and a global that arrives afterwards is a global
+        // that arrives too late.
+        runtime.global().setProperty(runtime, "__webosIsTesting", jsi::Value(testRun.load()));
+
         // console, in the native log.
         //
         // React Native's console polyfill installs itself over the runtime's console when
@@ -376,8 +409,23 @@ void ReactHost::installBindings() {
                             if (index == 3) {
                                 ++jsErrors;
                             }
-                            fprintf(stderr, "[js %s] %s\n", kNames[index],
-                                    args[0].getString(rt).utf8(rt).c_str());
+                            // Warnings counted too, since nothing else counts them any
+                            // more: they used to announce themselves by drawing a strip
+                            // over the app, and that strip is now suppressed under --grab
+                            // and --smoke - see ReactHost::setTestRun. --smoke prints this
+                            // count so a warning is still noticed the day it appears.
+                            if (index == 2) {
+                                ++jsWarnings;
+                            }
+                            const std::string text = args[0].getString(rt).utf8(rt);
+                            // stderr first and unconditionally. It is the sink that matters
+                            // here: whoever is running rn-host reads its output, and a
+                            // warning is only caught early if it appears in that stream as
+                            // it happens rather than in a file nobody opens.
+                            fprintf(stderr, "[js %s] %s\n", kNames[index], text.c_str());
+                            // And into --log-file, for the television, where stderr goes
+                            // nowhere at all - see platform/JsLog.h.
+                            writeJsLog(kNames[index], text);
                             return jsi::Value::undefined();
                         }));
 

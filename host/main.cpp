@@ -34,6 +34,7 @@
 
 #include "DevServer.h"
 #include "MountingManager.h"
+#include "JsLog.h"
 #include "ReactHost.h"
 
 #include <cstdio>
@@ -166,7 +167,82 @@ int main(int argc, char *argv[]) {
                                               "on.", "n", QStringLiteral("1"));
     parser.addOption(smokeOption);
     parser.addOption(smokeViewsOption);
+
+    // React Native's dev overlay - LogBox's notification strip - and whether it is allowed
+    // to draw over the app.
+    //
+    // A development bundle installs LogBox during InitializeCore and mounts that strip for
+    // every console.warn and console.error the app makes. It is not part of the app, and
+    // it ruins all three things this target is for at once: it is in the frame --grab was
+    // asked to measure (measured here at 1900x199 across the top, two thirds of the way to
+    // the middle of a 1080p window, over whatever the app had drawn there); it mounts
+    // QQuickItems that --smoke counts as the app's own, so an app that rendered nothing but
+    // a warning can pass "did anything mount"; and it arrives as a SIBLING of the root
+    // rather than inside it, because React Native flattens the views it marks collapsable,
+    // so FocusManager reads it as content and --type can move the focus into a Dismiss
+    // button - see platform/FocusManager.cpp:105 and docs/PORTING.md:1192.
+    //
+    // Hence `auto`, meaning suppressed under --grab and --smoke and drawn otherwise. That
+    // is a default with a rule behind it rather than a preference: those two flags are the
+    // only ones that say "nobody is watching this, a machine is reading the result", and a
+    // measurement taken through the dev furniture is a measurement of the dev furniture.
+    // Every other run - a person with a window open, --dev-server and Fast Refresh - has
+    // someone there to read the strip, and keeps it.
+    //
+    // `on` overrides that, for the case the automatic rule cannot serve: grabbing a frame
+    // OF the overlay, which is the only way to check that LogBox itself still renders on
+    // this platform. `off` overrides the other way, for an interactive run against a dev
+    // bundle where the strip is simply in the way of the thing being looked at.
+    //
+    // Nothing is lost either way. Suppression stops LogBox drawing, not console.warn and
+    // console.error: both still print to stderr as [js warn] and [js error] exactly as
+    // before, --smoke counts and reports them, and --log-file writes them down.
+    const QCommandLineOption devOverlayOption("dev-overlay",
+                                              "Let LogBox draw over the app: auto, on, off. "
+                                              "auto suppresses it for --grab and --smoke.",
+                                              "when", QStringLiteral("auto"));
+    parser.addOption(devOverlayOption);
+
+    // Everything JavaScript said, in a file, timestamped.
+    //
+    // stderr already has it - the console binding in platform/ReactHost.cpp prints every
+    // console call as it happens and ExceptionsManager prints every error, which is where
+    // a warning should be caught, in the output of the run that produced it. This is for
+    // the machine where that stream has no reader: SAM gives a native webOS app no console
+    // at all and its stderr does not reach /var/log/messages on at least some firmware
+    // (docs/PORTING.md:499), so on a television the line explaining a failure is written
+    // into a void. Appended rather than truncated, because the run worth reading is usually
+    // the one before the restart.
+    const QCommandLineOption logFileOption("log-file",
+                                           "Also write every console message, error and "
+                                           "unhandled rejection here, with timestamps.",
+                                           "path");
+    parser.addOption(logFileOption);
     parser.process(app);
+
+    if (parser.isSet(logFileOption)) {
+        const QString path = parser.value(logFileOption);
+        if (!facebook::react::webos::openJsLogFile(path.toStdString())) {
+            fprintf(stderr, "[host] could not open %s for logging\n", qPrintable(path));
+            return 1;
+        }
+        fprintf(stderr, "[host] logging JavaScript to %s\n", qPrintable(path));
+    }
+
+    // Decided before the host is constructed, and not a moment later: the flag reaches
+    // JavaScript as a global installed with the rest of the runtime's bindings, and LogBox
+    // reads it while InitializeCore runs, which is the first thing any bundle does.
+    const QString devOverlay = parser.value(devOverlayOption);
+    if (devOverlay != QLatin1String("auto") && devOverlay != QLatin1String("on") &&
+        devOverlay != QLatin1String("off")) {
+        fprintf(stderr, "[host] --dev-overlay takes auto, on or off, not %s\n",
+                qPrintable(devOverlay));
+        return 1;
+    }
+    const bool automated = parser.isSet(grabOption) || parser.isSet(smokeOption);
+    const bool suppressDevOverlay = devOverlay == QLatin1String("off") ||
+                                    (devOverlay == QLatin1String("auto") && automated);
+    facebook::react::webos::ReactHost::setTestRun(suppressDevOverlay);
 
     const QStringList wh = parser.value(sizeOption).split(QLatin1Char('x'));
     const int width = wh.value(0).toInt() > 0 ? wh.value(0).toInt() : 1920;
@@ -407,12 +483,21 @@ int main(int argc, char *argv[]) {
             };
             const int views = count(window.contentItem());
             const int errors = facebook::react::webos::ReactHost::jsErrorCount();
+            // Reported, never fatal. A warning is the class of thing that used to announce
+            // itself by drawing a strip over the app, and now that the strip is suppressed
+            // here (see --dev-overlay) nothing would say it happened unless this line did.
+            // A count in every smoke line is what makes a warning that is new today visible
+            // today, in the same place CI already reads - while leaving the pass/fail
+            // judgement to the errors, which is where it belongs: a deprecation notice is
+            // not a reason to fail a build, and making it one teaches everyone to ignore
+            // the number.
+            const int warnings = facebook::react::webos::ReactHost::jsWarningCount();
             const int unhandled =
                     facebook::react::webos::MountingManager::unhandledCommandCount();
             fprintf(stderr,
                     "[host] smoke: %d mounted item(s), %d JavaScript error(s), "
-                    "%d unhandled command(s)\n",
-                    views, errors, unhandled);
+                    "%d warning(s), %d unhandled command(s)\n",
+                    views, errors, warnings, unhandled);
             // A command nothing handled is a feature doing nothing in silence, and this is
             // the one failure here that needs no test written for it: scrollTo,
             // requestTVFocus, setDestinations and seek were all found this way.

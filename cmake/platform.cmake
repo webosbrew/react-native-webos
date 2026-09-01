@@ -58,6 +58,11 @@ add_library(react_webos_platform OBJECT
 
         # The platform's own modules.
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ExceptionsManager.cpp"
+        # The --log-file sink. Here rather than in the Qt layer because both halves write
+        # to it - the console binding from the Qt side, ExceptionsManager from this one -
+        # and a compat build compiles and SEALS the Qt layer twice, so a copy over there
+        # would be two copies with one open file between them. See platform/JsLog.h.
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/JsLog.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/JSRuntimeFactory.cpp")
 
 target_include_directories(react_webos_platform PUBLIC
