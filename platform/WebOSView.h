@@ -363,7 +363,13 @@ private:
     std::vector<BackgroundImage> backgroundImages_;
     std::vector<QSGGeometryNode *> gradientNodes_;
     std::vector<WebOSGradientMaterial *> gradientMaterials_;
-    std::vector<std::unique_ptr<QSGTexture>> gradientRamps_;
+    // The ramps themselves are NOT here - they belong to the materials, which belong to
+    // the nodes, which the scene graph destroys on the render thread with the context
+    // current. See WebOSGradientMaterial::setOwnedRamp for what owning them here cost.
+    // This is only the "they need recomputing" flag, set from applyProps on the GUI thread
+    // and consumed by updateGradients on the render thread with the GUI thread blocked -
+    // the same arrangement as backgroundDirty_.
+    bool gradientRampsDirty_{true};
     std::vector<QSGGeometryNode *> shadowNodes_;
     std::vector<WebOSShadowMaterial *> shadowMaterials_;
     QSGNode *backgroundNode_{nullptr};

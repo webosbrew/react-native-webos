@@ -58,8 +58,28 @@ public:
     void setState(const GradientState &state);
     const GradientState &state() const { return state_; }
 
-    // The ramp. Owned by the caller, which rebuilds it only when the stops change.
-    void setRamp(QSGTexture *ramp);
+    ~WebOSGradientMaterial() override;
+
+    // The ramp, owned HERE, for the same reason WebOSImageMaterial owns its decoded
+    // texture and OwningTextureNode owns its own (WebOSImageMaterial.h:63,
+    // WebOSTextInputView.h:28): a QSGTexture a node draws must outlive that node, and the
+    // ITEM is not what decides when the node dies. The item is destroyed on the GUI thread
+    // the moment Fabric sends a Delete; its node tree is handed to the scene graph and
+    // destroyed later, on the render thread, with the GL context current.
+    //
+    // The ramp used to hang off the item as `std::vector<std::unique_ptr<QSGTexture>>
+    // gradientRamps_`, so every unmounted <View> with a gradient destroyed a
+    // QSGPlainTexture on the GUI thread. Qt 5's ~QSGPlainTexture only calls
+    // glDeleteTextures when there is a CURRENT CONTEXT - and on the GUI thread there never
+    // is - so the GL texture was silently abandoned in the driver, once per mount, for
+    // ever. That is issue #45: measured at 45 MB/min for twelve gradient views remounted
+    // every 150 ms, against 1 MB/min for the same churn with box shadows and no gradient.
+    // Instrumented before the fix: 7,500 ramps built, 7,500 destroyed with
+    // QOpenGLContext::currentContext() == nullptr, 0 with a context.
+    //
+    // The material is owned by its node (QSGNode::OwnsMaterial), so the ramp now dies with
+    // the node - right thread, right order, and the leak goes with it.
+    void setOwnedRamp(QSGTexture *ramp);
     QSGTexture *ramp() const { return ramp_; }
 
 private:

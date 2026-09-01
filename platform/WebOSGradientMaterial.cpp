@@ -204,7 +204,20 @@ void WebOSGradientMaterial::setState(const GradientState &state) {
     setFlag(Blending, true);
 }
 
-void WebOSGradientMaterial::setRamp(QSGTexture *ramp) {
+// The one place a ramp is freed. Reached from the scene graph's own node teardown, which
+// runs on the render thread with the context current, so glDeleteTextures actually fires.
+WebOSGradientMaterial::~WebOSGradientMaterial() {
+    delete ramp_;
+}
+
+void WebOSGradientMaterial::setOwnedRamp(QSGTexture *ramp) {
+    if (ramp_ == ramp) {
+        return;
+    }
+    // Only ever called from updatePaintNode - render thread, context current - so the old
+    // ramp can go here rather than being queued. See the header for why it may not go
+    // anywhere else.
+    delete ramp_;
     ramp_ = ramp;
     if (ramp_ != nullptr) {
         // Clamped, because t is clamped: past either end of the ramp a gradient continues

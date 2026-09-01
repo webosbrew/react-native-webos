@@ -248,7 +248,11 @@ void WebOSView::applyProps(const ViewProps &props) {
         filters_ = props.filter;
         colorFilter_ = ColorFilter(filters_);
         backgroundDirty_ = true;
-        gradientRamps_.clear();
+        // Marked, not freed. applyProps is the GUI thread; a QSGTexture may only be
+        // destroyed on the render thread with the context current, so the rebuild is left
+        // to updateGradients. Deleting here is what issue #45 was, and deleting the
+        // texture out from under a queued batch is separately issue #52.
+        gradientRampsDirty_ = true;
         update();
     }
 
@@ -306,7 +310,9 @@ void WebOSView::applyProps(const ViewProps &props) {
 
     if (props.backgroundImage != backgroundImages_) {
         backgroundImages_ = props.backgroundImage;
-        gradientRamps_.clear();  // the stops changed, so the ramps have to be rebuilt
+        // The stops changed, so the ramps have to be rebuilt - by updateGradients, on the
+        // render thread. See the filter branch above.
+        gradientRampsDirty_ = true;
         update();
     }
 
@@ -1431,9 +1437,21 @@ void WebOSView::updateGradients(QSGNode *root) {
         }
         gradientNodes_.clear();
         gradientMaterials_.clear();
-        gradientRamps_.clear();
-        outlineNode_ = nullptr;
-        outlineMaterial_ = nullptr;
+        // No ramps to free here: each belongs to the material the deleted node owned, and
+        // went with it - on this thread, with the context current. See
+        // WebOSGradientMaterial::setOwnedRamp.
+        //
+        // The outline is NOT touched here, and that is the whole of it: this branch used to
+        // null outlineNode_ and outlineMaterial_ without removing or deleting the node, so
+        // updateOutline saw a null pointer, appended a SECOND outline node, and the first
+        // stayed a child of root with nothing pointing at it - one orphan per
+        // gradient-count change, on every view that has an outline or the focus ring, each
+        // one still drawing. The nulling looks like it was copied from the nodeWasRebuilt_
+        // case at the top of updatePaintNode, where nulling alone is correct because the
+        // whole tree is already gone. Here the tree is very much alive. The gradients and
+        // the outline are independent children of the same root; rebuilding one has no
+        // business forgetting the other. If a reason ever appears to drop it here, it must
+        // do what updateOutline does - removeChildNode, then delete, then null.
         for (size_t i = 0; i < count; ++i) {
             auto *node = new QSGGeometryNode();
             auto *geometry = new QSGGeometry(shadowAttributes(), 4);
@@ -1469,11 +1487,11 @@ void WebOSView::updateGradients(QSGNode *root) {
     RoundedRect ancestor;
     const bool clipped = effectiveClip(ancestor);
     const QSizeF size(width(), height());
-    const bool rampsStale = gradientRamps_.size() != count;
-    if (rampsStale) {
-        gradientRamps_.clear();
-        gradientRamps_.resize(count);
-    }
+    // Whether the ramps have to be recomputed, rather than whether they exist: a material
+    // built a moment ago in the branch above has no ramp yet, and that is checked per
+    // material below. Consumed here so that a mid-loop return cannot leave it set.
+    const bool rampsStale = gradientRampsDirty_;
+    gradientRampsDirty_ = false;
 
     for (size_t i = 0; i < count; ++i) {
         GradientState state;
@@ -1570,16 +1588,16 @@ void WebOSView::updateGradients(QSGNode *root) {
             state.geometry = QVector4D(cx, cy, rx, ry);
         }
 
-        if (rampsStale || gradientRamps_[i] == nullptr) {
+        if (rampsStale || gradientMaterials_[i]->ramp() == nullptr) {
             // Filtering 256 ramp entries on the CPU costs nothing and saves five uniform
             // vectors in the gradient shader.
             auto resolved = resolveStops(stops, lineLength);
             for (auto &stop : resolved) {
                 stop.second = colorFilter_.apply(stop.second);
             }
-            gradientRamps_[i].reset(window()->createTextureFromImage(buildRamp(resolved)));
+            gradientMaterials_[i]->setOwnedRamp(
+                    window()->createTextureFromImage(buildRamp(resolved)));
         }
-        gradientMaterials_[i]->setRamp(gradientRamps_[i].get());
 
         QSGGeometryNode *node = gradientNodes_[i];
         auto *vertices = static_cast<ShadowVertex *>(node->geometry()->vertexData());
@@ -1699,7 +1717,9 @@ QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*da
     if (nodeWasRebuilt_) {
         gradientNodes_.clear();
         gradientMaterials_.clear();
-        gradientRamps_.clear();
+        // The ramps went with the materials, which went with the node tree the scene graph
+        // has already destroyed. Only the rebuild flag is ours to set.
+        gradientRampsDirty_ = true;
         outlineNode_ = nullptr;
         outlineMaterial_ = nullptr;
         shadowNodes_.clear();
