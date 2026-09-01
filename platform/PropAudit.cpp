@@ -213,12 +213,19 @@ void auditImageProps(const char *component, const ImageProps &props) {
     AUDIT(tintColor, Status::Handled);
     AUDIT(blurRadius, Status::Handled);
 
-    AUDIT(capInsets, Status::Missing);
+    // A nine-slice: WebOSImageView::buildQuads draws nine quads when this is set, so the
+    // corners of a stretched button background keep their size. It was Missing.
+    AUDIT(capInsets, Status::Handled);
     AUDIT(defaultSource, Status::Handled);
-    // Implemented, but Android-only in the view config so it never arrives here. Making
-    // it live is a view-config change, not a renderer one.
-    AUDIT(fadeDuration, Status::Unreachable);
-    AUDIT(loadingIndicatorSource, Status::Unreachable);
+    // Both were Unreachable for the reason the note gave - Android-only in React Native's
+    // view config, so they never arrived. js/ImageViewNativeComponent.webos.js declares
+    // them itself now, which was the view-config change that note was asking for.
+    AUDIT(fadeDuration, Status::Handled);
+    AUDIT(loadingIndicatorSource, Status::Handled);
+    // Deliberately not declared, rather than merely absent: overlayColor exists because
+    // Android cannot mask a rounded image and composites it over a colour instead. This
+    // renderer masks the corners for real, so there is nothing for it to do. See the note
+    // in js/ImageViewNativeComponent.webos.js.
     AUDIT(overlayColor, Status::Unreachable);
     // Android-only in React Native's view config, and this platform takes the iOS branch
     // where a renderer is expected to emit unconditionally - which it now does.

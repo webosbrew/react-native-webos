@@ -23,7 +23,9 @@
 #include <QtQuick/QSGOpacityNode>
 
 #include <memory>
+#include <vector>
 
+#include "ImageLoader.h"
 #include "WebOSBlurPass.h"
 #include "WebOSImageMaterial.h"
 
@@ -53,12 +55,24 @@ protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
 
 private:
+    // One piece of the image: where it goes in the item, and where it comes from in the
+    // decoded pixels. Most images are a single quad; resizeMode "repeat" is a grid of them
+    // and capInsets is a nine-slice, which is the whole reason this is a list rather than
+    // the pair of rectangles it used to be.
+    struct ImageQuad {
+        QRectF target;
+        QRectF source;
+    };
+
     // Where the item's rect and the image's aspect ratio meet, per resizeMode. Returns the
     // rectangle to draw into and the part of the source to take.
     void computeGeometry(QRectF &target, QRectF &source) const;
+    // The same question, answered for every mode - including the two that need more than
+    // one quad. Empty when there is nothing to draw.
+    void buildQuads(std::vector<ImageQuad> &quads) const;
 
     const ImageEventEmitter *imageEmitter() const;
-    void beginLoad(const QString &uri, bool isDefault);
+    void beginLoad(const ImageRequest &request, bool isDefault);
 
     QImage image_;
     // Whichever of image_ or placeholderImage_ is currently on screen.
@@ -82,10 +96,14 @@ private:
     QSGOpacityNode *fadeNode_{nullptr};
     WebOSImageNode *imageNode_{nullptr};
     WebOSImageMaterial *material_{nullptr};
-    // Holds the framebuffers the blur renders through, and the blurred texture itself.
-    // Idle - no allocation at all - until something asks for a radius.
-    std::string uri_;
+    // The chosen source, as a key rather than a uri: two requests for the same url with
+    // different headers are different images, and the key is what the loader's cache and
+    // the "is this delivery still the one we want" check both go by.
+    QString requestKey_;
     ImageResizeMode resizeMode_{ImageResizeMode::Stretch};
+    // capInsets, in image pixels. Non-zero turns the draw into a nine-slice: the corners
+    // keep their size, the edges stretch along one axis, the middle stretches both.
+    EdgeInsets capInsets_{};
 
     // tintColor is the material's and blurRadius is the blur pass's, not this view's.
     // Kept here only to hand over and to notice a change.

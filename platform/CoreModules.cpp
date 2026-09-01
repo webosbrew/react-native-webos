@@ -415,12 +415,21 @@ jsi::Object ImageLoaderModule::getConstants(jsi::Runtime &runtime) {
 }
 
 jsi::Value ImageLoaderModule::getSize(jsi::Runtime &runtime, jsi::String uri) {
+    return getSizeWithRequest(runtime, uri.utf8(runtime), {});
+}
+
+jsi::Value ImageLoaderModule::getSizeWithRequest(
+        jsi::Runtime &runtime, std::string uriText,
+        std::vector<std::pair<QString, QString>> headers) {
     // A real promise rather than an already-settled one: the pixels arrive on another
     // thread, and answering before they do would mean guessing at the size.
     return deferred(runtime, jsInvoker_,
-                    [uri = uri.utf8(runtime)](Settle settle) {
+                    [uri = std::move(uriText), headers = std::move(headers)](Settle settle) {
+                        ImageRequest request;
+                        request.uri = QString::fromStdString(uri);
+                        request.headers = headers;
                         ImageLoader::instance().load(
-                                QString::fromStdString(uri), nullptr,
+                                request, nullptr,
                                 [settle, uri](const QImage &image) {
                                     if (image.isNull()) {
                                         settle(false, [uri](jsi::Runtime &rt) {
@@ -442,11 +451,27 @@ jsi::Value ImageLoaderModule::getSize(jsi::Runtime &runtime, jsi::String uri) {
 }
 
 jsi::Value ImageLoaderModule::getSizeWithHeaders(jsi::Runtime &runtime, jsi::String uri,
-                                                 jsi::Object /*headers*/) {
-    // Headers are accepted and ignored: platform/ImageLoader.cpp fetches through
-    // QNetworkAccessManager without them, so honouring these would be a lie about
-    // authenticated images rather than support for them.
-    return getSize(runtime, std::move(uri));
+                                                 jsi::Object headers) {
+    // These used to be accepted and dropped, with a comment saying so - ImageLoader took a
+    // bare uri and had nowhere to put them. It takes an ImageRequest now, so an image
+    // behind an Authorization header can be sized as well as shown.
+    std::vector<std::pair<QString, QString>> parsed;
+    jsi::Array names = headers.getPropertyNames(runtime);
+    const size_t count = names.size(runtime);
+    for (size_t index = 0; index < count; ++index) {
+        jsi::Value name = names.getValueAtIndex(runtime, index);
+        if (!name.isString()) {
+            continue;
+        }
+        const std::string key = name.asString(runtime).utf8(runtime);
+        jsi::Value value = headers.getProperty(runtime, key.c_str());
+        if (!value.isString()) {
+            continue;
+        }
+        parsed.emplace_back(QString::fromStdString(key),
+                            QString::fromStdString(value.asString(runtime).utf8(runtime)));
+    }
+    return getSizeWithRequest(runtime, uri.utf8(runtime), std::move(parsed));
 }
 
 jsi::Value ImageLoaderModule::prefetchImage(jsi::Runtime &runtime, jsi::String uri,

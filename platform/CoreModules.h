@@ -11,10 +11,13 @@
 #include <FBReactNativeSpecJSI.h>
 
 #include <QtCore/QSize>
+#include <QtCore/QString>
 
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace facebook::react::webos {
 
@@ -259,6 +262,12 @@ public:
     void abortRequest(jsi::Runtime &runtime, double requestId);
 
 private:
+    // getSize and getSizeWithHeaders differ only in whether there are headers, so they
+    // share one body. QString rather than std::string because that is what ImageRequest
+    // holds and what QNetworkRequest wants.
+    jsi::Value getSizeWithRequest(jsi::Runtime &runtime, std::string uri,
+                                  std::vector<std::pair<QString, QString>> headers);
+
     std::shared_ptr<CallInvoker> jsInvoker_;
 };
 

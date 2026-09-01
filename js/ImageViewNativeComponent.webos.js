@@ -16,6 +16,25 @@
  *                          "loadingIndicatorSource" (ImageProps.cpp:163), so the android
  *                          name would have been dropped just as quietly.
  *
+ * Two props are deliberately absent, and this is the file that would declare them:
+ *
+ *   overlayColor           Android composites a rounded image OVER a solid colour instead
+ *                          of cutting the corners out of it, because its image pipeline
+ *                          cannot mask. This renderer masks for real - the rounded corner
+ *                          is a shape in the material, see WebOSImageView.cpp's setSelfMask
+ *                          - so there is nothing for overlayColor to fix and declaring it
+ *                          would promise a composite that never happens. An app wanting a
+ *                          colour behind a translucent image sets backgroundColor.
+ *   shouldNotifyLoadEvents Android's gate on whether load events are dispatched at all.
+ *                          This platform emits them unconditionally, as the iOS branch
+ *                          expects (WebOSImageView.cpp, imageEmitter()).
+ *
+ * onPartialLoad IS declared, because React Native declares it and an app may pass it, but
+ * nothing emits it: a partial load means handing over an image decoded from part of the
+ * bytes, and QImage::loadFromData decodes all or nothing. js/Image.webos.js warns under
+ * __DEV__ when an app passes one, rather than leaving it waiting for a call that cannot
+ * come. onProgress next to it is real - platform/ImageLoader.cpp reports the transfer.
+ *
  * The rest is React Native's non-android branch as of 0.86.3, copied rather than imported
  * because metro-config points this module name here - importing the original would resolve
  * back to this file, and registering RCTImageView twice throws. If a React Native upgrade

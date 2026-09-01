@@ -25,21 +25,53 @@
 #include <functional>
 #include <list>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 class QNetworkAccessManager;
 
 namespace facebook::react::webos {
 
+// Everything an <Image> source says about HOW to fetch, not just what.
+//
+// React Native's ImageSource has carried headers, method and body since Fabric landed
+// (ReactCommon/react/renderer/imagemanager/primitives.h:26-34, parsed in
+// components/image/conversions.h:77-91), and this loader used to take a bare QString - so
+// an image behind an Authorization header could not be loaded at all, and nothing said so.
+struct ImageRequest {
+    QString uri;
+    // Name/value pairs in the order JavaScript listed them, because a header may legally
+    // repeat and a map would silently keep one.
+    std::vector<std::pair<QString, QString>> headers;
+    // Empty means GET. Sent through sendCustomRequest either way - see ImageLoader.cpp.
+    QString method;
+    QByteArray body;
+
+    // What the decode cache is keyed by. The uri alone when there is nothing else to say,
+    // so the common case keys exactly as it did before this struct existed and
+    // Image.queryCache(uri) still finds what <Image source={{uri}}> put there. Two requests
+    // for the same url with different credentials are different images, hence the rest.
+    QString cacheKey() const;
+};
+
 class ImageLoader : public QObject {
 public:
     // A null image means the load failed; the reason has already been logged.
     using Callback = std::function<void(const QImage &image)>;
+    // Bytes so far and bytes expected, straight from QNetworkReply. `total` is -1 while the
+    // server has not said, which is what onProgress reports as an unknown length.
+    using ProgressCallback = std::function<void(qint64 loaded, qint64 total)>;
 
     static ImageLoader &instance();
 
     // `owner` is watched, not used: if it is gone by the time the pixels arrive, the
     // callback is dropped rather than run against a destroyed view.
     void load(const QString &uri, QObject *owner, Callback callback);
+
+    // The full form. `progress` is optional and only ever called for a remote fetch: a
+    // local file or a data: uri has no transfer to report on.
+    void load(const ImageRequest &request, QObject *owner, Callback callback,
+              ProgressCallback progress = {});
 
     // Whether the decoded pixels for this uri are in memory right now. Image.queryCache
     // asks this; it used to answer "nothing is cached" unconditionally, which was true of
@@ -53,11 +85,14 @@ private:
     ImageLoader();
     ~ImageLoader() override;
 
-    void deliver(const QString &uri, const QImage &image, QPointer<QObject> owner,
+    // `key` is ImageRequest::cacheKey(); `source` is the uri, which is what a decode from
+    // disk actually opens. They are the same string for every request that carries nothing
+    // but a uri.
+    void deliver(const QString &key, const QImage &image, QPointer<QObject> owner,
                  const Callback &callback);
-    void decodeInBackground(const QString &uri, QByteArray data, QPointer<QObject> owner,
-                            Callback callback);
-    void remember(const QString &uri, const QImage &image);
+    void decodeInBackground(const QString &key, const QString &uri, QByteArray data,
+                            QPointer<QObject> owner, Callback callback);
+    void remember(const QString &key, const QImage &image);
 
     // Small and bounded: artwork on a television is large, and an unbounded cache on a
     // device with a few hundred megabytes free is a leak with a nicer name.

@@ -2,6 +2,7 @@
 
 #include "QtEventLoop.h"
 
+#include <QtCore/QBuffer>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
@@ -83,6 +84,30 @@ private:
 
 }  // namespace
 
+QString ImageRequest::cacheKey() const {
+    if (headers.empty() && method.isEmpty() && body.isEmpty()) {
+        // The overwhelmingly common case, and deliberately identical to the uri: the cache
+        // was keyed by uri before ImageRequest existed, Image.queryCache(uri) asks by uri,
+        // and a key with decoration in it would answer "no" about images it holds.
+        return uri;
+    }
+    QString key = uri;
+    key += QLatin1Char('\n');
+    key += method.isEmpty() ? QStringLiteral("GET") : method;
+    for (const auto &header : headers) {
+        key += QLatin1Char('\n');
+        key += header.first;
+        key += QLatin1Char(':');
+        key += header.second;
+    }
+    if (!body.isEmpty()) {
+        // The body itself rather than a hash: an image request with a body is rare enough
+        // that the extra bytes are cheaper than a hash function nobody else needs.
+        key += QLatin1Char('\n');
+        key += QString::fromUtf8(body);
+    }
+    return key;
+}
 
 ImageLoader::ImageLoader() : network_(std::make_unique<QNetworkAccessManager>()) {}
 
@@ -98,17 +123,17 @@ bool ImageLoader::isCached(const QString &uri) const {
     return cache_.find(uri) != cache_.end();
 }
 
-void ImageLoader::remember(const QString &uri, const QImage &image) {
+void ImageLoader::remember(const QString &key, const QImage &image) {
     if (image.isNull()) {
         return;
     }
-    auto existing = cache_.find(uri);
+    auto existing = cache_.find(key);
     if (existing != cache_.end()) {
         return;
     }
 
-    cache_.emplace(uri, image);
-    order_.push_back(uri);
+    cache_.emplace(key, image);
+    order_.push_back(key);
     cachedBytes_ += sizeOf(image);
 
     while (cachedBytes_ > kCacheBudgetBytes && !order_.empty()) {
@@ -122,9 +147,9 @@ void ImageLoader::remember(const QString &uri, const QImage &image) {
     }
 }
 
-void ImageLoader::deliver(const QString &uri, const QImage &image, QPointer<QObject> owner,
+void ImageLoader::deliver(const QString &key, const QImage &image, QPointer<QObject> owner,
                           const Callback &callback) {
-    remember(uri, image);
+    remember(key, image);
     if (owner.isNull()) {
         // The view was unmounted while its artwork was being decoded, which on a TV
         // happens constantly: focus moves, a row scrolls away, the item is gone.
@@ -133,32 +158,41 @@ void ImageLoader::deliver(const QString &uri, const QImage &image, QPointer<QObj
     callback(image);
 }
 
-void ImageLoader::decodeInBackground(const QString &uri, QByteArray data, QPointer<QObject> owner,
-                                     Callback callback) {
+void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QByteArray data,
+                                     QPointer<QObject> owner, Callback callback) {
     auto *task = new DecodeTask(
             data.isEmpty() ? localPathFor(uri) : QString(), std::move(data),
-            [this, uri, owner, callback](QImage image) {
+            [this, key, uri, owner, callback](QImage image) {
                 // Back to the main thread: everything below this point touches the item
                 // tree, and the scene graph is not to be poked from a pool thread.
                 QCoreApplication::postEvent(
-                        this, new RunnableEvent([this, uri, image, owner, callback]() {
+                        this, new RunnableEvent([this, key, uri, image, owner, callback]() {
                             if (image.isNull()) {
                                 fprintf(stderr, "[image] could not decode %s\n",
                                         qPrintable(uri));
                             }
-                            deliver(uri, image, owner, callback);
+                            deliver(key, image, owner, callback);
                         }));
             });
     QThreadPool::globalInstance()->start(task);
 }
 
 void ImageLoader::load(const QString &uri, QObject *owner, Callback callback) {
+    ImageRequest request;
+    request.uri = uri;
+    load(request, owner, std::move(callback));
+}
+
+void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback callback,
+                       ProgressCallback progress) {
+    const QString &uri = request.uri;
     if (uri.isEmpty()) {
         callback(QImage());
         return;
     }
 
-    auto cached = cache_.find(uri);
+    const QString key = request.cacheKey();
+    auto cached = cache_.find(key);
     if (cached != cache_.end()) {
         // Synchronous on a hit, deliberately: the pixels are already here, and going
         // through the event loop would make a cached image arrive a frame late.
@@ -174,28 +208,59 @@ void ImageLoader::load(const QString &uri, QObject *owner, Callback callback) {
             callback(QImage());
             return;
         }
-        decodeInBackground(uri, QByteArray::fromBase64(uri.mid(comma + 1).toLatin1()), watched,
-                           std::move(callback));
+        decodeInBackground(key, uri, QByteArray::fromBase64(uri.mid(comma + 1).toLatin1()),
+                           watched, std::move(callback));
         return;
     }
 
     if (!isRemote(uri)) {
-        decodeInBackground(uri, {}, watched, std::move(callback));
+        decodeInBackground(key, uri, {}, watched, std::move(callback));
         return;
     }
 
-    QNetworkRequest request{QUrl(uri)};
-    request.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
-    QNetworkReply *reply = network_->get(request);
+    QNetworkRequest networkRequest{QUrl(uri)};
+    networkRequest.setAttribute(QNetworkRequest::FollowRedirectsAttribute, true);
+    // source.headers. Set as raw headers rather than through the typed setters, because
+    // what arrives is whatever JavaScript wrote - Authorization, Cookie, a bearer token,
+    // anything - and Qt only knows the handful it has enums for.
+    for (const auto &header : request.headers) {
+        networkRequest.setRawHeader(header.first.toUtf8(), header.second.toUtf8());
+    }
+
+    // The QIODevice overload of sendCustomRequest, for every verb including GET: the
+    // QByteArray one arrived in Qt 5.8 and is the symbol that kept this port off webOS
+    // 4.4.2, and platform/Networking.cpp already carries that scar. The buffer is parented
+    // to the reply so it lives exactly as long as the request does.
+    auto *body = new QBuffer();
+    body->setData(request.body);
+    body->open(QIODevice::ReadOnly);
+    const QByteArray verb =
+            request.method.isEmpty() ? QByteArray("GET") : request.method.toUpper().toUtf8();
+    QNetworkReply *reply = network_->sendCustomRequest(networkRequest, verb, body);
+    body->setParent(reply);
+
+    if (progress) {
+        // onProgress. Emitted from the reply's own thread, which is this one, so there is
+        // nothing to hop - but the view may still be unmounted mid-transfer, hence the
+        // same QPointer guard the delivery uses.
+        QObject::connect(reply, &QNetworkReply::downloadProgress, this,
+                         [watched, progress](qint64 loaded, qint64 total) {
+                             if (watched.isNull()) {
+                                 return;
+                             }
+                             progress(loaded, total);
+                         });
+    }
+
     QObject::connect(reply, &QNetworkReply::finished, this,
-                     [this, uri, reply, watched, callback]() {
+                     [this, uri, key, reply, watched, callback]() {
                          const QByteArray data = reply->readAll();
                          if (reply->error() != QNetworkReply::NoError) {
                              fprintf(stderr, "[image] %s: %s\n", qPrintable(uri),
                                      qPrintable(reply->errorString()));
-                             deliver(uri, QImage(), watched, callback);
+                             deliver(key, QImage(), watched, callback);
                          } else {
-                             decodeInBackground(uri, data, watched, callback);
+                             decodeInBackground(key, uri, data, watched, callback);
                          }
                          reply->deleteLater();
                      });
