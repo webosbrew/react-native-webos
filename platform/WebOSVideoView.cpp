@@ -42,31 +42,69 @@ bool WebOSVideoView::ensurePlayer() {
 
     // The window control is how a plane-based backend is driven: it takes a rectangle rather
     // than a surface to paint into. Asking the service for it by interface id is the
-    // documented route, and it doubles as the test for whether this television has the webOS
-    // backend at all.
-    if (QMediaService *service = player_->service()) {
-        windowControl_ = qobject_cast<QVideoWindowControl *>(
-                service->requestControl(QVideoWindowControl_iid));
+    // documented route, and on a television it doubles as the test for whether this set has
+    // the webOS backend at all.
+    //
+    // The HOST BUILD DOES NOT ASK, and that is the whole of this block. Qt's own gstreamer
+    // mediaservice implements QVideoWindowControl as well - QGstreamerVideoWindow - and the
+    // interface is the only thing the two have in common. On webOS the control drives a
+    // hardware plane: a layer of its own, which setDisplayRect positions and which the
+    // compositor shows through the app's surface. On a desktop setWinId hands the sink THIS
+    // APP'S TOP-LEVEL WINDOW and the picture is painted into it, over everything the scene
+    // graph drew; setDisplayRect is then advisory, reaching the sink as
+    // GstVideoOverlay::set_render_rectangle, which xvimagesink implements and ximagesink
+    // does not - and ximagesink is the fallback on any X server with no Xv port, which is
+    // every Xwayland, WSLg included ("No Xv Port available" from
+    // `gst-launch-1.0 videotestsrc ! xvimagesink`). Measured here: applyPlaneGeometry asked
+    // for 82,126 1116x626, the control accepted it and read the same rectangle back, and the
+    // picture still covered all 1920x1080 of the window. That is the "video is running in
+    // fullscreen" report, and it dates from installing qt5multimedia5-plugins rather than
+    // from any change in this file - before that there was no backend to offer the control.
+    //
+    // So the desktop keeps the contract this target was given: every event and every
+    // command, and no picture. Positioning it is the one thing that cannot be had here, so
+    // the choice is between no picture and one over the whole UI - and a video covering the
+    // app with nothing to say why is the worse of the two. RN_WEBOS_HOST_VIDEO_WINDOW=1 asks
+    // for it anyway, fullscreen and all, for someone who would rather see frames than layout.
+    bool takeWindowControl = true;
+#if RN_WEBOS_HOST_BUILD
+    takeWindowControl = qEnvironmentVariableIsSet("RN_WEBOS_HOST_VIDEO_WINDOW");
+#endif
+    if (takeWindowControl) {
+        if (QMediaService *service = player_->service()) {
+            windowControl_ = qobject_cast<QVideoWindowControl *>(
+                    service->requestControl(QVideoWindowControl_iid));
+        }
     }
     // No control is not fatal, and treating it as fatal cost this port the ability to work
     // on <Video> anywhere but a television.
     //
     // The plane is how a picture reaches the screen, and only that. Duration, position,
     // buffering, end-of-media, errors and seeking are all QMediaPlayer's, and QMediaPlayer
-    // works against any backend Qt has - so a desktop with the gstreamer mediaservice gets
-    // every event and every command, and no picture. That is exactly the half an app's own
-    // logic is written against, and it is now testable off-set.
-    //
-    // On a TELEVISION this message means something is genuinely wrong: the webOS backend is
-    // the only thing that provides this interface, and without it there is no picture on the
-    // one device that has to show one.
+    // works against any backend Qt has - so a desktop gets every event and every command,
+    // and no picture. That is exactly the half an app's own logic is written against, and it
+    // is testable off-set.
     if (windowControl_ == nullptr) {
+#if RN_WEBOS_HOST_BUILD
+        fprintf(stderr,
+                "[video] host build: playback, events and commands work, the picture does "
+                "not.\n"
+                "        Qt's gstreamer backend does offer a QVideoWindowControl here, but it "
+                "paints into\n"
+                "        this app's own window and cannot position the picture without an Xv "
+                "port, so\n"
+                "        taking it covers the whole UI. RN_WEBOS_HOST_VIDEO_WINDOW=1 takes it "
+                "anyway.\n");
+#else
+        // On a TELEVISION this means something is genuinely wrong: the webOS backend is the
+        // only thing that provides this interface, and without it there is no picture on the
+        // one device that has to show one.
         fprintf(stderr,
                 "[video] no QVideoWindowControl: playback and events will work, the picture "
                 "will not.\n"
-                "        Expected on a desktop, where Qt's own backend has no plane. On a "
-                "television it means\n"
-                "        the umedia mediaservice plugin is missing.\n");
+                "        On a television it means the umedia mediaservice plugin is "
+                "missing.\n");
+#endif
     } else {
         // Which window the plane belongs to. The backend exports an element *from* a
         // QWindow - its log says "Window is not created yet!" when it cannot find one - and

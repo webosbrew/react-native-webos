@@ -211,6 +211,14 @@ target_link_libraries(${TARGET}
 target_compile_reactnative_options(${TARGET} PRIVATE)
     target_compile_definitions(${TARGET} PRIVATE RN_WEBOS_HAVE_VIDEO=${_have_video})
 
+    # Which target this is, for the one place where a desktop and a television disagree
+    # about what an interface MEANS rather than about whether it exists: Qt's own gstreamer
+    # backend implements QVideoWindowControl, and it paints into the app's window instead of
+    # positioning a hardware plane - see platform/WebOSVideoView.cpp. Always defined, 0 or 1,
+    # so `#if RN_WEBOS_HOST_BUILD` reads the same way RN_WEBOS_HAVE_VIDEO already does.
+    target_compile_definitions(${TARGET} PRIVATE
+            RN_WEBOS_HOST_BUILD=$<BOOL:${RN_WEBOS_HOST}>)
+
     # Hidden by default, so that the sealing pass in app/CMakeLists.txt can localise every
     # symbol this half defines and leave only its entry point global. Without it the two
     # halves collide on every non-inline member they both define - WebOSView::updateOutline
