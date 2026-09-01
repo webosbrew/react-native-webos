@@ -49,8 +49,9 @@ jobs:
   # mount, and did any command reach no handler. Any one alone can be passed by an app that
   # is broken.
   #
-  # Under QT_QPA_PLATFORM=offscreen, so it needs no display and no xvfb. It cannot grab a
-  # frame that way, which is fine: --smoke counts the mounting tree rather than looking at it.
+  # Under xvfb rather than QT_QPA_PLATFORM=offscreen - see LIBGL_ALWAYS_SOFTWARE below for
+  # why offscreen aborts here. Having a real X server means a frame can be GRABBED as well as
+  # counted, so a check here is not limited to what --smoke can see from the mounting tree.
   #
   # QUESTION 2: is the API wiring actually behaving?
   #
