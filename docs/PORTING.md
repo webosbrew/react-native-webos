@@ -3469,6 +3469,124 @@ plain UTF-16 compare, which is precisely the answer `PlatformUnicodeLite` gave, 
 generated on the machine: Qt parses the name itself and takes its data from ICU, confirmed by
 running the suite under locales absent from `locale -a`.
 
+## requestAnimationFrame, and the frame that was not one
+
+`requestAnimationFrame` was not paced by anything. Measured on the host target with a probe that
+counts its own ticks over five seconds against a `setTimeout(16)` control - one of the
+gitignored instruments in `examples/apps/basic`, built the way that directory's README
+describes:
+
+```
+RAF   ticks=1117480 in 5250ms = 212853 Hz
+TIMER setTimeout(16) ticks=325 = 62 Hz
+DELTA min=0ms max=5ms mean=0.00ms
+```
+
+`setTimeout(16)` in the same run is correct, so this was rAF's own problem and not the
+timers'. The cost was 78% of a core, 902 MB resident, and - because `Animated`'s JavaScript
+driver rides rAF - **424 value updates from a 200 ms `Animated.timing`** where about 13 are
+wanted. Every one of those is a JavaScript callback, a shadow tree update and a commit.
+
+**Two layers, each reasonable alone.** React Native's bridgeless runtime implements rAF as a
+zero-delay timer - `TimerManager.cpp` says so itself, "the same as setTimeout(0) ... isn't
+exactly how requestAnimationFrame is supposed to work on web" - and `QtTimerRegistry` turns
+any `createTimer` into a `QTimer` with `setInterval(0)`, which in Qt means "again on every
+pass of the event loop". Android intercepts that zero and routes it through a `Choreographer`,
+iOS through a `CADisplayLink`. Nothing intercepted it here, so it meant what Qt says it means.
+
+**The tidy fix is not available, and this is the part worth writing down.** `TimerManager`
+does pass a `TimerSource::RequestAnimationFrame` alongside the delay, so it looks at first as
+though the platform has been told which timers are frames and is merely ignoring it. It has
+not been: `PlatformTimerRegistry` declares only `createTimer(uint32_t, double)`, and
+`TimerManager.cpp:102` drops the source before the platform is called. The registry cannot
+tell rAF from `setTimeout(0)`, and there is no version of this fix that lives in
+`QtEventLoop.h`.
+
+Threading the source through would mean patching ReactCommon, which is disqualifying here for
+a reason specific to how this package is consumed: **ReactCommon is compiled from the
+consuming app's `react-native` install**, not from one this repository controls. A fix
+requiring a patched React Native is a fix every app using this package would have to apply
+for itself.
+
+**So rAF is served by the platform instead**, in `AnimationFrameQueue`
+(`platform/ReactHost.cpp`), deliberately shadowing React Native's. The seam is exact:
+`ReactInstance::initializeRuntime` calls `timerManager_->attachGlobals(runtime)` and then, on
+the very next line, the bindings install function - which is the lambda in
+`ReactHost::installBindings` - and `attachGlobals` installs rAF with a plain writable
+`setProperty`. Ours therefore lands second and wins. The argument checks and their messages
+are React Native's own, word for word, so nothing an app can observe changes except pacing.
+
+The queue is drained from `ReactHost::tick`, which is the 16 ms clock that already exists and
+already steps `WebOSAnimationChoreographer` for `useNativeDriver: true`. That is the point of
+choosing it over a real vsync source: **"next frame" now means one thing on this platform
+rather than two.** `QQuickWindow::frameSwapped` was the alternative and is the wrong one - it
+stops firing when the scene is static, so a rAF pump built on it would stall unless it also
+forced a repaint every frame forever, which on a television is GPU burned to keep a clock
+running.
+
+Two details in it are load-bearing:
+
+* **The pending list is swapped out before dispatch.** A callback that asks for another frame
+  - which is how rAF is normally used, and exactly what `Animated`'s JavaScript driver does -
+  must land in the new list and run next frame. Dispatching out of the live list would let a
+  self-rescheduling loop feed itself for as long as it kept going, and the spin would only
+  have moved from the timer registry into the queue.
+* **Cancelling reaches the batch being dispatched**, by marking rather than erasing, since the
+  loop is walking that vector. Cancelling from inside an earlier callback of the same frame is
+  specified behaviour and is how an app stops an animation without letting one more frame
+  through.
+
+After, from the same probe and the same binary:
+
+```
+RAF   ticks=329 in 5251ms = 63 Hz
+TIMER setTimeout(16) ticks=322 = 61 Hz
+DELTA min=12ms max=17ms mean=15.99ms
+ANIMATED 200ms JS driver updates=13 (expected about 13)
+```
+
+78% of a core to 4%, and 902 MB resident to 208 MB - the memory was 1.1 million rAF
+callbacks' worth of per-call `RN$rafFn` wrappers and timer entries, allocated and collected
+as fast as the event loop could turn.
+
+A second probe asserted the contract rather than the rate, and is the one to rebuild before
+touching any of this: ordering, cancellation before the frame, cancellation from inside the
+batch being dispatched, a nested request deferring to the next frame rather than running
+inline, the timestamp advancing between frames, and both of React Native's argument errors.
+Eight checks, all passing - because pacing something is the kind of change that looks right
+at 60 Hz and has quietly broken cancellation.
+
+**Noticed in passing, and deliberately left alone.** The timestamp rAF hands a callback is
+large - 1,628,031,635 ms against a system uptime of 1,628,049,490 ms - because
+`performance.now()` counts from **boot** rather than from app start. That is not this port's
+doing and not a bug to file: it is React Native's behaviour on every platform, and upstream
+says so where it happens, in `NativePerformance::now`:
+
+```cpp
+  // This is not spec-compliant, as this is the duration from system boot to
+  // now, instead of from app startup to now.
+  // This should be carefully changed eventually.
+```
+
+`timeOrigin` is matched to it - `unsafeOriginFromUnixTimeStamp`, Unix epoch to boot - so the
+pair is self-consistent and `timeOrigin + now()` still lands on `Date.now()`. The two cannot
+be changed independently, which is most of why this port should not change either: a platform
+where the clock starts near zero when every other React Native platform's does not is a
+surprise bought at the price of a harmless deviation.
+
+What matters for rAF is narrower, and is the reason `AnimationFrameQueue` reads
+`performance.now()` rather than keeping a clock of its own: **the frame timestamp and
+`performance.now()` must be the same clock**, because `performance.now() - timestamp` is an
+ordinary thing to write. An app-relative frame timestamp beside a boot-relative
+`performance.now()` would break that silently, in arithmetic that looks correct.
+
+Precision is not a consideration either way, though it is the first thing anyone reaches for:
+at 1.6e9 ms a double's ULP is 2^-22 ms, about 0.24 ns, and at a hundred days of uptime still
+only about 2 ns. The one genuine cost of a boot-relative clock is that its magnitude tracks
+host uptime, so anything that only misbehaves at large values stays hidden on a freshly booted
+development machine - the same shape as the 1.0e7 sentinel that put right-aligned text ten
+million pixels off screen. That is an argument for a test, not for a different epoch.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers

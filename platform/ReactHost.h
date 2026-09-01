@@ -38,6 +38,7 @@ class QtTimerRegistry;
 class KeyInput;
 class WebOSEventBeat;
 class WebOSAnimationChoreographer;
+class AnimationFrameQueue;
 
 class ReactHost {
 public:
@@ -182,6 +183,14 @@ private:
     std::shared_ptr<ComponentDescriptorProviderRegistry> componentProviders_;
     // The animation clock, ticked from tick(). Shared because the Scheduler keeps it.
     std::shared_ptr<WebOSAnimationChoreographer> animationChoreographer_;
+    // JavaScript's half of that same clock: this platform's own requestAnimationFrame,
+    // which shadows React Native's and is drained from tick() beside the choreographer.
+    // See platform/ReactHost.cpp for why rAF is served here rather than by the timer
+    // registry. Incomplete on purpose - it holds jsi types, which do not belong in a
+    // header this widely included, and the out-of-line destructor makes that legal.
+    // Declared after instance_ so that it is destroyed BEFORE the runtime whose functions
+    // it holds.
+    std::unique_ptr<AnimationFrameQueue> animationFrames_;
     std::shared_ptr<Scheduler> scheduler_;
     std::unique_ptr<SurfaceHandler> surfaceHandler_;
     std::unique_ptr<KeyInput> keyInput_;

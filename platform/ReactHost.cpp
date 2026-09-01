@@ -51,6 +51,7 @@
 
 #include <unistd.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -122,6 +123,168 @@ private:
     // plain bool that is a data race, and the read is exactly the shape an optimiser is
     // free to hoist out of the loop it sits in.
     std::atomic<bool> running_{false};
+};
+
+// requestAnimationFrame, paced to the frame clock.
+//
+// WHY THIS IS HERE AND NOT IN THE TIMER REGISTRY, because the next person to look will
+// otherwise walk the same dead end: React Native's own rAF is a timer. TimerManager
+// ::attachGlobals installs one that calls createTimer with a delay of 0 and a
+// TimerSource::RequestAnimationFrame beside it, and that source argument is where the
+// pacing was meant to come from. It never arrives anywhere it could be used.
+// PlatformTimerRegistry declares only createTimer(timerID, delayMS), and TimerManager
+// drops the source before calling the platform - so QtTimerRegistry cannot tell rAF from
+// setTimeout(0). Both become a QTimer with an interval of 0, which in Qt means "again on
+// every pass of the event loop". Measured on the desktop host that is ~220,000 callbacks
+// per second, a mean gap of 0.00 ms and most of a core; an Animated.timing of 200 ms on
+// the JavaScript driver produced 398 value updates, each one a shadow tree update and a
+// commit, where about 13 were wanted (issue #14).
+//
+// Threading the source through to the registry would be the tidy fix and it is not
+// available: ReactCommon is compiled from the CONSUMING app's react-native install, so a
+// change there is one that every app using this package would have to apply for itself.
+//
+// So rAF is served here instead, deliberately shadowing React Native's.
+// ReactInstance::initializeRuntime calls timerManager_->attachGlobals(runtime) and then,
+// on the very next line, the bindings install function - the lambda in
+// ReactHost::installBindings - and attachGlobals installs with a plain writable
+// setProperty. Ours therefore lands second and wins. Nothing an app can observe changes
+// except the pacing: the argument checks and their messages below are React Native's own,
+// word for word, and the callback still receives a DOMHighResTimeStamp.
+//
+// What it buys is that "next frame" comes to mean to JavaScript exactly what it already
+// means to the native driver - the 16 ms clock ReactHost::tick runs on, the same one
+// WebOSAnimationChoreographer steps `useNativeDriver: true` from. The two drivers now
+// advance on one clock rather than one of them free-running.
+//
+// Single-threaded on purpose, and therefore lock-free: JavaScript runs on the Qt main
+// thread in this port (see platform/QtEventLoop.h), so the two host functions below and
+// the dispatch out of tick() are all that thread. If a JS thread is ever introduced this
+// needs a lock, and QtEventLoop.h is the file that would change.
+class AnimationFrameQueue {
+public:
+    // Registration order is the contract - the web runs a frame's callbacks in the order
+    // they were asked for - so this is a vector and not a map. The list is short: an app
+    // with more than a handful of requests outstanding on one frame is doing something
+    // unusual, and a linear cancel over that is cheaper than the hashing would be.
+    uint32_t request(jsi::Runtime &runtime, const jsi::Value &callback) {
+        // Skipping 0 on the wrap keeps the sentinel below meaning only what it says. Two
+        // and a bit years of unbroken 60 Hz to get here, so this is insurance rather than
+        // a case anyone will meet - but a wrapped handle would be silently cancelled at
+        // birth, which is the kind of bug that is never found.
+        if (nextHandle_ == 0) {
+            nextHandle_ = 1;
+        }
+        const uint32_t handle = nextHandle_++;
+        pending_.push_back(
+                Request{handle, callback.getObject(runtime).getFunction(runtime)});
+        return handle;
+    }
+
+    // Cancelling has to reach both lists. One that has not been dispatched is simply
+    // dropped; one in the batch being run right now is MARKED rather than erased, because
+    // the loop in dispatch() is walking that very vector. Cancelling from inside an
+    // earlier callback of the same frame is specified behaviour, and apps lean on it to
+    // stop an animation without letting one more frame of it through.
+    void cancel(uint32_t handle) {
+        if (handle == 0) {
+            return;
+        }
+        for (auto request = pending_.begin(); request != pending_.end(); ++request) {
+            if (request->handle == handle) {
+                pending_.erase(request);
+                return;
+            }
+        }
+        for (auto &request : dispatching_) {
+            if (request.handle == handle) {
+                request.handle = 0;
+            }
+        }
+    }
+
+    // One frame's worth. Returns immediately when nothing asked for a frame, so an idle
+    // app pays nothing for this - not even the performance.now() lookup below.
+    void dispatch(jsi::Runtime &runtime) {
+        if (pending_.empty()) {
+            return;
+        }
+
+        // THE SWAP IS THE FIX. A callback that asks for another frame - which is how rAF
+        // is normally used, and precisely what Animated's JavaScript driver does - must
+        // land in the NEW pending list and run on the NEXT frame. Dispatching out of the
+        // live list instead would let a self-rescheduling loop feed itself for as long as
+        // the loop kept going, and the spin would merely have moved from the timer
+        // registry to here.
+        dispatching_.clear();
+        dispatching_.swap(pending_);
+
+        // One frame presents one timestamp, so performance.now() is read once for the
+        // whole batch rather than per callback - which is both cheaper and the more
+        // correct of the two. See RN$rafFn in TimerManager.cpp for the value's shape.
+        const jsi::Value timestamp(frameTimestamp(runtime));
+
+        for (auto &request : dispatching_) {
+            // Cancelled by an earlier callback in this same batch.
+            if (request.handle == 0) {
+                continue;
+            }
+            try {
+                request.callback.call(runtime, &timestamp, static_cast<size_t>(1));
+            } catch (const jsi::JSError &error) {
+                // One bad callback must not take the rest of the frame with it. Reported
+                // the way every other unhandled JavaScript error in this file is - counted
+                // so --smoke fails on it, and printed so it is visible as it happens.
+                ++jsErrors;
+                fprintf(stderr, "[js] unhandled in requestAnimationFrame: %s\n",
+                        error.getMessage().c_str());
+            } catch (const std::exception &failure) {
+                ++jsErrors;
+                fprintf(stderr, "[js] unhandled in requestAnimationFrame: %s\n",
+                        failure.what());
+            }
+        }
+        // Released here rather than at the top of the next frame: these hold jsi::Function
+        // references, and holding them a frame longer than they are needed keeps whatever
+        // they close over alive for that long too.
+        dispatching_.clear();
+    }
+
+private:
+    struct Request {
+        // Zero means cancelled while this batch was being dispatched; handles handed out
+        // to JavaScript start at 1 so the value can never collide with a live one.
+        uint32_t handle;
+        jsi::Function callback;
+    };
+
+    // performance.now(), defensively. It is installed by React Native's own polyfills
+    // during InitializeCore, so it is there in practice - but a frame is not the place to
+    // find out otherwise. A bundle that has not got that far yet, or a runtime where the
+    // lookup throws, gets a timestamp of 0 rather than a dropped frame.
+    static double frameTimestamp(jsi::Runtime &runtime) {
+        try {
+            auto performance = runtime.global().getProperty(runtime, "performance");
+            if (!performance.isObject()) {
+                return 0;
+            }
+            auto performanceObject = performance.getObject(runtime);
+            auto now = performanceObject.getProperty(runtime, "now");
+            if (!now.isObject() || !now.getObject(runtime).isFunction(runtime)) {
+                return 0;
+            }
+            auto value = now.getObject(runtime).getFunction(runtime).callWithThis(
+                    runtime, performanceObject);
+            return value.isNumber() ? value.getNumber() : 0;
+        } catch (const std::exception &) {
+            return 0;
+        }
+    }
+
+    std::vector<Request> pending_;
+    std::vector<Request> dispatching_;
+    // Positive and monotonic, as the web requires of a handle.
+    uint32_t nextHandle_{1};
 };
 
 // The delegate is how Fabric reaches a platform. Every finished transaction arrives here
@@ -335,6 +498,7 @@ ReactHost::~ReactHost() {
 }
 
 void ReactHost::installBindings() {
+    animationFrames_ = std::make_unique<AnimationFrameQueue>();
     instance_->initializeRuntime({}, [this](jsi::Runtime &runtime) {
         UIManagerBinding::createAndInstallIfNeeded(runtime, scheduler_->getUIManager());
 
@@ -426,6 +590,58 @@ void ReactHost::installBindings() {
                             // And into --log-file, for the television, where stderr goes
                             // nowhere at all - see platform/JsLog.h.
                             writeJsLog(kNames[index], text);
+                            return jsi::Value::undefined();
+                        }));
+
+        // requestAnimationFrame, ours rather than React Native's.
+        //
+        // This runs immediately after TimerManager::attachGlobals installed React
+        // Native's, on the next line of ReactInstance::initializeRuntime, and that one was
+        // set with a plain writable setProperty - so these two overwrite it. The class
+        // comment on AnimationFrameQueue has the whole of why, including why the tidy fix
+        // in the timer registry is not available to this port.
+        //
+        // The argument checks and their messages are React Native's own, copied word for
+        // word, so an app that feeds rAF something that is not a function still gets
+        // exactly the error it would get anywhere else.
+        runtime.global().setProperty(
+                runtime, "requestAnimationFrame",
+                jsi::Function::createFromHostFunction(
+                        runtime, jsi::PropNameID::forAscii(runtime, "requestAnimationFrame"),
+                        1,  // callback
+                        [this](jsi::Runtime &rt, const jsi::Value & /*thisVal*/,
+                               const jsi::Value *args, size_t count) -> jsi::Value {
+                            if (count == 0) {
+                                throw jsi::JSError(
+                                        rt,
+                                        "requestAnimationFrame must be called with at least "
+                                        "one argument (i.e: a callback)");
+                            }
+                            if (!args[0].isObject() || !args[0].asObject(rt).isFunction(rt)) {
+                                throw jsi::JSError(
+                                        rt,
+                                        "The first argument to requestAnimationFrame must be "
+                                        "a function.");
+                            }
+                            return jsi::Value(static_cast<double>(
+                                    animationFrames_->request(rt, args[0])));
+                        }));
+
+        runtime.global().setProperty(
+                runtime, "cancelAnimationFrame",
+                jsi::Function::createFromHostFunction(
+                        runtime, jsi::PropNameID::forAscii(runtime, "cancelAnimationFrame"),
+                        1,  // handle
+                        [this](jsi::Runtime & /*rt*/, const jsi::Value & /*thisVal*/,
+                               const jsi::Value *args, size_t count) -> jsi::Value {
+                            // Anything that is not a handle we handed out is ignored rather
+                            // than reported, which is what the web does with it.
+                            if (count > 0 && args[0].isNumber()) {
+                                const double handle = args[0].getNumber();
+                                if (handle >= 1 && handle <= UINT32_MAX) {
+                                    animationFrames_->cancel(static_cast<uint32_t>(handle));
+                                }
+                            }
                             return jsi::Value::undefined();
                         }));
 
@@ -590,6 +806,15 @@ void ReactHost::tick() {
     }
 
     runtimeExecutor_([this](jsi::Runtime &runtime) {
+        // rAF callbacks first, for the same reason the event beats went first above: the
+        // web runs a frame's animation callbacks before style and paint, so whatever state
+        // one of them sets is rendered by the commit this frame rather than the next one.
+        // Running them after callExpiredTasks would cost every rAF-driven animation a
+        // frame of latency. See AnimationFrameQueue for why JavaScript's rAF is this
+        // platform's to drive at all.
+        if (animationFrames_) {
+            animationFrames_->dispatch(runtime);
+        }
         runtimeScheduler_->callExpiredTasks(runtime);
         runtime.drainMicrotasks();
     });
