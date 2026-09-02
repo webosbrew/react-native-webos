@@ -4010,9 +4010,46 @@ teardown ever overruns and SIGKILL lands inside it, that is acceptable: the even
 delivered and the process is going away regardless. What must not overrun is the window the
 listener runs in.
 
-The lifecycle `close` branch is kept for firmware that does implement it, and now routes
-through the same shutdown. Whether a version 2 interface really sends it, and with what
-budget, is untested - this port has no set that implements `registerApp`.
+### Corroborated from two independent sources
+
+The 1000 was then read a second way, out of `webos-firmwares/05.70.50.01-HE_DTV_W16R` -
+starfish 3.4.3, the same panel generation as the uh6100 - where `NativeAppLifeHandler::close`
+at `0xb61d4` arms `g_timeout_add(1000, start_force_close, ...)` before shelling out to
+`/bin/kill -s SIGTERM`. And a third, in webOS OSE's own source:
+`src/core/lifecycle/life_handler/nativeapp_life_handler.cpp:34` is
+`#define TIMEOUT_FOR_FORCE_KILL 1000`, and OSE HEAD still carries `TIMEOUT_CLOSE = 1000` in
+`src/base/RunningApp.h` with the comment "App should be closed within 1 second". **Stable
+from starfish 3.4.3 to OSE HEAD**, compile-time in all three, configurable in none.
+
+OSE also confirms the structural finding by a different method than reading a disassembly:
+`NativeAppLifeCycleInterfaceVer1::CloseAsPolicy` sends SIGTERM and arms the timer with **no
+`SendEvent` call anywhere in it**, and the only payload version 1 ever produces is
+`MakeRelaunchParams`. The 3.4.3 binary agrees from the other end - its `.rodata` holds no
+`"message"`, `"relaunch"` or `"close"` event literal to build such a payload from.
+
+`start_force_close` is a **repeating** 1 Hz source, not a one-shot: SIGKILL, `try_count++`,
+return `G_SOURCE_CONTINUE`, and at `try_count > 10` one last kill of the parent alone. So the
+full escalation runs about eleven seconds, though nothing after the first SIGKILL concerns a
+process that has already died.
+
+**There is no acknowledgement.** No reply, no luna callback, nothing to send. `StopTimerToKillApp`
+is called only from the `GChildWatch` on process exit: the timer is cancelled by the app
+actually dying and by nothing else. Exiting IS the acknowledgement.
+
+### What version 2 would allow, if this port ever meets it
+
+The lifecycle `close` branch is kept for firmware that implements it and routes through the
+same shutdown - but its budget is not the same second. OSE's
+`NativeAppLifeCycleInterfaceVer2::CloseAsPolicy` sends `{"event":"close","reason":...}` and
+then arms **1000 ms when `item->IsMemoryReclaim()` and 10000 ms otherwise**, with no SIGTERM
+at any point. An ordinary version 2 close therefore allows ten times what is spent here.
+
+The smaller budget is used anyway, deliberately: which of the two applies depends on a
+`reason` string this port has never seen, and being killed mid-write is worse than exiting
+with time to spare. It stays conservative until a set that implements `registerApp` can be
+measured. Also worth knowing when that happens: QML and web apps have no timeout on this path
+at all - `qmlapp_life_handler.cpp` and `webapp_life_handler.cpp` contain no SIGTERM, SIGKILL
+or timeout, delegating to the QML runner and WAM. The 1000/10000 pair is native-only.
 
 Two things to remember about the other end of the same second: SIGTERM goes to the app **and
 every descendant**, so a child process gets it at the same moment; and closes routed through

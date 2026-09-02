@@ -1247,12 +1247,26 @@ void ReactHost::subscribeToLifeCycle(bool version2) {
                         setApplicationActive(false);
                     } else if (name == "close") {
                         // NEVER SEEN ON webOS 3.4.0, and kept for the firmware that does
-                        // implement it. That SAM does not deliver a close event to a native
-                        // app at all - the registerNativeApp subscription is used only for
-                        // relaunch - so on that generation shutdown arrives as SIGTERM and
-                        // is handled in tick() instead. Whether a version 2 interface really
-                        // sends this, and what budget comes with it, is untested: this port
-                        // has no set that implements registerApp.
+                        // implement it. That SAM sends no lifecycle payload to a version 1
+                        // app at all - confirmed twice over, in webOS OSE's
+                        // NativeAppLifeCycleInterfaceVer1::CloseAsPolicy, which sends SIGTERM
+                        // and arms the kill timer with no SendEvent anywhere in it, and in a
+                        // 3.4.3 starfish binary whose .rodata holds no "message", "relaunch"
+                        // or "close" event literal to build one from. Shutdown there arrives
+                        // as SIGTERM and is handled in tick().
+                        //
+                        // Version 2 is where this branch lives, and its budget is NOT the
+                        // same second. OSE's NativeAppLifeCycleInterfaceVer2::CloseAsPolicy
+                        // sends {"event":"close","reason":...} and then arms 1000 ms when
+                        // item->IsMemoryReclaim() and 10000 ms otherwise, with no SIGTERM at
+                        // any point. So an ordinary version 2 close allows ten times what is
+                        // spent here.
+                        //
+                        // The smaller budget is used anyway, deliberately: which of the two
+                        // applies depends on a `reason` string this port has never seen, and
+                        // being killed mid-write is worse than exiting with time to spare.
+                        // Untested either way - no set this port runs on implements
+                        // registerApp - so it stays conservative until one can be measured.
                         beginShutdown("lifecycle close");
                     }
                 } catch (const std::exception &failure) {
