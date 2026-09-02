@@ -56,6 +56,41 @@ const WebOSTextInput = NativeComponentRegistry.get('WebOSTextInput', () => ({
         // Without this the prop below is dropped before it reaches C++ and the input is
         // not focusable at all - see the comment where it is set.
         focusable: true,
+
+        // Everything from here down is issue #29, and it is one gap rather than twenty.
+        //
+        // `BaseTextInputProps` - the shared, cross-platform half of React Native's text
+        // input props - has a field for NONE of these. Each is a trait a platform adds in
+        // its own props class, and until platform/WebOSTextInputProps.h existed this port
+        // had no such class, so there was nowhere for any of them to land. The visible end
+        // of that was a sign-in screen rendering its password in plain text on a television.
+        //
+        // Listed here whether the renderer acts on them or not, and that is deliberate. A
+        // prop absent from this list never reaches C++, so it never reaches the prop audit
+        // either - and a prop the audit cannot see is one it cannot report. Carrying the
+        // ones that cannot work on a television is what turns them from silently forgotten
+        // into named and explained; RN_WEBOS_PROPS=1 prints which is which, and
+        // platform/PropAudit.cpp says why for each.
+        secureTextEntry: true,
+        keyboardType: true,
+        inputMode: true,
+        returnKeyType: true,
+        enterKeyHint: true,
+        autoCorrect: true,
+        spellCheck: true,
+        caretHidden: true,
+        selectTextOnFocus: true,
+        clearTextOnFocus: true,
+        showSoftInputOnFocus: true,
+        enablesReturnKeyAutomatically: true,
+        rows: true,
+        autoComplete: true,
+        textContentType: true,
+        importantForAutofill: true,
+        contextMenuHidden: true,
+        clearButtonMode: true,
+        keyboardAppearance: true,
+        inputAccessoryViewID: true,
     },
 }));
 

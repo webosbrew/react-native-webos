@@ -9,11 +9,15 @@
  *
  * What is borrowed is `BaseTextInputProps`, which sits in the shared part of that
  * directory and is genuinely cross-platform: text, placeholder, colours, maxLength, and
- * the text attributes a paragraph needs. js/TextInput.webos.js is the other half.
+ * the text attributes a paragraph needs. Everything about how a field BEHAVES is not in
+ * there - it is what each platform's own props class adds - so this port has one of those
+ * too, WebOSTextInputProps, and the shadow node below is built on it rather than on the
+ * shared class. js/TextInput.webos.js is the other half.
  */
 #pragma once
 
-#include <react/renderer/components/textinput/BaseTextInputProps.h>
+#include "WebOSTextInputProps.h"
+
 #include <react/renderer/components/view/ConcreteViewShadowNode.h>
 #include <react/renderer/components/view/ViewEventEmitter.h>
 #include <react/renderer/core/ConcreteComponentDescriptor.h>
@@ -43,7 +47,7 @@ public:
 // 0x0. An app that set no height got a control two pixels wide - present, focusable, and
 // invisible.
 class WebOSTextInputShadowNode final
-    : public ConcreteViewShadowNode<WebOSTextInputComponentName, BaseTextInputProps,
+    : public ConcreteViewShadowNode<WebOSTextInputComponentName, WebOSTextInputProps,
                                     WebOSTextInputEventEmitter> {
 public:
     using ConcreteViewShadowNode::ConcreteViewShadowNode;

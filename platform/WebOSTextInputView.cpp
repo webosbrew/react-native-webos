@@ -53,14 +53,22 @@ float WebOSTextInputView::defaultBorderRadius() const {
     return defaults::kControlRadius;
 }
 
-void WebOSTextInputView::applyTextInputProps(const BaseTextInputProps &props) {
+void WebOSTextInputView::applyTextInputProps(const WebOSTextInputProps &props) {
+    // Read before anything is assigned, so that a change to ANY of the fields they are built
+    // from - secureTextEntry included - is seen at the bottom of this function.
+    const Qt::InputMethodHints previousHints = inputHints();
+    const Qt::EnterKeyType previousEnterKey = enterKeyType();
+
     placeholder_ = QString::fromStdString(props.placeholder);
     placeholderColor_ = toQColor(props.placeholderTextColor, defaults::kForegroundSub);
     textAttributes_ = props.textAttributes;
     textColor_ = toQColor(props.textAttributes.foregroundColor, defaults::kForeground);
-    // secureTextEntry is not in the shared props - it is one of the things each platform's
-    // own class adds - so a password field shows its characters until this platform grows
-    // its own prop for it.
+    // secureTextEntry was not in the shared props for as long as this class read the shared
+    // props, and a password field showed its characters on a television screen because of it
+    // (#29). WebOSTextInputProps is this platform's own class - the thing every other
+    // platform has and this one lacked - and the masking itself is in displayText(): the
+    // VALUE is never touched, only what is drawn.
+    secure_ = props.secureTextEntry;
     editable_ = props.editable;
     readOnly_ = props.readOnly;
     autoFocus_ = props.autoFocus;
@@ -71,11 +79,36 @@ void WebOSTextInputView::applyTextInputProps(const BaseTextInputProps &props) {
     // cursorColor is the caret; selectionColor is Android's spelling and covers the caret
     // too when cursorColor is absent, which is what an app written for Android expects.
     caretColor_ = toQColor(props.cursorColor, toQColor(props.selectionColor, QColor()));
+    selectionColor_ = toQColor(props.selectionColor, QColor());
     multiline_ = props.multiline;
-    maximumNumberOfLines_ = multiline_
-                                    ? static_cast<int>(
-                                              props.paragraphAttributes.maximumNumberOfLines)
-                                    : 1;
+    // `rows` is the web spelling of numberOfLines and wins where it is set; the same
+    // resolution happens in WebOSTextInputShadowNode::measureContent, so the box Yoga sized
+    // and the lines laid out here agree.
+    const int requestedLines =
+            props.rows > 0 ? props.rows
+                           : static_cast<int>(props.paragraphAttributes.maximumNumberOfLines);
+    maximumNumberOfLines_ = multiline_ ? requestedLines : 1;
+
+    // The keyboard-facing traits. None of them changes a pixel here: they become
+    // Qt::ImHints and Qt::ImEnterKeyType, which Qt hands to whichever input context is
+    // loaded - on a television LG's Maliit server, over the wayland text-input protocol.
+    // What that server does with a hint is its business; this end's job is to state the
+    // field's intent rather than to leave every field looking like free-form text. That
+    // matters more here than on a phone, because the on-screen keyboard is the ONLY
+    // keyboard: keyboardType="numeric" is the difference between a PIN pad and a QWERTY
+    // grid the viewer has to arrow around.
+    keyboardType_ = QString::fromStdString(props.keyboardType);
+    inputMode_ = QString::fromStdString(props.inputMode);
+    returnKeyType_ = QString::fromStdString(props.returnKeyType);
+    enterKeyHint_ = QString::fromStdString(props.enterKeyHint);
+    autoCorrect_ = props.autoCorrect;
+    spellCheck_ = props.spellCheck;
+    showSoftInputOnFocus_ = props.showSoftInputOnFocus;
+
+    caretHidden_ = props.caretHidden;
+    selectTextOnFocus_ = props.selectTextOnFocus;
+    clearTextOnFocus_ = props.clearTextOnFocus;
+    enablesReturnKeyAutomatically_ = props.enablesReturnKeyAutomatically;
 
     // The text prop is what JavaScript believes the value is. It only wins when it differs
     // from what is here - an app that re-renders on every keystroke would otherwise fight
@@ -85,10 +118,148 @@ void WebOSTextInputView::applyTextInputProps(const BaseTextInputProps &props) {
         setText(incoming, false);
     }
 
+    // A prop can arrive in a later transaction than the focus did - an app that computes
+    // keyboardType from state does exactly that - and the input context has already read the
+    // hints by then. Telling it to re-ask is the whole of the fix; without it the field keeps
+    // whichever keyboard it was given when it first took focus.
+    if (isFocused() && (inputHints() != previousHints || enterKeyType() != previousEnterKey)) {
+        refreshInputMethod();
+    }
+
     // autoFocus is recorded rather than acted on: focus belongs to FocusManager, and
     // Qt's own forceActiveFocus() sets a flag nothing on this platform reads. MountingManager
     // grants it after the transaction, which is also the only moment the view is certainly
     // mounted and laid out.
+}
+
+// The keyboard a field asks for, as the one thing the protocol between here and LG's
+// keyboard can carry.
+//
+// Two spellings arrive for the same question, because React Native accepts both: the older
+// `keyboardType`, whose values are iOS's, and the web `inputMode`. React Native's own
+// TextInput resolves inputMode last and lets it win, so this does too - an app that sets
+// both meant the newer one.
+//
+// Everything below is a REQUEST. Nothing here can make a keyboard show a number pad; it can
+// only say that the field holds a number. Whether the television's keyboard honours a given
+// hint has not been verified from this side and cannot be without a set.
+Qt::InputMethodHints WebOSTextInputView::inputHints() const {
+    Qt::InputMethodHints hints = Qt::ImhNone;
+
+    if (secure_) {
+        // Four flags for one idea, because they ask four different things: do not echo, do
+        // not learn the word, do not offer it back as a prediction, and do not helpfully
+        // capitalise the first letter of somebody's password.
+        hints |= Qt::ImhHiddenText | Qt::ImhSensitiveData | Qt::ImhNoPredictiveText |
+                 Qt::ImhNoAutoUppercase;
+    }
+
+    if (!inputMode_.isEmpty()) {
+        // The web values. "none" is not a keyboard at all - it means the app has its own
+        // input surface - and is answered in wantsSoftInput() rather than here.
+        if (inputMode_ == QLatin1String("numeric")) {
+            hints |= Qt::ImhDigitsOnly;
+        } else if (inputMode_ == QLatin1String("decimal")) {
+            hints |= Qt::ImhFormattedNumbersOnly;
+        } else if (inputMode_ == QLatin1String("tel")) {
+            hints |= Qt::ImhDialableCharactersOnly;
+        } else if (inputMode_ == QLatin1String("email")) {
+            hints |= Qt::ImhEmailCharactersOnly;
+        } else if (inputMode_ == QLatin1String("url")) {
+            hints |= Qt::ImhUrlCharactersOnly;
+        }
+    } else if (!keyboardType_.isEmpty()) {
+        // iOS's values, which is what keyboardType has always taken. "numeric" and
+        // "decimal-pad" allow a separator and a sign; "number-pad" is digits and nothing
+        // else, which is what a PIN field wants.
+        if (keyboardType_ == QLatin1String("number-pad")) {
+            hints |= Qt::ImhDigitsOnly;
+        } else if (keyboardType_ == QLatin1String("numeric") ||
+                   keyboardType_ == QLatin1String("decimal-pad")) {
+            hints |= Qt::ImhFormattedNumbersOnly;
+        } else if (keyboardType_ == QLatin1String("phone-pad")) {
+            hints |= Qt::ImhDialableCharactersOnly;
+        } else if (keyboardType_ == QLatin1String("email-address")) {
+            hints |= Qt::ImhEmailCharactersOnly;
+        } else if (keyboardType_ == QLatin1String("url")) {
+            hints |= Qt::ImhUrlCharactersOnly;
+        } else if (keyboardType_ == QLatin1String("numbers-and-punctuation")) {
+            hints |= Qt::ImhPreferNumbers;
+        } else if (keyboardType_ == QLatin1String("ascii-capable")) {
+            hints |= Qt::ImhLatinOnly;
+        } else if (keyboardType_ == QLatin1String("visible-password")) {
+            // A password the viewer can read: sensitive, but not hidden. On a television
+            // that is a real request rather than a curiosity - typing a password blind with
+            // a five-key remote is how a wrong character goes unnoticed to the third try.
+            hints |= Qt::ImhSensitiveData | Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase;
+        }
+    }
+
+    // Correction is asked off, never on: an unset autoCorrect means "whatever the keyboard
+    // does by default", which is the behaviour every field had before this prop was read.
+    if (!autoCorrect_ || !spellCheck_) {
+        hints |= Qt::ImhNoPredictiveText;
+    }
+    // autoCapitalize is applied here as text is committed, so a keyboard that also does it
+    // would capitalise twice. Saying so is the only way to stop that.
+    if (autoCapitalize_ == QLatin1String("none")) {
+        hints |= Qt::ImhNoAutoUppercase;
+    }
+    return hints;
+}
+
+// What the keyboard's confirm key should say. `enterKeyHint` is the web spelling and wins,
+// for the same reason inputMode does.
+Qt::EnterKeyType WebOSTextInputView::enterKeyType() const {
+    const QString &key = !enterKeyHint_.isEmpty() ? enterKeyHint_ : returnKeyType_;
+    if (key.isEmpty()) {
+        // Nothing said, but a search field has still said something: both spellings of "this
+        // is a search box" imply a Search key, which is the difference between a return key
+        // that submits and one that inserts a newline nobody wanted.
+        if (inputMode_ == QLatin1String("search") ||
+            keyboardType_ == QLatin1String("web-search")) {
+            return Qt::EnterKeySearch;
+        }
+        return Qt::EnterKeyDefault;
+    }
+    if (key == QLatin1String("done")) {
+        return Qt::EnterKeyDone;
+    }
+    if (key == QLatin1String("go")) {
+        return Qt::EnterKeyGo;
+    }
+    if (key == QLatin1String("next")) {
+        return Qt::EnterKeyNext;
+    }
+    if (key == QLatin1String("previous")) {
+        return Qt::EnterKeyPrevious;
+    }
+    if (key == QLatin1String("search")) {
+        return Qt::EnterKeySearch;
+    }
+    if (key == QLatin1String("send")) {
+        return Qt::EnterKeySend;
+    }
+    // "enter", "return", "default", "none", and Android's "join"/"route"/"emergency-call",
+    // none of which Qt has a value for. A plain return key is the honest answer.
+    return Qt::EnterKeyReturn;
+}
+
+// Whether landing on this field should raise the keyboard.
+//
+// `showSoftInputOnFocus={false}` is a field that is typed into from somewhere else - a
+// barcode scanner, a game pad, an app's own on-screen keys - and on a television that is not
+// the curiosity it is on a phone, because the keyboard here follows focus and covers a third
+// of the screen when it arrives. `inputMode="none"` is the web spelling of the same wish.
+bool WebOSTextInputView::wantsSoftInput() const {
+    return showSoftInputOnFocus_ && inputMode_ != QLatin1String("none");
+}
+
+// The input context caches what it has read. This is how it is told to read again.
+void WebOSTextInputView::refreshInputMethod() {
+    if (QInputMethod *method = QGuiApplication::inputMethod()) {
+        method->update(Qt::ImQueryAll);
+    }
 }
 
 // Enter's meaning. submitBehavior decides it outright when the app says so; otherwise a
@@ -210,6 +381,18 @@ bool WebOSTextInputView::handleFocusKey(const std::string &key) {
         applySubmit();
         return true;
     }
+    // Moving the caret collapses a select-all rather than moving within it, which is what
+    // an arrow key does to a selection everywhere else. Left collapses to the start and right
+    // to the end, and neither leaves the field - the whole value was highlighted, so there is
+    // somewhere to go in both directions.
+    if (selectAll_ && (key == "ArrowLeft" || key == "ArrowRight")) {
+        selectAll_ = false;
+        caret_ = key == "ArrowLeft" ? 0 : length;
+        textDirty_ = true;
+        update();
+        return true;
+    }
+
     if (key == "ArrowLeft") {
         if (caret_ <= 0) {
             return false;
@@ -284,6 +467,15 @@ QString WebOSTextInputView::displayText() const {
     return shown;
 }
 
+// enablesReturnKeyAutomatically, which iOS implements by greying its return key while the
+// field is empty. There is no key here to grey - LG's keyboard draws its own and takes no
+// instruction about it - so the SUBMIT is what is suppressed, which is the behaviour the
+// prop exists to produce: a viewer who presses Enter on an empty field gets nothing, exactly
+// as they would on a phone. A newline in a multiline box is not a submit and is left alone.
+bool WebOSTextInputView::returnKeyIsDead() const {
+    return enablesReturnKeyAutomatically_ && text_.isEmpty();
+}
+
 // What Enter does, in one place - it arrives by two routes, from the focus manager and
 // from an ordinary key event, and they must not disagree.
 void WebOSTextInputView::applySubmit() {
@@ -292,6 +484,9 @@ void WebOSTextInputView::applySubmit() {
             appendTyped(QStringLiteral("\n"));
             break;
         case SubmitBehavior::BlurAndSubmit:
+            if (returnKeyIsDead()) {
+                break;
+            }
             if (const auto *events = emitter()) {
                 events->onSubmitEditing(text_.toStdString());
             }
@@ -299,6 +494,9 @@ void WebOSTextInputView::applySubmit() {
             break;
         case SubmitBehavior::Submit:
         case SubmitBehavior::Default:
+            if (returnKeyIsDead()) {
+                break;
+            }
             if (const auto *events = emitter()) {
                 events->onSubmitEditing(text_.toStdString());
             }
@@ -309,6 +507,15 @@ void WebOSTextInputView::applySubmit() {
 // One place where typed text becomes stored text, so that autoCapitalize and maxLength
 // cannot be applied on one path and forgotten on another.
 void WebOSTextInputView::appendTyped(const QString &incoming) {
+    // A select-all is consumed by the first character typed into it - that is what selecting
+    // the whole value was FOR. Cleared without telling JavaScript, because the insert below
+    // notifies once with the final value and two onChange events for one keystroke is worse
+    // than none.
+    if (selectAll_) {
+        selectAll_ = false;
+        caret_ = 0;
+        setText(QString(), false);
+    }
     const QString piece = capitalized(incoming);
     if (maxLength_ >= 0 && text_.length() + piece.length() > maxLength_) {
         const int room = maxLength_ - text_.length();
@@ -331,6 +538,11 @@ void WebOSTextInputView::setText(const QString &text, bool notify) {
     if (text_ == text) {
         return;
     }
+    // Any change to the value ends a select-all. The paths that consume one clear it first
+    // and get here with it already false; this catches the other direction, where JavaScript
+    // pushes a new value into a field whose whole contents were highlighted and the highlight
+    // would otherwise be left standing over text nobody selected.
+    selectAll_ = false;
     text_ = text;
     caret_ = std::clamp(caret_, 0, text_.length());
     textDirty_ = true;
@@ -350,8 +562,27 @@ void WebOSTextInputView::setFocused(bool focused) {
 
     if (focused) {
         forceActiveFocus();
-        QGuiApplication::inputMethod()->show();
+        // What focus does to the value it found. clearTextOnFocus empties the field and says
+        // so, because JavaScript owns the value and a controlled input would put it straight
+        // back otherwise. selectTextOnFocus highlights the whole of it instead, so the next
+        // character replaces it - checked second, since a field that asks for both has
+        // nothing left to select.
+        if (clearTextOnFocus_ && !text_.isEmpty()) {
+            caret_ = 0;
+            setText(QString(), true);
+        } else if (selectTextOnFocus_ && !text_.isEmpty()) {
+            selectAll_ = true;
+            caret_ = text_.length();
+            textDirty_ = true;
+            update();
+        }
+        // The keyboard covers a third of a television screen, so a field that says it is
+        // typed into from elsewhere is taken at its word rather than raising it anyway.
+        if (wantsSoftInput()) {
+            QGuiApplication::inputMethod()->show();
+        }
     } else {
+        selectAll_ = false;
         if (const auto *events = emitter()) {
             events->onEndEditing(text_.toStdString());
         }
@@ -388,13 +619,24 @@ QVariant WebOSTextInputView::inputMethodQuery(Qt::InputMethodQuery query) const 
         case Qt::ImEnabled:
             return QVariant(editable_);
         case Qt::ImSurroundingText:
-            return QVariant(text_);
+            // Withheld for a password. The input context is another process on a television -
+            // Maliit, over wayland - and handing it the plaintext so that it can offer better
+            // predictions is precisely what a field marked secure is asking not to happen.
+            // Qt's own QLineEdit withholds it in Password echo mode for the same reason.
+            return QVariant(secure_ ? QString() : text_);
         case Qt::ImCursorPosition:
-            return QVariant(text_.length());
+            // The caret, not the end of the text. It was the end because the caret could not
+            // move; it can now, and an input context told the wrong position places its
+            // candidate window in the wrong place and replaces the wrong characters.
+            return QVariant(secure_ ? 0 : caret_);
         case Qt::ImAnchorPosition:
-            return QVariant(text_.length());
+            // Equal to the cursor unless the whole value is selected, which is the one
+            // selection this platform can have - see selectTextOnFocus.
+            return QVariant(secure_ ? 0 : (selectAll_ ? 0 : caret_));
         case Qt::ImHints:
-            return QVariant(static_cast<int>(secure_ ? Qt::ImhHiddenText : Qt::ImhNone));
+            return QVariant(static_cast<int>(inputHints()));
+        case Qt::ImEnterKeyType:
+            return QVariant(static_cast<int>(enterKeyType()));
         case Qt::ImCursorRectangle:
             return QVariant(QRectF(0, 0, 2, height()));
         default:
@@ -410,6 +652,15 @@ void WebOSTextInputView::keyPressEvent(QKeyEvent *event) {
 
     switch (event->key()) {
         case Qt::Key_Backspace:
+            // Backspace over a select-all takes the whole value, not one character - the
+            // other half of what selecting it meant.
+            if (selectAll_) {
+                selectAll_ = false;
+                caret_ = 0;
+                setText(QString(), true);
+                event->accept();
+                return;
+            }
             // Deletes what is before the caret, not what is at the end - the difference
             // only shows once the caret can move, which it now can.
             if (caret_ > 0) {
@@ -523,10 +774,37 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
                 multiline_ ? contentTop - scrollOffset_
                            : contentTop + (contentHeight - laid.height()) / 2;
         painter.setClipRect(QRectF(contentLeft, contentTop, contentWidth, contentHeight));
+
+        // The whole-field highlight selectTextOnFocus asks for, drawn as a band behind each
+        // laid-out line rather than through QTextLayout's own selection formats. Two reasons:
+        // the format path wants a QTextCharFormat per range, which is a symbol surface this
+        // port would then have to justify against a 5.12 firmware, and a TRANSLUCENT band
+        // keeps the text legible where an opaque one would need a contrasting foreground
+        // colour chosen for it. A viewer has to be able to read what they are about to
+        // replace.
+        if (selectAll_ && isFocused() && !isPlaceholder) {
+            QColor band = selectionColor_.isValid() ? selectionColor_ : defaults::kFocusRing;
+            // Translucent so the text stays readable through it. An app that already gave
+            // its selection colour an alpha meant that alpha, so only an opaque one is
+            // softened.
+            if (band.alpha() == 255) {
+                band.setAlpha(90);
+            }
+            for (int i = 0; i < layout.lineCount(); ++i) {
+                const QTextLine line = layout.lineAt(i);
+                painter.fillRect(QRectF(contentLeft + line.x(), originY + line.y(),
+                                        line.naturalTextWidth(), line.height()),
+                                 band);
+            }
+        }
+
         layout.draw(&painter, QPointF(contentLeft, originY));
 
         // The caret, drawn only while this input has focus - on a television the focus
         // ring says which field is active, and the caret says where the next letter goes.
+        // caretHidden takes the BAR away and nothing else: the position is still computed,
+        // because a multiline box scrolls to keep the caret in view and a hidden caret still
+        // has to be somewhere for that to work.
         if (isFocused()) {
             // preedit sits at the caret while the on-screen keyboard is composing, so the
             // caret shows at the end of what is being composed.
@@ -561,8 +839,10 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
             const qreal caretX = std::clamp(contentLeft + caret.x() + 1, contentLeft,
                                             contentLeft + std::max(qreal(0),
                                                                    contentWidth - caretWidth));
-            painter.fillRect(QRectF(caretX, caretTop, caretWidth, metrics.height()),
-                             caretColour);
+            if (!caretHidden_) {
+                painter.fillRect(QRectF(caretX, caretTop, caretWidth, metrics.height()),
+                                 caretColour);
+            }
         }
         painter.end();
 

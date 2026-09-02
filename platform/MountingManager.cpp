@@ -159,7 +159,7 @@ void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView)
             auditScrollViewProps(shadowView.componentName, *scroll);
         }
         if (const auto *input =
-                    dynamic_cast<const BaseTextInputProps *>(shadowView.props.get())) {
+                    dynamic_cast<const WebOSTextInputProps *>(shadowView.props.get())) {
             auditTextInputProps(shadowView.componentName, *input);
         }
     }
@@ -177,7 +177,7 @@ void MountingManager::applyToView(WebOSView *view, const ShadowView &shadowView)
     }
 
     if (auto *input = dynamic_cast<WebOSTextInputView *>(view)) {
-        if (const auto *props = dynamic_cast<const BaseTextInputProps *>(shadowView.props.get())) {
+        if (const auto *props = dynamic_cast<const WebOSTextInputProps *>(shadowView.props.get())) {
             input->applyTextInputProps(*props);
         }
     }

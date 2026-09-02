@@ -48,7 +48,7 @@ class WebOSTextInputView : public WebOSView {
 public:
     explicit WebOSTextInputView(QQuickItem *parent = nullptr);
 
-    void applyTextInputProps(const BaseTextInputProps &props);
+    void applyTextInputProps(const WebOSTextInputProps &props);
 
     // Called by the focus manager: a television's focus *is* the caret, so the keyboard
     // follows it rather than waiting for a separate tap.
@@ -84,6 +84,22 @@ private:
     void revealCaret(qreal caretTop, qreal caretBottom, qreal viewportHeight);
     // What Enter should do, once submitBehavior and multiline have both had their say.
     SubmitBehavior effectiveSubmitBehavior() const;
+    // enablesReturnKeyAutomatically: whether Enter should submit nothing right now.
+    bool returnKeyIsDead() const;
+    // What to tell the input context about the keyboard this field wants. keyboardType,
+    // inputMode, secureTextEntry, autoCorrect, spellCheck and autoCapitalize all fold into
+    // one flags value, because Qt::ImHints is the only thing the wayland text-input protocol
+    // carries and the on-screen keyboard is the only thing that can act on it.
+    Qt::InputMethodHints inputHints() const;
+    // And what its confirm key should say - returnKeyType, or enterKeyHint where the app used
+    // the web spelling.
+    Qt::EnterKeyType enterKeyType() const;
+    // Tells the input context to re-ask, when a prop changed something it has already read.
+    // Without this a field whose keyboardType arrives in a later transaction than its focus
+    // keeps whatever keyboard it was first given.
+    void refreshInputMethod();
+    // Whether landing on this field should raise the on-screen keyboard at all.
+    bool wantsSoftInput() const;
     // autoCapitalize, applied to text about to be appended.
     QString capitalized(const QString &incoming) const;
     // Builds the layout the way the paint pass does, so that caret arithmetic outside
@@ -98,6 +114,10 @@ private:
     QColor textColor_{QColor(QStringLiteral("#ffffff"))};
     QColor placeholderColor_{QColor(QStringLiteral("#6e7681"))};
     TextAttributes textAttributes_{};
+    // secureTextEntry: what is DRAWN becomes bullets and nothing else changes. The value in
+    // text_ is the real one, onChange carries the real one, and caret_ still counts in
+    // characters of it - displayText() returns a mask of exactly the same length, so every
+    // index computed from the laid-out text still describes the same character.
     bool secure_{false};
     bool editable_{true};
     // multiline turns this from a field into a box: the text wraps, Enter inserts a
@@ -107,14 +127,35 @@ private:
     int maximumNumberOfLines_{0};
     // How far the content is scrolled up, so that a caret past the bottom stays visible.
     qreal scrollOffset_{0};
-    // Where the next character goes, as an index into text_. There is no selection: see
-    // docs/PORTING.md for why a remote has no gesture for one.
+    // Where the next character goes, as an index into text_. There is no selection a viewer
+    // can MAKE - see docs/PORTING.md for why a remote has no gesture for one - so this is a
+    // position rather than a range; the whole-field highlight selectTextOnFocus produces is
+    // the one exception, and it is a flag of its own rather than an anchor.
     int caret_{0};
     // readOnly and editable are two spellings of the same thing; either one being false
     // means the viewer cannot type.
     bool readOnly_{false};
     bool autoFocus_{false};
     bool autoFocusRequested_{false};
+    // The keyboard the field asks for, in both of React Native's spellings; inputMode is the
+    // web one and wins. Kept as the strings they arrived as rather than as a resolved enum,
+    // because inputHints() has to see both to know which one is set.
+    QString keyboardType_;
+    QString inputMode_;
+    QString returnKeyType_;
+    QString enterKeyHint_;
+    // Only an explicit false does anything - see the note in WebOSTextInputProps.h.
+    bool autoCorrect_{true};
+    bool spellCheck_{true};
+    bool caretHidden_{false};
+    bool selectTextOnFocus_{false};
+    bool clearTextOnFocus_{false};
+    bool showSoftInputOnFocus_{true};
+    bool enablesReturnKeyAutomatically_{false};
+    // The whole value is highlighted and the next keystroke replaces it. Set by focus when
+    // selectTextOnFocus is on, and cleared by the first thing that happens afterwards - this
+    // is the one selection a remote can make, because focus makes it rather than a gesture.
+    bool selectAll_{false};
 
 public:
     // Whether this input still wants the focus it asked for. Answers true exactly once, so
@@ -134,6 +175,9 @@ private:
     QString autoCapitalize_;
     SubmitBehavior submitBehavior_{SubmitBehavior::Default};
     QColor caretColor_;
+    // The band drawn behind a select-all, kept apart from caretColor_ because that one
+    // resolves cursorColor first and a caret colour is a poor highlight.
+    QColor selectionColor_;
     bool textDirty_{true};
     OwningTextureNode *textureNode_{nullptr};
 };

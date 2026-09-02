@@ -64,16 +64,27 @@ Size WebOSTextInputShadowNode::measureContent(
     const QFontMetricsF metrics(font);
 
     const std::string &shown = props.text.empty() ? props.placeholder : props.text;
-    const QString text = QString::fromStdString(shown);
+    QString text = QString::fromStdString(shown);
+    // A masked field is measured in bullets, not in letters. The intrinsic width has to be
+    // the width of what will actually be DRAWN - WebOSTextInputView::displayText replaces
+    // every character with U+2022 - and a bullet is wider than an `i` and narrower than a
+    // `W`, so measuring the value would size the box for a string nobody ever sees.
+    if (props.secureTextEntry && !props.text.empty()) {
+        text = QString(text.length(), QChar(u'\u2022'));
+    }
 
     // boundingRect rather than advance: an advance is where the NEXT glyph starts, which
     // clips an italic or a script face whose last glyph leans past it.
     const qreal textWidth = text.isEmpty() ? 0 : metrics.boundingRect(text).width();
 
     // Multiline grows with its lines; a single line is one line however long the text is.
-    // The same place WebOSTextInputView reads it from, so that the size Yoga is given and
-    // the number of lines actually drawn cannot disagree.
-    const int requested = static_cast<int>(props.paragraphAttributes.maximumNumberOfLines);
+    // `rows` is the web spelling of numberOfLines and React Native's own TextInput accepts
+    // both; it wins where it is set, which is what the DOM-flavoured props do everywhere
+    // else. Read here from the same place WebOSTextInputView reads it, so that the size Yoga
+    // is given and the number of lines actually drawn cannot disagree.
+    const int requested = props.rows > 0
+                                  ? props.rows
+                                  : static_cast<int>(props.paragraphAttributes.maximumNumberOfLines);
     const int lines = props.multiline ? std::max(1, requested) : 1;
     const qreal textHeight = metrics.height() * lines;
 

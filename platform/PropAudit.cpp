@@ -236,8 +236,8 @@ void auditImageProps(const char *component, const ImageProps &props) {
     AUDIT(resizeMultiplier, Status::NotApplicable);
 }
 
-void auditTextInputProps(const char *component, const BaseTextInputProps &props) {
-    static const BaseTextInputProps defaults{};
+void auditTextInputProps(const char *component, const WebOSTextInputProps &props) {
+    static const WebOSTextInputProps defaults{};
 
     AUDIT(text, Status::Handled);
     AUDIT(placeholder, Status::Handled);
@@ -263,6 +263,58 @@ void auditTextInputProps(const char *component, const BaseTextInputProps &props)
     AUDIT(disableKeyboardShortcuts, Status::NotApplicable);
     AUDIT(selectionHandleColor, Status::NotApplicable);
     AUDIT(underlineColorAndroid, Status::NotApplicable);
+
+    // --- and the webOS-side props, which are the whole of issue #29 -----------------
+    //
+    // Every one of these was absent from BaseTextInputProps, absent from
+    // js/TextInput.webos.js's validAttributes, and therefore absent from this report as
+    // well - a report that cannot see a prop cannot say it is missing, so nineteen traits
+    // and a plaintext password field looked, from here, like an input with nothing wrong
+    // with it. They are carried in WebOSTextInputProps now whether this renderer acts on
+    // them or not, precisely so that the ones it cannot act on say so out loud.
+
+    // Read by WebOSTextInputView. The keyboard-facing four are Handled in the sense this
+    // enum means it - the renderer reads them and states them as Qt input method hints -
+    // and not in the sense that anyone has watched LG's keyboard obey. That far end is
+    // another process on a television and cannot be checked from a desktop; see the note
+    // in WebOSTextInputView::inputHints.
+    AUDIT(secureTextEntry, Status::Handled);
+    AUDIT(keyboardType, Status::Handled);
+    AUDIT(inputMode, Status::Handled);
+    AUDIT(returnKeyType, Status::Handled);
+    AUDIT(enterKeyHint, Status::Handled);
+    AUDIT(autoCorrect, Status::Handled);
+    AUDIT(spellCheck, Status::Handled);
+    AUDIT(caretHidden, Status::Handled);
+    AUDIT(selectTextOnFocus, Status::Handled);
+    AUDIT(clearTextOnFocus, Status::Handled);
+    AUDIT(showSoftInputOnFocus, Status::Handled);
+    AUDIT(enablesReturnKeyAutomatically, Status::Handled);
+    AUDIT(rows, Status::Handled);
+
+    // Autofill, in all three of its spellings. Unreachable rather than NotApplicable: a
+    // television is a perfectly reasonable place to want a password filled in - it is the
+    // device where typing one is worst - and an app is right to ask. There is simply
+    // nothing at this end to ask. webOS has no autofill provider, no keychain a third-party
+    // app may read, and an on-screen keyboard that fills nothing. Implementing these here
+    // would mean inventing a credential store, which is not a renderer's business.
+    AUDIT(autoComplete, Status::Unreachable);
+    AUDIT(textContentType, Status::Unreachable);
+    AUDIT(importantForAutofill, Status::Unreachable);
+
+    // Four iOS affordances with no counterpart here, named rather than left silent so that
+    // nobody implements them and nobody wonders why they were skipped.
+    //
+    // contextMenuHidden hides a cut/copy/paste menu that needs a selection gesture a remote
+    // does not have - the same reason <TextInput> has no selection at all; see
+    // docs/PORTING.md. clearButtonMode places a button inside the field, and
+    // inputAccessoryViewID pins a view above the keyboard: both are pressed with a finger,
+    // and neither is reachable by the only input a television has. keyboardAppearance picks
+    // between a light and a dark keyboard, and LG's has one appearance.
+    AUDIT(contextMenuHidden, Status::NotApplicable);
+    AUDIT(clearButtonMode, Status::NotApplicable);
+    AUDIT(inputAccessoryViewID, Status::NotApplicable);
+    AUDIT(keyboardAppearance, Status::NotApplicable);
 }
 
 namespace {

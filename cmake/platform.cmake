@@ -167,6 +167,9 @@ add_library(${TARGET} OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/Qt50Compat.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebSocketModule.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextInputComponent.cpp"
+        # The webOS half of <TextInput>'s props - secureTextEntry and the rest of what
+        # BaseTextInputProps leaves to each platform. See WebOSTextInputProps.h.
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSTextInputProps.cpp"
                 "$<IF:$<BOOL:${RN_WEBOS_HOST}>,${CMAKE_CURRENT_LIST_DIR}/../platform/LunaService.host.cpp,${CMAKE_CURRENT_LIST_DIR}/../platform/LunaService.cpp>"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/DevServer.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSTextInputView.cpp"

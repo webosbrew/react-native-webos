@@ -849,9 +849,11 @@ class full of things a television does not have and a shadow node that talks to 
 *is* borrowed is `BaseTextInputProps`, which sits in the shared part of that directory and
 is genuinely cross-platform.
 
-Not done: selection and caret movement (the caret sits at the end), `secureTextEntry`
-(it is a per-platform prop, not a shared one), multiline, and the imperative
-`focus()`/`blur()` methods.
+Not done at the time: selection and caret movement (the caret sat at the end),
+`secureTextEntry` (it is a per-platform prop, not a shared one), multiline, and the
+imperative `focus()`/`blur()` methods. All of those have since been done - see "A password
+in plain text, and nineteen traits behind it" below for `secureTextEntry` and the rest of
+what a per-platform props class turned out to be hiding.
 
 ### An oddity worth knowing: injected digits are not the digits
 
@@ -4343,6 +4345,100 @@ The warning was rebuilt rather than adjusted: it now reconstructs the second mat
 from what was extracted and compares. By construction nothing that IS a rotation, mirror,
 uniform scale or translation can trip it, and it newly catches a skew, which was silent
 before.
+
+## A password in plain text, and nineteen traits behind it
+
+`<TextInput secureTextEntry>` rendered the password. Every character, on a television
+screen, in a living room. That was the visible end of one structural gap, and the gap was
+not in the renderer: `js/TextInput.webos.js` declared fourteen props in `validAttributes`
+and this platform supplies its own view config, so **every trait outside that list was
+dropped in JavaScript before it could reach C++**. Twenty of them, `secureTextEntry`
+included.
+
+**Beneath the view config the reason was the same for all twenty.** `BaseTextInputProps` -
+the shared half of React Native's text input props, and the only half this port had ever
+used - has a field for none of them. It carries text, placeholder, colours, `maxLength` and
+the text attributes a paragraph needs, and that is genuinely all it is meant to carry.
+Everything about how a field BEHAVES is what each platform's own props class adds:
+`AndroidTextInputProps` has twenty-odd fields of its own and iOS the same again. This port
+had no such class, so there was nowhere for any of these to land even if JavaScript had sent
+them.
+
+So it grew one. `platform/WebOSTextInputProps.h` is the parallel of `HostPlatformViewProps`,
+which this port already maintained for the view, and `WebOSTextInputShadowNode` is built on
+it instead of on the shared class. Everything else follows from that: the twenty names go
+into `validAttributes`, `MountingManager` casts to the new type, and the prop audit reads
+it.
+
+### The masking masks what is DRAWN
+
+`secureTextEntry` never touches the value. `WebOSTextInputView::displayText()` returns a
+string of U+2022 of exactly the same length, `onChange` carries the real characters, and
+`text_` holds them - which is what makes the caret arithmetic survive. Every caret position
+here is computed from the LAID-OUT text (`QTextLine::cursorToX`, `xToCursor`), so a mask of
+a different length would have put the caret in a different place from the character it
+belongs to. Same length, same indices, and the caret lands between two bullets exactly where
+it landed between two letters.
+
+Two places had to follow the mask rather than the value.
+`WebOSTextInputShadowNode::measureContent` measures a bullet string now, because the
+intrinsic width has to be the width of what will be drawn and a bullet is wider than an `i`.
+And `inputMethodQuery` withholds the surrounding text and the cursor position for a masked
+field: the input context is another process on a television - Maliit, over wayland - and
+handing it the plaintext so it can offer better predictions is precisely what a field marked
+secure is asking not to happen. Qt's own `QLineEdit` withholds them in password mode for the
+same reason.
+
+Measured by reading pixels rather than by looking. Two fields with the same nine-character
+value, identical in every other way: the masked one draws nine glyphs of identical width,
+identical ink and even spacing, and the plain one draws nine glyphs of which no two are
+alike. That difference is the whole claim, and it is machine-checkable.
+
+### Three groups, and the audit says which is which
+
+**Read by the renderer, and provable here:** `secureTextEntry`, `caretHidden`,
+`selectTextOnFocus`, `clearTextOnFocus`, `enablesReturnKeyAutomatically`, `rows`.
+
+`selectTextOnFocus` is the one that looks like it contradicts "selection is deliberately
+absent", and does not. That decision is about a selection a viewer MAKES, which needs a
+gesture a remote has not got. This one is made by focus itself, covers the whole value and
+nothing else, and the next keystroke replaces it - no gesture involved, and the band is
+drawn so the viewer can see what they are about to lose. Drawn as a translucent fill behind
+each laid-out line rather than through `QTextLayout`'s selection formats, which would have
+put `QTextCharFormat` on the firmware symbol surface for no gain.
+
+`enablesReturnKeyAutomatically` has no key to grey - LG's keyboard draws its own and takes
+no instruction about it - so the SUBMIT is suppressed instead, which is the behaviour the
+prop exists to produce. A newline in a multiline box is not a submit and is left alone.
+
+**Read by the renderer, far end unverified:** `keyboardType`, `inputMode`, `returnKeyType`,
+`enterKeyHint`, `autoCorrect`, `spellCheck`, `showSoftInputOnFocus`. These become
+`Qt::ImHints` and `Qt::ImEnterKeyType` and go out over the wayland text-input protocol.
+This side can be checked; whether MaliitServer shows a number pad when told the field holds
+a number cannot be, from a desktop. It matters more here than on a phone because the
+on-screen keyboard is the only keyboard - `keyboardType="numeric"` is the difference between
+a PIN pad and a QWERTY grid the viewer has to arrow around - which is a reason to send the
+hint, not a reason to claim it arrives.
+
+**Cannot work here, and carried anyway:** `autoComplete`, `textContentType`,
+`importantForAutofill`, `contextMenuHidden`, `clearButtonMode`, `keyboardAppearance`,
+`inputAccessoryViewID`.
+
+Carrying them is the point. A prop absent from `validAttributes` never reaches C++, so it
+never reaches `PropAudit` either - and a prop the audit cannot see is a prop it cannot
+report. Silence is what made this a nineteen-item bug rather than a one-item one. They are
+in the props struct so that `RN_WEBOS_PROPS=1` names each of them and says why:
+
+    [props] WebOSTextInput: autoComplete (cannot reach this platform)
+    [props] WebOSTextInput: keyboardAppearance (not applicable on a television)
+
+The three autofill spellings are `Unreachable` rather than `NotApplicable`, and the
+distinction is worth keeping. A television is a perfectly reasonable place to want a
+password filled in - it is the device where typing one is worst - and an app is right to
+ask. There is simply nothing at this end to ask: webOS has no autofill provider and no
+keychain a third-party app may read. The other four are iOS affordances with no counterpart:
+a cut/copy/paste menu needs the selection gesture that does not exist, a clear button and an
+accessory view both need something to press them with, and LG's keyboard has one appearance.
 
 ## Not yet answered
 

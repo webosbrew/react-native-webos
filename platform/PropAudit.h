@@ -27,10 +27,14 @@
  */
 #pragma once
 
+// This platform's own text input props rather than the shared BaseTextInputProps: the props
+// the audit most needs to name - secureTextEntry and the rest of #29 - are the ones the
+// shared class does not have.
+#include "WebOSTextInputProps.h"
+
 #include <react/renderer/components/image/ImageProps.h>
 #include <react/renderer/components/scrollview/ScrollViewProps.h>
 #include <react/renderer/components/text/ParagraphProps.h>
-#include <react/renderer/components/textinput/BaseTextInputProps.h>
 #include <react/renderer/components/view/ViewProps.h>
 
 namespace facebook::react::webos {
@@ -43,7 +47,7 @@ void auditViewProps(const char *component, const ViewProps &props);
 void auditImageProps(const char *component, const ImageProps &props);
 void auditParagraphProps(const char *component, const ParagraphProps &props);
 void auditScrollViewProps(const char *component, const ScrollViewProps &props);
-void auditTextInputProps(const char *component, const BaseTextInputProps &props);
+void auditTextInputProps(const char *component, const WebOSTextInputProps &props);
 
 // Printed at the end so the result is a list rather than a scroll. Safe to call twice.
 void reportPropAudit();
