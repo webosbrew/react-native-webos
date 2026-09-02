@@ -187,6 +187,12 @@ private:
     // One frame of React's work: tasks that came due, then the microtasks their
     // continuations queue. Driven by a timer; see the constructor.
     void tick();
+    // Starts the heap sampler and schedules any heap snapshots, IF either was asked for -
+    // `-p heapLog=1000`, `-p heapSnapshot=2000,180000`, or the RN_WEBOS_HEAP environment
+    // variables behind them. Returns immediately having done nothing when neither was, so
+    // that an ordinary run carries no timer and no sampling; see platform/HeapLog.h for
+    // why the instrument exists and why it forces a collection before every reading.
+    void startHeapDiagnostics();
 
     RuntimeExecutor runtimeExecutor_;
     std::shared_ptr<RuntimeScheduler> runtimeScheduler_;

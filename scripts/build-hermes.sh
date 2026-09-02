@@ -156,12 +156,39 @@ python3 "$here/scripts/qt-core-stub.py" \
 "$sdk/bin/arm-webos-linux-gnueabi-gcc" -shared -nostdlib \
     -Wl,-soname,libQt5Core.so.5 -o "$qt_stub/libQt5Core.so.5" "$qt_stub/libQt5Core.S"
 
+# HERMES_MEMORY_INSTRUMENTATION, on, and it has to be said explicitly here.
+#
+# Its default in Hermes is ${HERMES_ENABLE_DEBUGGER} (hermes/src/CMakeLists.txt:247), and the
+# line below turns the debugger off - so this build had it off by inheritance rather than by
+# anybody deciding it. What it gates is createSnapshotToFile: the Chrome-format
+# .heapsnapshot that DevTools' Comparison view diffs, which is the only instrument that
+# answers "WHICH objects are being retained, and by what" rather than "how many bytes".
+#
+# On a desktop that is a convenience - the host Hermes has had it all along, because its
+# configure asks for the debugger. On a television it is the whole answer. Every memory
+# finding this port has - #72's 17 MB/min, #73's 4 MB staircase - came from RSS sampled from
+# outside, which cannot tell a retained object from a segment the GC has not released, and
+# both issues are open BECAUSE that instrument ran out. A set is also the only place the
+# question can be asked at all: the desktop's numbers did not survive hardware once, and
+# there is no reason to trust that they would the next time.
+#
+# Without it the method still links - the jsi::Instrumentation virtual is always there - and
+# throws std::logic_error from its body, which platform/HeapLog.cpp catches and reports.
+# heapLog itself needs none of this: getHeapInfo and collectGarbage are ungated and work on
+# the Hermes already on the set.
+#
+# The cost is a rebuild and some size; it changes every compile line in the VM, because it
+# is an add_definitions. It is NOT an ABI hazard for this port even though it changes the
+# layout of Hermes' internal VTable: nothing outside libhermesvm.so includes a header that
+# reads it - platform/JSRuntimeFactory.cpp is the only file here that includes
+# <hermes/hermes.h> at all, and that header reaches only Public/RuntimeConfig.h and jsi.
 cmake -S "$src" -B "$target" -G Ninja \
     -DHERMES_QT_CORE_LIBRARY="$qt_stub/libQt5Core.so.5" \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
     -DCMAKE_BUILD_TYPE=Release \
     -DIMPORT_HOST_COMPILERS="$host/ImportHostCompilers.cmake" \
     -DHERMES_ENABLE_DEBUGGER=OFF \
+    -DHERMES_MEMORY_INSTRUMENTATION=ON \
     -DHERMES_UNICODE_QT=ON -DHERMES_UNICODE_LITE=OFF -DICU_FOUND=1 \
     -DJSI_DIR="$rn/ReactCommon/jsi" \
     -DHERMESVM_ALLOW_COMPRESSED_POINTERS=OFF \

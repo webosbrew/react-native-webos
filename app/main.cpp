@@ -16,6 +16,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QJsonValue>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QSurfaceFormat>
 #include <QtQuick/QQuickItem>
@@ -75,6 +76,37 @@ private:
 // The bundle sits next to the binary, which on webOS is /media/developer/apps/usr/palm/...
 QString bundlePath(const QString &fileName) {
     return QCoreApplication::applicationDirPath() + QLatin1Char('/') + fileName;
+}
+
+// One launch parameter's VALUE, before there is a ReactHost to ask for it.
+//
+// Every diagnostic below this line has so far been a switch, and a switch can be found by
+// looking for its name anywhere in the payload - which is what the contains() tests do. The
+// heap instrument is the first one that takes an argument: an interval, a list of times, a
+// directory. So the payload has to be parsed rather than searched, and it is parsed here
+// rather than in ReactHost because these have to be in the environment BEFORE the host is
+// constructed - the sampler starts in its constructor.
+//
+// Both shapes, for the reason launchParametersFrom in platform/ReactHost.cpp gives at
+// length: modern SAM wraps an app's parameters in "parameters" and webOS 3 passes them
+// flat, and a diagnostic that worked on one generation and not the other would be found out
+// on exactly the set where it was needed. Anything that is not an object, or not JSON at
+// all, yields nothing and turns nothing on.
+QByteArray launchParameterValue(const char *payload, const char *key) {
+    const QJsonObject arguments =
+            QJsonDocument::fromJson(QByteArray(payload)).object();
+    const QJsonValue nested = arguments.value(QStringLiteral("parameters"));
+    const QJsonObject source = nested.isObject() ? nested.toObject() : arguments;
+    // QString::fromLatin1 rather than a QLatin1String key: the overload of
+    // QJsonObject::value taking one arrived in Qt 5.7, and webOS 1 ships Qt 5.0.
+    const QJsonValue value = source.value(QString::fromLatin1(key));
+    if (value.isUndefined() || value.isNull()) {
+        return QByteArray();
+    }
+    // toVariant() rather than toString(), so that `-p heapLog=1000` - which ares-launch
+    // sends as the string "1000" - and --launch-params '{"heapLog":1000}' - a JSON number -
+    // reach HeapLog as the same thing.
+    return value.toVariant().toString().toUtf8();
 }
 
 }  // namespace
@@ -145,6 +177,34 @@ RN_WEBOS_MAIN {
         // as it existed with nothing able to say so. See #19.
         if (argc > 1 && argv[1] != nullptr && QByteArray(argv[1]).contains("keyLog")) {
             qputenv("RN_WEBOS_KEYS", "1");
+        }
+        // What the JavaScript heap is doing, sampled from inside the process alongside
+        // VmRSS so that the two describe the same instant. The one diagnostic here that
+        // takes a value, because an interval is what makes it useful: `-p heapLog=1000`
+        // samples every second, and a bare `-p heapLog=1` means the same thing.
+        //
+        //   ares-launch -d <device> <appid> -p heapLog=1000
+        //   ares-launch -d <device> <appid> -p heapSnapshot=2000,180000 -p heapDir=/tmp/usb
+        //
+        // Set here and read once by platform/HeapLog.cpp; nothing is sampled, and no timer
+        // exists, unless one of these is present. See platform/HeapLog.h.
+        if (argc > 1 && argv[1] != nullptr) {
+            const QByteArray interval = launchParameterValue(argv[1], "heapLog");
+            if (!interval.isEmpty()) {
+                qputenv("RN_WEBOS_HEAP", interval);
+            }
+            const QByteArray snapshots = launchParameterValue(argv[1], "heapSnapshot");
+            if (!snapshots.isEmpty()) {
+                qputenv("RN_WEBOS_HEAP_SNAPSHOT", snapshots);
+            }
+            // Where the .heapsnapshot files go. Worth having as a parameter rather than a
+            // constant because the default is /tmp, which on a television is tmpfs - RAM -
+            // and a snapshot of a real heap is megabytes of the memory being measured. A
+            // USB stick is the honest place for them.
+            const QByteArray directory = launchParameterValue(argv[1], "heapDir");
+            if (!directory.isEmpty()) {
+                qputenv("RN_WEBOS_HEAP_DIR", directory);
+            }
         }
         const QByteArray requested = qgetenv("RN_WEBOS_LOG");
         if (requested != "-") {

@@ -4558,6 +4558,104 @@ first, deliberately. Worth knowing that SAM's accounting is far more generous th
 logged `{"free":495}` MB when `MemFree` read 140 MB, counting cache and the 614 MB of swap,
 none of which was ever touched (`VmSwap` stayed 0 throughout).
 
+## Asking Hermes instead of guessing from RSS
+
+Everything above was measured with `VmRSS` read from outside the process by a Python loop.
+Three runs of the same workload in one afternoon told three different stories, and they were
+all true - because RSS alone cannot separate the three things that make it rise:
+
+| Hermes says | RSS says | it means |
+|---|---|---|
+| `allocatedBytes` rising | rising | JavaScript is **retaining** objects |
+| `heapSize` rising, `allocatedBytes` flat | rising | the **GC is holding segments** it is not using - #73 |
+| both flat | rising | something **native** is allocating |
+
+`platform/HeapLog.cpp` asks Hermes and the kernel in the same breath, from inside the
+process, and writes one `key=value` line per sample:
+
+```
+-p heapLog=1000                 a sample a second; RN_WEBOS_HEAP=1000 off a set
+-p heapSnapshot=2000,180000     Chrome .heapsnapshot files at 2 s and 180 s
+-p heapDir=/tmp/usb             where those go; /tmp by default, which is RAM
+```
+
+**The forced collection before each reading is the whole design, and it looks removable.**
+This build's GC is Hades - `HERMESVM_GC_HADES` on both targets - and Hades collects the old
+generation on a background thread while JavaScript keeps running. Garbage stays counted in
+`allocatedBytes` until that thread reaches it, so a sample taken without
+`collectGarbage("heapLog")` first measures *how far behind the collector is*, not what is
+live. That is precisely how #72 came to be filed on a rise that later gave 20 MB back. With
+the collect, `allocatedBytes` means "JavaScript is still holding this" and nothing else.
+
+It is not free, and the cost is the instrument's one blind spot: a forced full collection
+flattens the sawtooth of #73. `heapLog` answers the retention question. For the GC-policy
+question, sample RSS from outside as before.
+
+Three scenarios on the host, 24 s each, one sample every 2 s, showing that the three rows of
+the table are actually distinguishable (columns trimmed):
+
+```
+retain   1500 objects/100ms, kept
+  ms=2067  allocatedBytes=1,293,560   heapSize= 8,388,608  externalBytes=2,180  vmRssKb=185,260
+  ms=22078 allocatedBytes=38,603,344  heapSize=46,137,344  externalBytes=2,180  vmRssKb=224,408
+
+churn    1500 objects/100ms, dropped
+  ms=1902  allocatedBytes=924,152     heapSize= 8,388,608  externalBytes=2,180  vmRssKb=184,904
+  ms=21756 allocatedBytes=923,904     heapSize= 8,388,608  externalBytes=2,180  vmRssKb=187,296
+
+native   one 1 MB Uint8Array/100ms, kept  (ArrayBuffer storage is malloc'd, not in the JS heap)
+  ms=1902  allocatedBytes=924,192     heapSize= 8,388,608  externalBytes=1,050,756    vmRssKb=182,540
+  ms=21838 allocatedBytes=957,824     heapSize= 8,388,608  externalBytes=209,717,380  vmRssKb=211,592
+```
+
+Row two of the table needs a heavier hand - 60 000 objects per 100 ms, all dropped:
+
+```
+  ms=2022  allocatedBytes=924,088  heapSize=25,165,824  vmRssKb=207,320
+  ms=4023  allocatedBytes=924,088  heapSize=12,582,912  vmRssKb=195,100
+  ms=16019 allocatedBytes=924,088  heapSize= 8,388,608  vmRssKb=191,028
+  ms=18023 allocatedBytes=924,088  heapSize=12,582,912  vmRssKb=195,124
+```
+
+`allocatedBytes` is bit-identical at every one of eleven samples while `heapSize` moves
+between 8, 12 and 25 MB in exact 4 MB steps and RSS follows it 1:1. That is #73's staircase,
+named from inside the process, in a run where nothing whatsoever is being retained. From
+outside it is a 16 MB swing that looks like a leak.
+
+Two details a reader of the log needs. `numCollections` counts the instrument's own
+collections too, and not one per sample: one `collectGarbage` increments it by four in an
+idle app and by over a hundred under heavy churn, because Hades collects until it converges.
+Use `seq` to count samples. And the per-generation `full_*` / `yg_*` timings read 0 in a
+release build.
+
+**Snapshots**, for the "which objects" question that no counter answers. Chrome DevTools'
+Memory tab loads two `.heapsnapshot` files and its Comparison view names what was retained
+between them and by what. Both come from ONE run, because a second process interns different
+strings and Chrome would call the whole heap new. On the host, the `retain` scenario above:
+
+```
+[heap] snapshot ms=2172  bytes=4,593,656   path=.../heap-3916222-2000ms.heapsnapshot
+[heap] snapshot ms=21292 bytes=73,701,325  path=.../heap-3916222-20000ms.heapsnapshot
+```
+
+They are not small and they are not fast - the second took 1.3 s and 73 MB for a 34 MB heap -
+and the default directory is `/tmp`, which on a television is tmpfs, which is RAM. Hence
+`heapDir`, and hence the byte count in the line: on a set with 120 MB free, writing a snapshot
+is a measurable share of the thing being measured.
+
+`scripts/build-hermes.sh` now configures the webOS Hermes with
+`-DHERMES_MEMORY_INSTRUMENTATION=ON`. It had been off by inheritance rather than by decision:
+Hermes defaults the option to `${HERMES_ENABLE_DEBUGGER}` (`hermes/src/CMakeLists.txt:247`)
+and the television build turns the debugger off. Without it `createSnapshotToFile` still links
+- the `jsi::Instrumentation` virtual is always present - and throws `std::logic_error` from its
+body, which is NOT a `jsi::JSINativeException` and which nothing in React Native would catch;
+`HeapLog.cpp` catches `std::exception`, says so in the log, and carries on. `heapLog` itself
+needs none of this: `getHeapInfo` and `collectGarbage` are ungated and already work on the
+Hermes that is on the set.
+
+Nothing is sampled and no timer exists unless one of the parameters is set:
+`ReactHost::startHeapDiagnostics` reads the environment and returns.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers

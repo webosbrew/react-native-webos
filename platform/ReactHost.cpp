@@ -9,6 +9,7 @@
 #include "VideoComponent.h"
 #endif
 #include "ExceptionsManager.h"
+#include "HeapLog.h"
 #include "JsLog.h"
 #include "JSRuntimeFactory.h"
 #include "KeyInput.h"
@@ -518,6 +519,7 @@ ReactHost::ReactHost(QQuickItem *rootItem)
     installBindings();
     watchApplicationState();
     registerWithLifeCycle();
+    startHeapDiagnostics();
 
     // SIGTERM is how a close actually arrives on webOS 3, so it is caught here rather than
     // left to the default disposition, which kills the process before JavaScript hears
@@ -883,6 +885,54 @@ void ReactHost::beginShutdown(const char *reason) {
     emitDeviceEvent("webosClose", folly::dynamic::object());
     SingleShot::call(kShutdownBudgetMs, messageQueueThread_.get(),
                      [] { QCoreApplication::quit(); });
+}
+
+void ReactHost::startHeapDiagnostics() {
+    // NOTHING HAPPENS HERE UNLESS ASKED. Two getenv calls and two integer comparisons at
+    // startup, and then this function returns: no timer is created, no callback is
+    // connected, no vector is filled, and nothing is ever sampled. That matters more than
+    // it usually does, because the one thing this instrument must not do is change the
+    // number it exists to measure - an app carrying a heap sampler it is not using would
+    // make every measurement of the ordinary case a measurement of the sampler.
+    const int intervalMs = heapLogIntervalMs();
+    const std::vector<double> &snapshotTimes = heapSnapshotTimesMs();
+    if (intervalMs <= 0 && snapshotTimes.empty()) {
+        return;
+    }
+
+    if (intervalMs > 0) {
+        fprintf(stderr, "[heap] sampling every %d ms, after a forced collection each time\n",
+                intervalMs);
+        // Parented to the message queue thread object, like the frame timer above: it is
+        // the QObject that lives exactly as long as this host does, and a timer parented to
+        // it dies with it.
+        auto *sampler = new QTimer(messageQueueThread_.get());
+        sampler->setInterval(intervalMs);
+        QObject::connect(sampler, &QTimer::timeout, messageQueueThread_.get(), [this]() {
+            // Through the runtime executor rather than straight at a jsi::Runtime, because
+            // there is no other legal way to touch one: the runtime belongs to the
+            // JavaScript queue, and a collection started from outside it while a render is
+            // half way through would be a data race on the heap being measured. The
+            // executor runs this after whatever JavaScript work is already queued, so a
+            // sample is taken between tasks and never inside one.
+            runtimeExecutor_([](jsi::Runtime &runtime) { sampleHeap(runtime, "heapLog"); });
+        });
+        sampler->start();
+    }
+
+    for (const double atMs : snapshotTimes) {
+        // Measured from process start, not from here, so that `heapSnapshot=2000,180000`
+        // means the same thing on a television that takes 900 ms to reach this line as it
+        // does on a desktop that takes 200 - and the same thing as the ms= column in the
+        // sample lines, which is what a before/after pair has to be lined up against.
+        const double delayMs = atMs - millisecondsSinceStart();
+        SingleShot::call(delayMs > 0 ? static_cast<int>(delayMs) : 0,
+                         messageQueueThread_.get(), [this, atMs]() {
+                             runtimeExecutor_([atMs](jsi::Runtime &runtime) {
+                                 writeHeapSnapshot(runtime, atMs);
+                             });
+                         });
+    }
 }
 
 void ReactHost::tick() {

@@ -63,6 +63,11 @@ add_library(react_webos_platform OBJECT
         # and a compat build compiles and SEALS the Qt layer twice, so a copy over there
         # would be two copies with one open file between them. See platform/JsLog.h.
         "${CMAKE_CURRENT_LIST_DIR}/../platform/JsLog.cpp"
+        # The heap instrument, here for JsLog's reason and one of its own: it keeps a sample
+        # counter and reads the environment once, and a compat build compiling the Qt layer
+        # twice would give the two sealed halves a counter each. It needs jsi and /proc and
+        # nothing else, so it does not belong over there anyway.
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/HeapLog.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/JSRuntimeFactory.cpp")
 
 target_include_directories(react_webos_platform PUBLIC
