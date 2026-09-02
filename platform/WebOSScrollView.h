@@ -30,6 +30,7 @@
 #include <vector>
 #include <QtCore/QVariantAnimation>
 
+#include <react/renderer/components/scrollview/ScrollEvent.h>
 #include <react/renderer/components/scrollview/ScrollViewProps.h>
 
 namespace facebook::react::webos {
@@ -73,10 +74,34 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    // A grab can be taken away as well as given up - by a modal opening over the list, by
+    // the item being hidden, by the window losing the pointer. Qt says so here and nowhere
+    // else, and a drag that ends this way must still report that it ended.
+    void mouseUngrabEvent() override;
 
 private:
     bool beginOrContinueDrag(const QPointF &scenePoint);
     void endDrag();
+
+    // The two ends of a drag, which React Native names onScrollBeginDrag and
+    // onScrollEndDrag. They are the only signal an app has for "the viewer has hold of it"
+    // as opposed to "it is coasting" - onScroll alone cannot tell those apart, and an app
+    // that pauses a carousel, hides a header or holds off a fetch while the list is being
+    // dragged has nothing else to listen to.
+    void emitScrollBeginDrag() const;
+    // `settleTo` is the content POSITION the release is about to animate to, in the same
+    // units content_->x()/y() are in; it becomes targetContentOffset, negated.
+    void emitScrollEndDrag(const QPointF &settleTo) const;
+
+    // Everything a ScrollEvent says about where the content is right now. Four call sites
+    // built some subset of this by hand and the momentum pair filled in contentOffset
+    // alone, so an app reading contentSize off onMomentumScrollEnd got a zero.
+    ScrollEvent currentScrollEvent() const;
+
+    // How fast the content was moving when the finger left, in points per millisecond and
+    // in the direction the content offset grows. See the definition for why it is measured
+    // over a window rather than from the last pair of points.
+    QPointF dragVelocity() const;
     // Where the content should come to rest, given where it is. Returns the current offset
     // when nothing asks it to settle anywhere in particular.
     QPointF settleTarget() const;
@@ -102,6 +127,15 @@ private:
     QPointF dragStartScenePoint_;
     bool dragging_{false};
     bool pressed_{false};
+    // directionalLockEnabled: which axis this particular drag was allowed to move on,
+    // decided once from the travel that broke the slop and held for the rest of the drag.
+    enum class DragAxis { Free, Horizontal, Vertical };
+    DragAxis dragAxis_{DragAxis::Free};
+    // Distance the content has moved since the last velocity sample was taken, and when
+    // that was. Only meaningful while dragging_.
+    QPointF dragMovedSinceSample_;
+    QPointF dragVelocity_;
+    QElapsedTimer sinceDragSample_;
 
 public:
 
@@ -137,6 +171,7 @@ private:
     // and "fast" 0.99; the faster the rate, the shorter the animation.
     qreal decelerationRate_{0.998};
     bool disableIntervalMomentum_{false};
+    bool directionalLock_{false};
     QVariantAnimation settle_;
     QColor indicatorColor_{0, 0, 0, 128};
     // react-native-tvos' focus-scroll knobs. See applyProps for what the defaults mean.

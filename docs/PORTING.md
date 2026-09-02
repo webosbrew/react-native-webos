@@ -2706,6 +2706,65 @@ a drag and the end of a settle now force an unthrottled event.
 `rn-host` gained `--drag x1,y1,x2,y2` for this, sent as a press, eight moves and a release -
 a snap only happens on release, and a click has no travel.
 
+## Dragging, as an app hears it: onScrollBeginDrag and onScrollEndDrag
+
+`onScroll` and the momentum pair cannot tell "the viewer has hold of it" from "it is
+coasting", and an app that pauses a carousel, hides a header or holds off a fetch while the
+list is being dragged has nothing else to listen to. The JavaScript half had been ready
+since `BaseViewConfig.webos.js` was written; the renderer emitted neither event (#31).
+
+Both come from the drag path in `WebOSScrollView`, and where they come from is the whole
+question:
+
+**beginDrag is emitted where the grab is taken, not where the press lands.** A press that
+never travels is a tap, and taps happen constantly on a list of buttons - reporting one as
+the start of a drag would make every app that hides its header while scrolling flicker on
+every click. `offerDrag` OFFERS the gesture on each move; only when the travel passes the
+slop does the scroll view take it, and that moment is the drag.
+
+**endDrag is emitted before `animateTo`,** because animateTo is what emits
+`onMomentumScrollBegin` and React Native's order is beginDrag, scroll\*, endDrag,
+momentumBegin, scroll\*, momentumEnd. It is unconditional, unlike the momentum pair: a drag
+that ends where it started still ended, and an app that hid its header on beginDrag and
+never hears an endDrag never shows it again.
+
+**A drag can be interrupted rather than released,** and `mouseUngrabEvent` is where Qt says
+so - the item hidden or disabled, something else grabbing, the window losing the pointer.
+None of those produce a release. This is the one place the momentum pair is deliberately
+not followed: stopping the settle animation early emits no `finished`, so a momentumBegin
+can go unanswered, which is defensible for momentum - the interruption is itself a new
+gesture the app is about to hear about - and not for a drag, where the app is holding state
+until it is told the viewer let go.
+
+`onScrollEndDrag` is the one event with a payload of its own, and both of its extra fields
+can be filled honestly here. `targetContentOffset` is exact rather than predicted, because
+this platform is not simulating friction: `settleTarget()` has already decided where the
+release will come to rest, and animateTo is about to be told the same number. `velocity` is
+measured - the distance the CONTENT moved, not the pointer, accumulated over at least a
+frame and lightly smoothed, in points per millisecond and in the direction the content
+offset grows. Two consecutive pointer positions can be a millisecond apart, and the last
+such quotient before the finger lifts would otherwise decide the whole fling. A sample
+older than 100 ms is discarded rather than reported: a viewer who drags, holds still and
+then lets go was not moving when they let go.
+
+`timestamp` is left at zero. React Native means the time the touch occurred, in the units
+the touch events carry, and a scroll that comes from focus movement or from `scrollTo` has
+no touch behind it - a number invented here is one an app could subtract from a touch
+timestamp and get nonsense.
+
+Measured on the host target, with `--drag-step` added to `rn-host` for the occasion: the
+eight moves of a `--drag` used to go out inside one event-loop callback, so every interval
+between them was zero milliseconds - enough to test a snap, which only needs the travel, and
+useless for a velocity, which is a distance divided by exactly that interval. A 500 px drag
+at 20 ms a move reports `velocity=(0, 3.25)`, against 62.5 px per 20 ms = 3.125 px/ms.
+
+`directionalLockEnabled` came with them, because it is a rule about a drag and nothing else.
+The axis is chosen once, from the travel that broke the slop, and held until release -
+deciding it again on every move is what makes a locked scroll wobble between axes. It only
+has something to act on when the content overflows on both axes, which on this platform
+needs `contentContainerStyle={{width: ...}}`: an in-flow child's own `width` is squeezed to
+the scroll view's by the cross-axis constraint, and so is an absolutely positioned one.
+
 ## Dashed and dotted borders
 
 The distance field knows how far a fragment is from the edge and nothing about how far

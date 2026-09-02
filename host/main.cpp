@@ -236,9 +236,19 @@ int main(int argc, char *argv[]) {
     // press, a few moves, then release - the same shape a real gesture has, and enough for
     // the drag slop to be exceeded.
     const QCommandLineOption dragOption("drag", "Drag x1,y1 to x2,y2.", "x1,y1,x2,y2");
+    // How long to leave between the moves, because a gesture with no time in it has no
+    // speed in it. The eight moves used to go out inside a single event-loop callback, so
+    // every interval between them was zero milliseconds - fine for a snap, which only needs
+    // the travel, and useless for onScrollEndDrag's `velocity`, which is a distance divided
+    // by exactly that interval. Zero keeps the old instantaneous behaviour, so nothing that
+    // already uses --drag changes.
+    const QCommandLineOption dragStepOption("drag-step",
+                                            "Milliseconds between the moves of a --drag.",
+                                            "ms", QStringLiteral("0"));
 
     const QCommandLineOption clickOption("click", "Click at x,y (repeatable).", "x,y");
     parser.addOption(dragOption);
+    parser.addOption(dragStepOption);
     const QCommandLineOption clickAfterOption("click-after", "Milliseconds to wait first.",
                                               "ms", QStringLiteral("1500"));
     parser.addOption(clickOption);
@@ -456,8 +466,9 @@ int main(int argc, char *argv[]) {
         const QStringList n = parser.value(dragOption).split(QLatin1Char(','));
         const QPointF from(n.value(0).toDouble(), n.value(1).toDouble());
         const QPointF to(n.value(2).toDouble(), n.value(3).toDouble());
+        const int stepMs = parser.value(dragStepOption).toInt();
         QTimer::singleShot(parser.value(clickAfterOption).toInt(), &window,
-                           [&window, from, to]() {
+                           [&window, from, to, stepMs]() {
                                auto send = [&window](QEvent::Type type, const QPointF &at,
                                                      Qt::MouseButton button,
                                                      Qt::MouseButtons buttons) {
@@ -467,12 +478,33 @@ int main(int argc, char *argv[]) {
                                };
                                send(QEvent::MouseButtonPress, from, Qt::LeftButton,
                                     Qt::LeftButton);
+                               if (stepMs <= 0) {
+                                   for (int step = 1; step <= 8; ++step) {
+                                       const QPointF at = from + (to - from) * (step / 8.0);
+                                       send(QEvent::MouseMove, at, Qt::NoButton,
+                                            Qt::LeftButton);
+                                   }
+                                   send(QEvent::MouseButtonRelease, to, Qt::LeftButton,
+                                        Qt::NoButton);
+                                   return;
+                               }
+                               // Spread out in time, one timer per move rather than a loop
+                               // with a sleep in it: sleeping would deliver the whole
+                               // gesture without the event loop ever running between the
+                               // moves, which is not what a pointer does and not what the
+                               // code under test would see from one.
                                for (int step = 1; step <= 8; ++step) {
                                    const QPointF at = from + (to - from) * (step / 8.0);
-                                   send(QEvent::MouseMove, at, Qt::NoButton, Qt::LeftButton);
+                                   QTimer::singleShot(stepMs * step, &window,
+                                                      [send, at]() {
+                                                          send(QEvent::MouseMove, at,
+                                                               Qt::NoButton, Qt::LeftButton);
+                                                      });
                                }
-                               send(QEvent::MouseButtonRelease, to, Qt::LeftButton,
-                                    Qt::NoButton);
+                               QTimer::singleShot(stepMs * 9, &window, [send, to]() {
+                                   send(QEvent::MouseButtonRelease, to, Qt::LeftButton,
+                                        Qt::NoButton);
+                               });
                            });
     }
 

@@ -42,10 +42,7 @@ WebOSScrollView::WebOSScrollView(QQuickItem *parent)
         emitScrollEvent(true);
         if (auto emitter =
                     std::dynamic_pointer_cast<const ScrollViewEventEmitter>(eventEmitter())) {
-            ScrollEvent event{};
-            event.contentOffset = {static_cast<Float>(-content_->x()),
-                                   static_cast<Float>(-content_->y())};
-            emitter->onMomentumScrollEnd(event);
+            emitter->onMomentumScrollEnd(currentScrollEvent());
         }
     });
 
@@ -122,6 +119,12 @@ void WebOSScrollView::applyScrollProps(const ScrollViewProps &props) {
     // television where a control flush against the bezel reads as cut off.
     snapToItemPadding_ = props.snapToItemPadding > 0 ? props.snapToItemPadding : kRevealMargin;
     disableIntervalMomentum_ = props.disableIntervalMomentum;
+    // directionalLockEnabled, which is about the drag and nothing else: a gesture that is
+    // mostly vertical should not also nudge the content sideways, because a hand three
+    // metres from the screen holding a remote does not draw a straight line. The axis is
+    // chosen once per drag, from the travel that broke the slop, and held until release -
+    // deciding it again on every move is what makes a locked scroll wobble between axes.
+    directionalLock_ = props.directionalLockEnabled;
 
     // A throttle of zero means every event, which is also what React Native means by it.
     scrollEventThrottleMs_ = std::max(0, static_cast<int>(props.scrollEventThrottle));
@@ -220,6 +223,10 @@ void WebOSScrollView::emitScrollEvent(bool force) const {
         sinceLastScrollEvent_.restart();
     }
 
+    emitter->onScroll(currentScrollEvent());
+}
+
+ScrollEvent WebOSScrollView::currentScrollEvent() const {
     const QSizeF content = contentSize();
     ScrollEvent event{};
     // Negated: the content item is moved up to scroll down, but React Native reports a
@@ -229,9 +236,20 @@ void WebOSScrollView::emitScrollEvent(bool force) const {
     event.contentSize = {static_cast<Float>(content.width()),
                          static_cast<Float>(content.height())};
     event.containerSize = {static_cast<Float>(width()), static_cast<Float>(height())};
+    // The inset the app asked for, reported back as iOS reports it. It is not decoration:
+    // an app that offsets a header by the inset reads it from the event rather than
+    // remembering what it set, and a zero here reads as "no inset" rather than "unknown".
+    event.contentInset = {static_cast<Float>(contentInset_.left()),
+                          static_cast<Float>(contentInset_.top()),
+                          static_cast<Float>(contentInset_.right()),
+                          static_cast<Float>(contentInset_.bottom())};
     event.zoomScale = 1;
-
-    emitter->onScroll(event);
+    // timestamp is left at zero rather than filled with a clock of this platform's own.
+    // React Native means the time the TOUCH occurred, in the same units the touch events
+    // carry, and a scroll that comes from focus movement or from scrollTo has no touch
+    // behind it at all. A number invented here would be a number an app could subtract
+    // from a touch timestamp and get nonsense.
+    return event;
 }
 
 void WebOSScrollView::showIndicators() {
@@ -514,6 +532,24 @@ bool WebOSScrollView::revealRect(const QRectF &rect) {
 // takes over and the child's touch is cancelled by losing the grab.
 constexpr qreal kDragSlop = 10;
 
+// How velocity is measured, and why over a window rather than between the last two moves.
+//
+// Two consecutive pointer positions can be a millisecond apart, and dividing a two-pixel
+// step by one millisecond gives a number that swings wildly from move to move - the last
+// such number before the finger lifts would decide the whole fling. So the distance is
+// accumulated until at least a frame has gone by, and the resulting samples are smoothed:
+// what an app wants from `velocity` is where the list is heading, not how the pointer
+// jittered in its final millisecond.
+constexpr int kVelocitySampleMs = 16;
+// A pointer that has not moved for this long has stopped, whatever it was doing before.
+// Without this, a viewer who drags, holds still for a second and then lets go gets the
+// velocity of the movement that ended a second ago - and an app predicting a fling from it
+// predicts one that never comes.
+constexpr int kVelocityStaleMs = 100;
+// How much of the newest sample goes into the running figure. High enough that a deliberate
+// flick at the end of a slow drag is reported as a flick.
+constexpr qreal kVelocitySmoothing = 0.7;
+
 QPointF WebOSScrollView::scrollBy(const QPointF &delta) {
     const QPointF before(content_->x(), content_->y());
     const qreal newX = std::clamp(before.x() + delta.x(), minOffsetX(), maxOffsetX());
@@ -551,22 +587,101 @@ bool WebOSScrollView::beginOrContinueDrag(const QPointF &scenePoint) {
             return false;
         }
         dragging_ = true;
+        // The axis, if the app asked for one, is whichever way the pointer has travelled
+        // furthest by the time the slop broke. That is the only moment the question has a
+        // good answer: before it there is not enough travel to tell, and after it the
+        // viewer has already committed to a direction.
+        dragAxis_ = DragAxis::Free;
+        if (directionalLock_) {
+            dragAxis_ = std::abs(travelled.x()) >= std::abs(travelled.y())
+                                ? DragAxis::Horizontal
+                                : DragAxis::Vertical;
+        }
+        dragVelocity_ = QPointF();
+        dragMovedSinceSample_ = QPointF();
+        sinceDragSample_.start();
         // Taking the grab is what tells the child its touch is over: Qt sends it
         // mouseUngrabEvent, and WebOSView turns that into a touchCancel, so React stops
         // treating the press as live rather than firing it when the finger lifts.
         grabMouse();
+        // Here and not at the press. A press that never travels is a tap, and taps happen
+        // constantly on a list of buttons - reporting one as the start of a drag would
+        // have every app that hides its header while scrolling flicker on every click.
+        // The drag has begun when the grab is taken, which is also the moment the child
+        // below stops being the one the gesture belongs to.
+        emitScrollBeginDrag();
     }
     // The drag is measured on the glass and spent in the content, and a mirror anywhere
     // between the two reverses that axis - so an inverted list, which is a mirror with a
     // scroll view in it, would scroll away from the finger. Parity is its own inverse, so
     // the same multiplication carries the distance actually scrolled back out to the scene.
     const QPointF parity = mirrorParity();
-    const QPointF onGlass = scenePoint - dragLastScenePoint_;
+    QPointF onGlass = scenePoint - dragLastScenePoint_;
+    // directionalLockEnabled. Zeroing the movement on the locked-out axis rather than
+    // clamping it means the pointer can wander off it and come back without the content
+    // having gone anywhere - and because the consumed distance below is what actually
+    // moved, nothing accumulates a sideways debt to be repaid later.
+    if (dragAxis_ == DragAxis::Horizontal) {
+        onGlass.setY(0);
+    } else if (dragAxis_ == DragAxis::Vertical) {
+        onGlass.setX(0);
+    }
     const QPointF moved = scrollBy(QPointF(onGlass.x() * parity.x(), onGlass.y() * parity.y()));
     // Only the distance actually scrolled is consumed, so a drag that reaches the end of
     // the content does not accumulate an offset it will have to give back.
     dragLastScenePoint_ += QPointF(moved.x() * parity.x(), moved.y() * parity.y());
+
+    // A velocity sample, measured on the content rather than on the glass: a drag that has
+    // hit the end of the list moves the pointer and not the content, and it is the content
+    // whose speed the fling continues.
+    dragMovedSinceSample_ += moved;
+    if (sinceDragSample_.isValid() && sinceDragSample_.elapsed() >= kVelocitySampleMs) {
+        const qreal ms = static_cast<qreal>(sinceDragSample_.elapsed());
+        // Negated for the same reason contentOffset is: the content item moves up as the
+        // offset grows, and it is the offset an app is predicting.
+        const QPointF sample(-dragMovedSinceSample_.x() / ms, -dragMovedSinceSample_.y() / ms);
+        dragVelocity_ = sample * kVelocitySmoothing + dragVelocity_ * (1 - kVelocitySmoothing);
+        dragMovedSinceSample_ = QPointF();
+        sinceDragSample_.restart();
+    }
     return true;
+}
+
+QPointF WebOSScrollView::dragVelocity() const {
+    // Nothing has been sampled, or nothing has moved for long enough that whatever was
+    // sampled describes a gesture that is already over. Either way the honest answer is
+    // that the content was not moving when the finger left.
+    if (!sinceDragSample_.isValid() || sinceDragSample_.elapsed() > kVelocityStaleMs) {
+        return {};
+    }
+    return dragVelocity_;
+}
+
+void WebOSScrollView::emitScrollBeginDrag() const {
+    if (auto emitter =
+                std::dynamic_pointer_cast<const ScrollViewEventEmitter>(eventEmitter())) {
+        emitter->onScrollBeginDrag(currentScrollEvent());
+    }
+}
+
+void WebOSScrollView::emitScrollEndDrag(const QPointF &settleTo) const {
+    auto emitter = std::dynamic_pointer_cast<const ScrollViewEventEmitter>(eventEmitter());
+    if (!emitter) {
+        return;
+    }
+    // The one event React Native gives a payload of its own rather than a plain ScrollEvent,
+    // because the two extra fields are what an app uses to get ahead of the fling: where it
+    // is about to stop, and how fast it is going there.
+    ScrollEndDragEvent event{currentScrollEvent()};
+    // Where the release is about to settle - the snap point, when something asked for one,
+    // and where it already is when nothing did. This platform knows it exactly, because it
+    // is not simulating friction: settleTarget() has already decided, and animateTo is
+    // about to be told the same number.
+    event.targetContentOffset = {static_cast<Float>(-settleTo.x()),
+                                 static_cast<Float>(-settleTo.y())};
+    const QPointF velocity = dragVelocity();
+    event.velocity = {static_cast<Float>(velocity.x()), static_cast<Float>(velocity.y())};
+    emitter->onScrollEndDrag(event);
 }
 
 // Where a scroll should come to rest.
@@ -650,9 +765,8 @@ void WebOSScrollView::animateTo(const QPointF &offset) {
 
     auto emitter = std::dynamic_pointer_cast<const ScrollViewEventEmitter>(eventEmitter());
     if (emitter) {
-        ScrollEvent event{};
-        event.contentOffset = {static_cast<Float>(-from.x()), static_cast<Float>(-from.y())};
-        emitter->onMomentumScrollBegin(event);
+        // Built from where the content is, which is `from` - nothing has moved yet.
+        emitter->onMomentumScrollBegin(currentScrollEvent());
     }
 
     settle_.stop();
@@ -671,13 +785,36 @@ void WebOSScrollView::endDrag() {
         // carrying a scroll past the snap point next to where the finger left; this settles
         // to the NEAREST point by construction, so the behaviour it asks for is what
         // already happens. Read, and satisfied rather than ignored.
-        animateTo(settleTarget());
+        const QPointF target = settleTarget();
+        // Before animateTo, which is what emits onMomentumScrollBegin. React Native's order
+        // is beginDrag, scroll*, endDrag, momentumBegin, scroll*, momentumEnd, and an app
+        // that resumes a carousel on endDrag and pauses it again on momentumBegin gets the
+        // two the wrong way round if this comes after.
+        //
+        // Unconditional, unlike the momentum pair: a drag that ends where it started still
+        // ended, and animateTo declines to animate a distance under half a pixel. Balance
+        // is the whole value of these two events - an app that hid its header on beginDrag
+        // and never hears an endDrag never shows it again.
+        emitScrollEndDrag(target);
+        animateTo(target);
+        // Last, not first. ungrabMouse() above re-enters this function through
+        // mouseUngrabEvent, and a sampler cleared on the way in would have made every
+        // reported velocity zero - the gesture would be measured and then forgotten one
+        // line before anyone asked.
+        dragAxis_ = DragAxis::Free;
+        dragMovedSinceSample_ = QPointF();
+        sinceDragSample_.invalidate();
     }
     pressed_ = false;
 }
 
 // The same gesture, when the press landed on the scroll view itself rather than on a child.
 void WebOSScrollView::mousePressEvent(QMouseEvent *event) {
+    // A press while a drag is still open means its release never arrived - the pointer was
+    // taken away between the two. Closing it here rather than clearing dragging_ silently
+    // is what keeps the pair balanced in that case; endDrag does nothing when there is no
+    // drag, which is every ordinary press.
+    endDrag();
     settle_.stop();  // a new touch takes over from whatever the last one was settling into
     pressed_ = true;
     dragging_ = false;
@@ -702,6 +839,31 @@ void WebOSScrollView::mouseReleaseEvent(QMouseEvent *event) {
         return;
     }
     WebOSView::mouseReleaseEvent(event);
+}
+
+// A drag that is interrupted rather than released.
+//
+// Qt takes the grab away when the item is hidden or disabled, when something else grabs -
+// a modal opening over the list - and when the window itself loses the pointer. None of
+// those produce a release, so without this the drag would stay open forever: dragging_
+// would still be true, the next press would find a gesture already in progress, and an app
+// that heard onScrollBeginDrag would never hear the end of it.
+//
+// This is where the momentum pair is deliberately NOT followed. Momentum is bounded by an
+// animation, and stopping an animation early - which mousePressEvent does on every press -
+// emits no `finished`, so a momentumBegin can go unanswered. That is defensible for
+// momentum, where the interruption is itself a new gesture the app is about to hear about;
+// it is not defensible for a drag, where the app is holding state until it is told the
+// viewer let go.
+//
+// endDrag settles as it would after a release. A page half-scrolled when a dialog opened
+// over it should still come to rest on a page boundary - the viewer will be looking at it
+// again the moment the dialog closes.
+void WebOSScrollView::mouseUngrabEvent() {
+    // ungrabMouse() inside endDrag re-enters here; dragging_ is cleared before that call,
+    // so the second pass falls straight through.
+    endDrag();
+    WebOSView::mouseUngrabEvent();
 }
 
 }  // namespace facebook::react::webos

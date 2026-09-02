@@ -377,7 +377,9 @@ void auditScrollViewProps(const char *component, const ScrollViewProps &props) {
     AUDIT(contentInset, Status::Handled);
     AUDIT(contentInsetAdjustmentBehavior, Status::Missing);
     AUDIT(decelerationRate, Status::Handled);
-    AUDIT(directionalLockEnabled, Status::Missing);
+    // The axis is fixed when the drag slop breaks and held until release, which is what
+    // makes it a lock rather than a preference. See WebOSScrollView::beginOrContinueDrag.
+    AUDIT(directionalLockEnabled, Status::Handled);
     // Nothing to disable: it exists to stop momentum carrying a scroll past the snap point
     // next to where the finger left, and this settles to the nearest point by construction.
     AUDIT(disableIntervalMomentum, Status::Handled);
