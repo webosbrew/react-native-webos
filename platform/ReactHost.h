@@ -163,6 +163,10 @@ private:
     void watchApplicationState();
     // Registers for SAM's native lifecycle, so returning to the app reuses this process.
     void registerWithLifeCycle();
+    // One attempt at the lifecycle subscription, called again with false when the version 2
+    // interface turns out not to exist on this firmware. See the note in ReactHost.cpp for
+    // why that cannot be decided before asking the bus.
+    void subscribeToLifeCycle(bool version2);
     // What DevSettings.reload() does: relaunch through SAM and leave.
     void reload();
     // Leave the app: what BackHandler falls back to when nothing claimed the press.

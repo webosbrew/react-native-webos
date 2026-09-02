@@ -1052,10 +1052,40 @@ void ReactHost::registerWithLifeCycle() {
 
     // Absent means 1. An app that says nothing gets the old behaviour, which is the one
     // thing that must not change under it.
-    const bool version2 = lifeCycleVersion_ == 2;
+    subscribeToLifeCycle(lifeCycleVersion_ == 2);
+}
+
+// One registration attempt, and the reason it can be a second one.
+//
+// WHAT getAppInfo CAN AND CANNOT TELL US. The version above comes from the app's own
+// appinfo.json, handed back by getAppInfo - which means the question "which interface does
+// this app declare?" is answered authoritatively and the question anybody actually has,
+// "which interface does this FIRMWARE implement?", is not answered at all. The two were
+// treated as one, and on webOS 3.4.0 they are not: cmake/WebOSPackage.cmake declares
+// version 2 by default, getAppInfo repeats 2 back, and that SAM has no `registerApp` at
+// all. Measured on a uh6100:
+//
+//   user.err  sam LS_NO_METH {"METHOD":"registerApp"} Couldn't find method: registerApp
+//   user.info sam SAM APP_LAUNCH {"status":"running","action":"close_and_launch"}
+//
+// SAM then treats the app as unregistered and does close-and-launch, so relaunch, pause
+// and close were ALL dead on that generation and every deep link killed and re-execed the
+// app under the viewer. In perfect silence, which is the part that let it survive: the
+// rejection reply carries no `event` or `message` field, so the callback below used to
+// return without a word and the app looked successfully registered forever.
+//
+// SDL-webOS, which this dispatch was ported from, never meets this: it writes no
+// nativeLifeCycleInterfaceVersion into its appinfo at all, so it always resolves to 1 and
+// always calls registerNativeApp. Declaring nothing is a real answer, and not the one for
+// this port - version 2 is worth having where it exists, because version 1 has no pause
+// and the app is killed instead. So the manifest goes on declaring what the app SUPPORTS
+// and the bus is asked what the firmware PROVIDES, which is a question only the reply can
+// answer.
+void ReactHost::subscribeToLifeCycle(bool version2) {
     const std::string uri = version2
                             ? "luna://com.webos.applicationManager/registerApp"
                             : "luna://com.webos.applicationManager/registerNativeApp";
+    lifeCycleVersion_ = version2 ? 2 : 1;
     fprintf(stderr, "[lifecycle] interface version %d, registering with %s\n", lifeCycleVersion_,
             version2 ? "registerApp" : "registerNativeApp");
 
@@ -1064,6 +1094,38 @@ void ReactHost::registerWithLifeCycle() {
             [this, version2](const std::string &json) {
                 try {
                     const auto reply = folly::parseJson(json);
+
+                    // A rejected subscription, said out loud at last.
+                    //
+                    // The one recovery worth having is version 2 to version 1: a firmware
+                    // that lacks registerApp has registerNativeApp, and that is the whole
+                    // of the webOS 3 case. The reverse is not attempted - a set that
+                    // refuses registerNativeApp is not one this port knows anything about,
+                    // and retrying in a circle would be worse than stopping.
+                    if (const auto *ok = reply.get_ptr("returnValue");
+                        ok != nullptr && ok->isBool() && !ok->getBool()) {
+                        const auto *text = reply.get_ptr("errorText");
+                        fprintf(stderr, "[lifecycle] %s was refused: %s\n",
+                                version2 ? "registerApp" : "registerNativeApp",
+                                text != nullptr && text->isString() ? text->getString().c_str()
+                                                                    : json.c_str());
+                        if (version2) {
+                            // The refused subscription is left in place rather than
+                            // cancelled: LunaService has no way to cancel one - "nothing
+                            // here has ever needed to" - and the bus rejected this call,
+                            // so what is left behind is a local callback that can never be
+                            // invoked again, not a live subscription. One dead handle for
+                            // the life of the process is a smaller price than a cancel API
+                            // that exists for this one caller.
+                            fprintf(stderr, "[lifecycle] falling back to registerNativeApp; "
+                                            "this firmware has no version 2 interface\n");
+                            subscribeToLifeCycle(false);
+                        } else {
+                            fprintf(stderr, "[lifecycle] no lifecycle events will arrive: "
+                                            "relaunch, pause and close are all unavailable\n");
+                        }
+                        return;
+                    }
                     // The two interfaces do not even name the field the same way: version 1
                     // reports `message`, version 2 reports `event`. Reading only one of
                     // them is a platform that silently ignores half the world's apps.

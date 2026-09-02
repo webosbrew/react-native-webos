@@ -3891,6 +3891,48 @@ captured, and how the end-to-end path was measured: repackaged as
 `webosRelaunch` reached JavaScript with the parameters. That belongs to the lifecycle issue
 rather than to this one, and is written up there.
 
+### Why getAppInfo could never have answered the question
+
+The dispatch was a faithful port of SDL-webOS' `SDL_webos_init.c:135-191`, down to the
+"absent means 1" rule - and porting it carried across a flaw that SDL never trips over.
+`getAppInfo` hands back **the app's own appinfo.json**. So the comment above it, "the app's
+own manifest is the authority", was true and useless: the manifest says what the app
+DECLARES, and the question anybody actually has is what the firmware IMPLEMENTS. We declare
+2, SAM repeats 2, and the method does not exist.
+
+SDL-webOS never meets this because it writes no `nativeLifeCycleInterfaceVersion` into its
+appinfo at all, so it always resolves to 1 and always calls `registerNativeApp`; its version
+2 branch has never run against a SAM that lacks the method. Declaring nothing is a real
+answer and it is not this port's, because version 1 has no `pause` - the app is killed
+instead - so taking SDL's default would trade a webOS 3 failure for a regression on every
+newer set.
+
+So the manifest goes on declaring what the app SUPPORTS and the bus is asked what the
+firmware PROVIDES. `subscribeToLifeCycle(bool)` inspects `returnValue`, and a refusal is
+both logged and recovered from, once, version 2 to version 1. Never the reverse: a set that
+refuses `registerNativeApp` is not one this port knows anything about, and retrying in a
+circle would be worse than stopping.
+
+The logging is half the fix. The rejection reply carries no `event` or `message` field, so
+the callback returned without a word and the app looked registered forever - the same shape
+as the dead auto-repeat filter and the missing `keyLog`: a bug that survived because the one
+thing that could have reported it said nothing.
+
+Measured on uh6100 after the change:
+
+```
+[lifecycle] interface version 2, registering with registerApp
+[lifecycle] registerApp was refused: Unknown method "registerApp" for category "/"
+[lifecycle] falling back to registerNativeApp; this firmware has no version 2 interface
+[lifecycle] interface version 1, registering with registerNativeApp
+[lifecycle] registered
+```
+
+and a relaunch of the running app: pid 19732 before, 19732 after, `[lifecycle] relaunch` in
+the log, `RELAUNCH {"contentId":"99"}` in JavaScript with none of SAM's bookkeeping. No
+`close_and_launch` in SAM's own log any more. The refusal arrives as an ordinary
+`returnValue: false` reply carrying `errorText`, which is what makes this detectable at all.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers
