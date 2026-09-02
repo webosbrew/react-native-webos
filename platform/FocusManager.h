@@ -8,11 +8,13 @@
  * react-native-tvos, whose nextFocus*, hasTVPreferredFocus and trapFocus* props an app
  * written for Apple TV or Android TV already uses.
  *
- * **What can be focused.** A view is focusable when its `accessible` prop is true. That is
- * the cross-platform prop meaning "this is an element a user interacts with", and React
- * Native's own <Pressable> and <Touchable*> set it by default - so the components an app
- * already uses for tappable things become the things the remote can land on, with nothing
- * platform-specific in the app's JSX.
+ * **What can be focused.** A view is focusable when its `focusable` prop is true - the same
+ * signal react-native-tvos uses. React Native's own <Pressable> and <Touchable*> set it by
+ * default, so the components an app already uses for tappable things become the things the
+ * remote can land on, with nothing platform-specific in the app's JSX, while a bare <View>
+ * does not become a focus target. It was `accessible` once; see the comment in
+ * WebOSView::applyProps for why that rule had to go, which is that it made this platform a
+ * second focus engine for any app that had brought its own.
  *
  * **Where a key goes.** Geometrically, from the focused view's rectangle: candidates that
  * lie in the direction pressed, scored by how far they are along that axis and how far off
