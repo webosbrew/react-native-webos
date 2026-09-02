@@ -106,7 +106,9 @@ public:
     // React Native decides Fast Refresh and remote assets are available.
     bool loadBundleFromServer(const std::string &url);
 
-    // Whatever SAM passed at launch, for deciding where the bundle comes from.
+    // Whatever SAM passed at launch, for deciding where the bundle comes from. Also what
+    // the root component is given as props and what JavaScript reads as
+    // __webosLaunchParameters; a relaunch that carries parameters replaces it.
     const folly::dynamic &launchParameters() const { return launchParameters_; }
 
     // The size every app sees through useWindowDimensions. Set before the bundle loads.
@@ -149,6 +151,10 @@ public:
 
 private:
     void installBindings();
+    // Sets __webosLaunchParameters in the runtime from launchParameters_. Called whenever
+    // those change - the arguments being parsed, and every relaunch that carries any -
+    // because installBindings only gets to install the global once.
+    void publishLaunchParameters();
     // Sends one event to JavaScript through RCTDeviceEventEmitter.
     void emitDeviceEvent(const std::string &name, folly::dynamic payload);
     // Asks the application manager to open a web address in the TV's browser.

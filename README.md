@@ -246,6 +246,93 @@ Alongside the usual React Native app tooling:
 npm install -D @react-native-community/cli @react-native/metro-config @react-native/babel-preset
 ```
 
+### Deep linking: what a launch carries
+
+A television app is launched with parameters far more often than it is opened from its own
+tile - from the launcher, from a voice command, from a notification, from another app. The
+application manager carries them as a JSON object, and the way to send one by hand is
+`-p`:
+
+```sh
+ares-launch -d <tv> org.example.app -p contentId=12345 -p mode=play
+```
+
+(`ares-do -d <tv> launch org.example.app -p contentId=12345` is the same thing through the
+other tool.) React Native's usual answer for this, `Linking.getInitialURL()`, is not the
+answer here: webOS carries named parameters rather than a URL, and inventing a URL to wrap
+them in would only mean taking it apart again. The object arrives as it was sent.
+
+There are two ways to read it, because apps are written both ways.
+
+**As props on the root component**, which the platform sets before the surface starts -
+the same thing Android does with `getLaunchOptions` and iOS with `initialProperties`, so an
+app that already reads its root props needs nothing from this platform:
+
+```js
+// index.js
+AppRegistry.registerComponent('MyApp', () => App);
+
+// App.js
+export default function App({contentId, mode}) {
+    // contentId is what the launch above sent, and undefined for a launch that carried
+    // nothing. Compare loosely or coerce: whether the application manager hands a bare
+    // `-p contentId=12345` across as a number or as a string is its own business and has
+    // not been pinned down here. `rootTag` is React Native's own and is always there.
+}
+```
+
+**Or imperatively**, for the far more common app whose root component takes no props and
+whose navigation decision is made five files away:
+
+```js
+import {
+    getLaunchParameters,
+    addRelaunchListener,
+} from '@webosbrew/react-native-webos/js/LaunchParameters.webos';
+
+const {contentId} = getLaunchParameters();
+```
+
+`getLaunchParameters()` answers `{}` when the launch carried nothing - never null, so
+reading a key off it needs no guard.
+
+An app that is **already running** is not started again for a second deep link: the
+application manager wakes it and says what it was asked for. That arrives as a relaunch,
+which the same module wraps, with a subscription shaped like every other React Native event
+API:
+
+```js
+useEffect(() => addRelaunchListener(({contentId}) => {
+    if (contentId != null) {
+        navigate(contentId);
+    }
+}).remove, []);
+```
+
+The listener is called for every relaunch, with `{}` when that relaunch carried no
+parameters - being brought back to the foreground is a thing an app may want to know about
+on its own. Parameters that do arrive replace what `getLaunchParameters()` answers; ones
+that do not, do not, because "nothing was said" is not "forget what was said". The root
+component's props are the ones the app was *launched* with and are left alone, as initial
+props are on every other platform.
+
+Three names in that object belong to the development loop rather than to the app -
+`devServer`, `bundleEntry` and `fastRefresh`, which decide where the bundle comes from -
+so an app is better off not using those three names for its own purposes. Everything else is
+the app's.
+
+Off a television, `rn-host` can invent a launch:
+
+```sh
+./build-host/host/rn-host --bundle build/bundle/example/bundle.webos.js \
+    --launch-param contentId=12345 --launch-param mode=play
+```
+
+`--launch-params '<json>'` passes a whole payload verbatim instead, which is how the flat
+shape older firmware sends can be exercised on a desktop - webOS 3 puts the parameters
+beside the application manager's own fields rather than nesting them under `parameters`,
+and the runtime normalises both to the same object.
+
 ### Packaging it
 
 ```sh

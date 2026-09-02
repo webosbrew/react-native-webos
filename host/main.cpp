@@ -37,6 +37,8 @@
 #include "JsLog.h"
 #include "ReactHost.h"
 
+#include <folly/json.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -116,10 +118,34 @@ int main(int argc, char *argv[]) {
     // bug that only shows at another size is worth being able to reach.
     const QCommandLineOption sizeOption({"S", "size"}, "Window size, WxH.", "size",
                                         QStringLiteral("1920x1080"));
+    // What SAM hands a television app as argv[1] and what a desktop has to invent. Until
+    // there was a way to pass these, nothing that reads a launch parameter could be
+    // exercised off a set at all - which covers the deep link an app is launched with, the
+    // props its root component is given, and the three development-only keys that decide
+    // where the bundle comes from.
+    //
+    //   --launch-param contentId=12345           repeatable, assembled into the nested
+    //                                            form that modern SAM sends
+    //   --launch-params '{"contentId":"12345"}'  the payload verbatim, which is how the
+    //                                            flat webOS 3 shape gets exercised - SAM's
+    //                                            own fields, @-prefixed keys and all
+    //
+    // Both go through ReactHost::setLaunchArguments, so what the desktop normalises is
+    // what a television normalises; see launchParametersFrom in platform/ReactHost.cpp for
+    // why there are two shapes to normalise. A --launch-param value that parses as JSON is
+    // passed on as JSON, so `fastRefresh=true` is a boolean and `count=3` is a number;
+    // anything else is a string, which is what ares-launch -p actually sends.
+    const QCommandLineOption launchParamOption(
+            "launch-param", "Launch parameter, key=value (repeatable).", "key=value");
+    const QCommandLineOption launchParamsOption(
+            "launch-params", "The whole SAM launch payload as JSON - nested or flat.",
+            "json");
     parser.addOption(bundleOption);
     parser.addOption(serverOption);
     parser.addOption(entryOption);
     parser.addOption(sizeOption);
+    parser.addOption(launchParamOption);
+    parser.addOption(launchParamsOption);
     // Grabbing the window is how this target proves what it drew. Effects now live in
     // scene graph materials, so there is no QImage to inspect on the way past - the only
     // honest check is the rendered frame, and on a headless or Wayland desktop no external
@@ -340,6 +366,36 @@ int main(int argc, char *argv[]) {
     facebook::react::webos::ReactHost host(window.contentItem());
     host.setScreenSize(QSize(width, height));
     host.setAppId("org.webosbrew.rn.host");
+
+    // Before the bundle loads, exactly where app/main.cpp does it: __webosLaunchParameters
+    // is installed with the runtime's other globals, and an app reading it while its
+    // modules evaluate has to find the real thing already there.
+    if (parser.isSet(launchParamsOption) || parser.isSet(launchParamOption)) {
+        std::string payload;
+        if (parser.isSet(launchParamsOption)) {
+            payload = parser.value(launchParamsOption).toStdString();
+        } else {
+            folly::dynamic parameters = folly::dynamic::object;
+            for (const QString &pair : parser.values(launchParamOption)) {
+                const int split = pair.indexOf(QLatin1Char('='));
+                if (split <= 0) {
+                    fprintf(stderr, "[host] --launch-param wants key=value, not \"%s\"\n",
+                            qPrintable(pair));
+                    return 1;
+                }
+                const std::string key = pair.left(split).toStdString();
+                const std::string value = pair.mid(split + 1).toStdString();
+                try {
+                    parameters[key] = folly::parseJson(value);
+                } catch (const std::exception &) {
+                    parameters[key] = value;
+                }
+            }
+            payload = folly::toJson(folly::dynamic::object("parameters", parameters));
+        }
+        fprintf(stderr, "[host] launch payload %s\n", payload.c_str());
+        host.setLaunchArguments(payload);
+    }
 
     bool loaded = false;
     if (parser.isSet(serverOption)) {

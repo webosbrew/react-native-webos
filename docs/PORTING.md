@@ -3762,6 +3762,86 @@ One shape worth keeping from the split: a lost release is sent as `onTouchCancel
 `onPressOut`, and a viewer whose control was unmounted under their thumb never let go of it -
 so it must not count as a press.
 
+## The launch said something and nobody was listening
+
+An app could not read the parameters it was launched with. That is how a television app is
+deep linked - from the launcher, a voice command, a notification, another app - and there was
+no way to reach them from JavaScript at all. `ReactHost::setLaunchArguments` parsed them into
+`launchParameters_` and the only readers were `fastRefreshRequested()` and
+`devServerBundleUrl()`, covering `devServer`, `bundleEntry` and `fastRefresh`: three
+development-only keys and not one production consumer. `startSurface` handed the surface
+`folly::dynamic::object()` unconditionally, which is the one place initial props would
+naturally go.
+
+Both halves are now wired. `startSurface` passes `launchParameters_` to `setProps`, so the
+root component receives them as props - what Android's `getLaunchOptions` and Apple's
+`initialProperties` do - and `__webosLaunchParameters` carries the same object for the far
+more common app whose root component takes no props and whose navigation decision is made
+five files away. `js/LaunchParameters.webos.js` is what an app imports rather than reading a
+double-underscored global. React Native's usual answer, `Linking.getInitialURL()`, is
+deliberately not used: webOS carries named parameters rather than a URL, and inventing one to
+wrap them in would only mean taking it apart again.
+
+### The same bug, one function further down
+
+`77567f0` established that webOS 3.4.0 sends launch parameters FLAT - beside SAM's own fields
+rather than nested under `"parameters"` - and fixed the launch path. The relaunch handler in
+`registerWithLifeCycle` went on reading `reply["parameters"]` and nothing else. So on the same
+firmware, a deep link arriving at an app that was *already running* was dropped in exactly the
+same silence: no error, no log line, an app that never learned it had been asked for anything.
+The identical bug, in the second of the two places that needed the fix.
+
+There is one `launchParametersFrom()` now, called from both, so that a shape learned on a
+television is learned once.
+
+**Its reserved-name list depends on where the payload came from**, and that distinction is
+load-bearing rather than fussy. A launch arrives as argv and carries SAM's five names; a
+relaunch arrives as a luna subscription reply, which adds `subscribed` from the bus and
+`message` or `event` - the two lifecycle interface versions' names for what happened, which
+`registerWithLifeCycle` reads itself. Stripping the reply's three from launches as well would
+be tidier by one argument and would quietly drop `-p message=...`, which an app is perfectly
+entitled to send. Silently dropping a parameter somebody meant is the whole of what this
+function exists to stop doing.
+
+### Two rules that are easy to get backwards
+
+**A relaunch that carries nothing does not clear what the launch carried.** "Nothing was said"
+is not "forget what was said". `webosRelaunch` fires either way, because being brought to the
+foreground is a thing an app may want to know about on its own, and a listener that only wants
+deep links sees `{}` and does nothing.
+
+**A relaunch that does carry parameters updates the global but does NOT re-`setProps` the
+running surface.** Initial props stay initial, as they do on every other platform; pushing new
+ones would re-run `runApplication` underneath a viewer.
+
+### Measured on the host
+
+`rn-host` grew `--launch-param key=value` and `--launch-params '<json>'`, feeding the same
+normalisation the device uses, because none of this was testable off a television before.
+
+| launch | root props | `getLaunchParameters()` |
+|---|---|---|
+| nothing | `{}` | `{}` |
+| nested `{"parameters":{...}}` | `{"mode":"play","contentId":"12345"}` | identical |
+| flat webOS 3 payload | `{"contentId":"12345","mode":"play"}` | identical |
+| flat, carrying `message` | `{"message":"hello","contentId":"7"}` | identical |
+
+The last row is the regression the split reserved-list prevents; `nid` and the `@`-prefixed
+field are stripped from it, and `message` survives.
+
+### What a desktop cannot prove
+
+`platform/LunaService.host.cpp` never fires subscriptions, deliberately, so no
+`registerNativeApp` reply ever reaches the relaunch handler on a host. The normalisation is
+exercised by feeding reply-shaped payloads through the function and the JavaScript side by
+emitting `webosRelaunch` on its own channel, but **native delivery of a relaunch is untested
+off a set** - and that is #39's ground rather than this one's.
+
+Also unproven: that webOS 3 relaunch REPLIES are flat. `77567f0`'s evidence is `/proc/<pid>/cmdline`,
+which is argv, not a luna reply. The fix is safe either way, because nested is still preferred
+and the flat branch only runs when there is no `parameters` key - but it is an inference, and
+worth writing down as one rather than letting a later reader take it for a measurement.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers

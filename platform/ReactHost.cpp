@@ -26,6 +26,7 @@
 #include "WebOSEventBeat.h"
 
 #include <NativeComponentRegistryBinding.h>
+#include <jsi/JSIDynamic.h>
 #include <cxxreact/JSBigString.h>
 #include <react/nativemodule/defaults/DefaultTurboModules.h>
 #include <react/featureflags/ReactNativeFeatureFlags.h>
@@ -540,6 +541,27 @@ void ReactHost::installBindings() {
         // that arrives too late.
         runtime.global().setProperty(runtime, "__webosIsTesting", jsi::Value(testRun.load()));
 
+        // Whatever the launch carried, for the app that does not read its root component's
+        // props.
+        //
+        // The props are the shape every React Native platform already has - Android's
+        // getLaunchOptions, Apple's initialProperties - and startSurface hands
+        // launchParameters_ to setProps for exactly that reason. But a root component is
+        // free to ignore the props it is given, and most are written that way: an entry
+        // point of `AppRegistry.registerComponent('App', () => App)` around a component
+        // that takes no arguments leaves a deep link nowhere to land. This is the other
+        // half, readable from anywhere in the bundle without threading a prop through
+        // every screen - and js/LaunchParameters.webos.js is what an app is meant to
+        // import, rather than reading a double-underscored global itself.
+        //
+        // Installed here, with the two above, because it has to exist before the bundle is
+        // evaluated: an app that decides at module scope which screen to register reads
+        // this during that first evaluation and not a moment later. Whatever it holds now
+        // is only the beginning - see publishLaunchParameters, which sets it again when
+        // the arguments are parsed and every time a relaunch brings new ones.
+        runtime.global().setProperty(runtime, "__webosLaunchParameters",
+                                     jsi::valueFromDynamic(runtime, launchParameters_));
+
         // console, in the native log.
         //
         // React Native's console polyfill installs itself over the runtime's console when
@@ -860,62 +882,125 @@ void ReactHost::exitApp() {
                                     R"({"id":")" + appId_ + R"("})");
 }
 
+// The parameters a launch or a relaunch carried, in whichever shape they arrived in.
+//
+// TWO SHAPES, and for a long time only one of them was read. Newer SAM nests them under
+// "parameters"; webOS 3.4.0's does not - measured on a uh6100, from the argv of a running
+// app launched with two parameters:
+//
+//   {"devServer":"127.0.0.1:8099","@system_native_app":true,
+//    "nid":"org.webosbrew.rn.example","launchHidden":false,"componentLog":"1"}
+//
+// There is no wrapper there: the parameters ARE the payload, sitting beside SAM's own
+// fields. So every launch parameter was dropped on that generation of firmware - a deep
+// link, and `-p devServer=` with it, which is why pointing a webOS 3 set at Metro appeared
+// to do nothing at all and said nothing about why.
+//
+// That was 77567f0, and it fixed the LAUNCH path only. The relaunch handler in
+// registerWithLifeCycle went on reading `reply["parameters"]` and nothing else, so on the
+// same sets a deep link arriving while the app was already running was dropped in exactly
+// the same silence - the identical bug, one function further down. Hence one function,
+// called from both places, so that a shape learned on a television is learned once.
+//
+// The nested form is still preferred where it exists, so nothing changes on the sets this
+// already worked on; the flat form is read only when there is no "parameters" key. SAM's
+// own fields are dropped from it by name rather than passed on: an app reading launch
+// parameters is owed what the launch carried, not the launcher's bookkeeping. Anything
+// @-prefixed goes too - that is SAM's namespace for them, and it is one it has added to
+// over the years.
+//
+// `fromLunaReply` because the two sources carry DIFFERENT bookkeeping, and the difference
+// is not cosmetic. A launch arrives as argv and carries SAM's five names; a relaunch
+// arrives as a luna subscription reply, which adds `subscribed` from the bus and `message`
+// or `event` - the two lifecycle interface versions' names for what happened, which
+// registerWithLifeCycle reads itself. Stripping the reply's three from a LAUNCH as well
+// would be tidier by one argument and would quietly drop `-p message=...`, which an app is
+// perfectly entitled to send. Silently dropping a parameter somebody meant is the entire
+// thing this function exists to stop doing, so it is not worth a shorter signature.
+//
+// Returns an empty object when the payload carried nothing that survives that. Every
+// caller reads that as "this launch said nothing", which is not the same as "this launch
+// said to forget what the last one said" - see setLaunchArguments and the relaunch
+// handler, which both leave the previous parameters alone rather than clearing them.
+static folly::dynamic launchParametersFrom(const folly::dynamic &payload, bool fromLunaReply) {
+    if (!payload.isObject()) {
+        return folly::dynamic::object();
+    }
+    if (const auto *parameters = payload.get_ptr("parameters");
+        parameters != nullptr && parameters->isObject()) {
+        return *parameters;
+    }
+    static const char *const kSamOwnKeys[] = {"nid", "launchHidden", "interfaceMethod",
+                                              "appId", "returnValue"};
+    static const char *const kReplyOwnKeys[] = {"message", "event", "subscribed"};
+    folly::dynamic flat = folly::dynamic::object;
+    for (const auto &entry : payload.items()) {
+        if (!entry.first.isString()) {
+            continue;
+        }
+        const std::string key = entry.first.getString();
+        if (!key.empty() && key.front() == '@') {
+            continue;
+        }
+        bool reserved = false;
+        for (const char *own : kSamOwnKeys) {
+            reserved = reserved || key == own;
+        }
+        if (fromLunaReply) {
+            for (const char *own : kReplyOwnKeys) {
+                reserved = reserved || key == own;
+            }
+        }
+        if (!reserved) {
+            flat[key] = entry.second;
+        }
+    }
+    return flat;
+}
+
 void ReactHost::setLaunchArguments(const std::string &json) {
     if (json.empty()) {
         return;
     }
     try {
-        const auto arguments = folly::parseJson(json);
-        // The launch parameters, which is where a deep link arrives.
-        //
-        // TWO SHAPES, and only one of them was read. Newer SAM nests them under
-        // "parameters"; webOS 3.4.0's does not - measured on a uh6100, from the argv of a
-        // running app launched with two parameters:
-        //
-        //   {"devServer":"127.0.0.1:8099","@system_native_app":true,
-        //    "nid":"org.webosbrew.rn.example","launchHidden":false,"componentLog":"1"}
-        //
-        // There is no wrapper there: the parameters ARE the payload, beside SAM's own
-        // fields. So every launch parameter was dropped on that generation of firmware -
-        // a deep link, and `-p devServer=` with it, which is why pointing a webOS 3 set at
-        // Metro appeared to do nothing at all and said nothing about why.
-        //
-        // The nested form is still preferred when it is there, so nothing changes on the
-        // sets where this already worked; the flat form is only read when there is no
-        // "parameters" key to read. SAM's own fields are dropped from it by name rather
-        // than passed on: an app reading launchParameters is owed what the launch carried,
-        // not the launcher's bookkeeping. Anything @-prefixed goes too - that is SAM's
-        // namespace for them, and it is one it has added to over the years.
-        if (const auto *parameters = arguments.get_ptr("parameters");
-            parameters != nullptr && parameters->isObject()) {
-            launchParameters_ = *parameters;
-        } else if (arguments.isObject()) {
-            static const char *const kSamOwnKeys[] = {"nid", "launchHidden", "interfaceMethod",
-                                                      "appId", "returnValue"};
-            folly::dynamic flat = folly::dynamic::object;
-            for (const auto &entry : arguments.items()) {
-                if (!entry.first.isString()) {
-                    continue;
-                }
-                const std::string key = entry.first.getString();
-                if (!key.empty() && key.front() == '@') {
-                    continue;
-                }
-                bool reserved = false;
-                for (const char *own : kSamOwnKeys) {
-                    reserved = reserved || key == own;
-                }
-                if (!reserved) {
-                    flat[key] = entry.second;
-                }
-            }
-            if (!flat.empty()) {
-                launchParameters_ = std::move(flat);
-            }
+        // The launch parameters, which is where a deep link arrives - and which reach
+        // JavaScript three ways from here: as the root component's props (startSurface),
+        // as the __webosLaunchParameters global (publishLaunchParameters), and, for the
+        // three development-only keys, as the answer to where the bundle comes from
+        // (platform/DevServer.cpp).
+        folly::dynamic parameters =
+                launchParametersFrom(folly::parseJson(json), /* fromLunaReply */ false);
+        if (!parameters.empty()) {
+            launchParameters_ = std::move(parameters);
+            publishLaunchParameters();
         }
     } catch (const std::exception &failure) {
         fprintf(stderr, "[lifecycle] launch arguments not understood: %s\n", failure.what());
     }
+}
+
+void ReactHost::publishLaunchParameters() {
+    // __webosLaunchParameters, kept current.
+    //
+    // installBindings sets it once, before the bundle is evaluated, which is where it has
+    // to be for an app that reads it while its modules load. This is the other end: a
+    // television keeps an app alive for days and relaunches it repeatedly, so the global
+    // has to be able to change after the bundle has run, and the runtime executor is the
+    // only way to touch a jsi::Runtime from a luna reply's callback.
+    //
+    // Ordering, for the launch case: this is scheduled onto the same queue that carries
+    // installBindings' work and the bundle's evaluation, and that queue is first-in
+    // first-out. app/main.cpp calls setLaunchArguments after constructing the host and
+    // before loading the bundle, so the sequence is bindings, then this, then the bundle -
+    // and an app reading the global at module scope reads the real parameters, not the
+    // empty object the bindings installed.
+    if (!runtimeExecutor_) {
+        return;
+    }
+    runtimeExecutor_([parameters = launchParameters_](jsi::Runtime &runtime) {
+        runtime.global().setProperty(runtime, "__webosLaunchParameters",
+                                     jsi::valueFromDynamic(runtime, parameters));
+    });
 }
 
 int ReactHost::lifeCycleInterfaceVersion() const {
@@ -977,9 +1062,26 @@ void ReactHost::registerWithLifeCycle() {
                             onRelaunch_();
                         }
                         setApplicationActive(true);
-                        if (const auto *parameters = reply.get_ptr("parameters")) {
-                            emitDeviceEvent("webosRelaunch", *parameters);
+                        // The same two shapes a launch has, normalised the same way -
+                        // see launchParametersFrom, which this used to be half of. Reading
+                        // only reply["parameters"] meant that on the firmware that sends
+                        // the flat form, a deep link arriving at a running app was dropped
+                        // exactly as a launch parameter used to be: no error, no log line,
+                        // an app that simply never learned it had been asked for anything.
+                        //
+                        // Emitted whether or not anything came with it, because
+                        // `webosRelaunch` is also how an app learns it was brought forward
+                        // at all; a listener that only wants a deep link sees an empty
+                        // object and does nothing. What an empty relaunch does NOT do is
+                        // overwrite the parameters the app was launched with - "nothing was
+                        // said" is not "forget what was said", which is the rule
+                        // setLaunchArguments follows too.
+                        folly::dynamic parameters = launchParametersFrom(reply, /* fromLunaReply */ true);
+                        if (!parameters.empty()) {
+                            launchParameters_ = parameters;
+                            publishLaunchParameters();
                         }
+                        emitDeviceEvent("webosRelaunch", std::move(parameters));
                     } else if (name == "pause") {
                         // Version 2 only. Version 1 has no pause: the app is killed.
                         setApplicationActive(false);
@@ -1152,7 +1254,25 @@ void ReactHost::startSurface(const std::string &moduleName, double width, double
     // directly instead renders into a root the C++ side never registered, and no mutation
     // ever arrives.
     surfaceHandler_ = std::make_unique<SurfaceHandler>(moduleName, 1);
-    surfaceHandler_->setProps(folly::dynamic::object());
+    // The deep link, as props. Android hands an Intent's extras to the root component as
+    // getLaunchOptions and Apple hands it initialProperties; these are the same thing
+    // under a third name, so an app that already reads its root props reads a webOS launch
+    // without being taught anything. Empty when the launch carried nothing, which is what
+    // this always was.
+    //
+    // Before start(), and that is not incidental: until the surface is registered and
+    // started these props are simply the ones runApplication will be called with, while
+    // afterwards SurfaceHandler::setProps has to go through UIManager::setSurfaceProps and
+    // re-run the application. A launch is always on the right side of that line -
+    // app/main.cpp reads argv[1] and calls setLaunchArguments while the window is still
+    // being built, long before anything starts a surface.
+    //
+    // Parameters that arrive later are deliberately NOT pushed in here. Initial props are
+    // initial on every other platform too, and re-running the application under a viewer
+    // who pressed a button on their remote is not what "the app was relaunched" should
+    // mean; an app that wants the second deep link listens for it - see
+    // js/LaunchParameters.webos.js.
+    surfaceHandler_->setProps(launchParameters_);
 
     auto layoutConstraints = LayoutConstraints{};
     layoutConstraints.minimumSize = layoutConstraints.maximumSize = {
