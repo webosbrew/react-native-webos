@@ -4085,6 +4085,99 @@ LSM (`close_app_via_lsm` → `ensure_lsm_close_with_timer`, a **1300 ms** consta
 `0x89624`, reached when `closeByAppId` carries `tryToMakeScreenshot`) add that delay *before*
 SIGTERM without enlarging what comes after it.
 
+## The blur was aliasing, and the downsample never asked how big the picture was
+
+Two things, found together because measuring the second exposed the first.
+
+### The reduction point-sampled
+
+`WebOSBlurPass::apply` binds its source with `QSGTexture::bind()`, whose minification filter
+is `GL_NEAREST` unless somebody says otherwise, and nobody did. The first pass is the one
+that reduces resolution - so it threw away every texel it did not land on. That is not
+residual blur, it is aliasing, and it measured a **flat ~10 MAE at every radius and every
+scale** on hard-edged content, unmoved by making the blur wider.
+
+It has been shipping since downsampling existed, at radius >= 24 where the old rule already
+reduced. Visible rather than merely numerical: at radius 32 a grid of one-pixel lines six
+texels apart came out markedly too dark, because the point-sampled reduction landed between
+the lines and discarded them.
+
+Four `glTexParameteri` calls fix it. The reduction becomes a 2x2 box, which the hardware
+does for free:
+
+| radius 8, scale 2, worst hard-edged region | before | after |
+|---|---|---|
+| MAE | 10.61 | **0.56** |
+| p99 | 27.0 | **4.0** |
+
+Against an independent CPU Gaussian, radius 32 went from 11.11 MAE to 0.84 and radius 48
+from 11.25 to 0.83 - thirteen times closer, at radii that were already shipping. **Every
+threshold below is measured with this in place and none of them hold without it.** The old
+comment's reasoning that "the result is drawn back through a linear filter, which is itself
+a blur, so the error goes the right way" was half true: the UPSAMPLE was linear. The
+downsample never was.
+
+### Three constants, because the error is not a function of one thing
+
+The trigger was `sigma > kMaxSigma` with `kMaxSigma = 10`, so reduction began only above
+radius ~23.5 and nothing considered how many pixels were being blurred. A 1920x1080 image at
+radius 8 blurred at full resolution: about 2M pixels, two passes, ~13 taps.
+
+Measured on uh6100 against the full-resolution output of the same pass, photographic and
+hard-edged UI content scored separately:
+
+**The floor is on the radius left AFTER reduction, and it is content dependent.** The knee is
+about 2.1 for photographs and about 3.5 for hard-edged UI - flat fills, one-pixel borders,
+text. The stricter governs, because the pass is handed a texture and not a genre. **4**
+measures a worst hard-edged cell of 0.56 MAE / 4.0 p99, which is finer than the 1.45 MAE a
+one-step change of `blurRadius` produces: the artefact is below the granularity of the
+control that asked for it, which is the line this picks. Dropping to 3 costs 1.8x the error
+and buys nothing on the cost curve; dropping to 2 costs 3.2x.
+
+**The size clamp is load bearing on its own.** Error tracks the TARGET's absolute size, not
+the source's and not the resulting radius - and the collapse is clean, the same target
+scoring the same however it was reached. At a resulting radius of 4: 640x480 -> 0.29 MAE,
+160x120 -> 0.77, 80x60 -> 1.10, 40x30 -> 1.80, 20x15 -> 3.4-7.2, 10x7 -> 9.7-13.9. Without
+it an 80x60 image at radius 32 satisfies the radius floor at scale 8 and measures **9.69
+MAE**. The short side is the metric because it is what runs out first. **64.**
+
+**The ceiling exists because error does not track the resulting radius alone.** At every
+resulting radius a larger scale measures worse, and with the single strided reduction this
+pass does, scale 4 has a floor of ~3 MAE on hard edges no matter how large the radius - the
+detail is gone and no amount of blur puts it back. A chained halve-and-blur would not have
+that floor and would make scale 4 safe (0.96 MAE), but that is a different pass. **2.**
+
+Cost on uh6100, 1920x1080, one full blur per composited frame:
+
+| radius | scale 1 | scale 2 | scale 4 |
+|---|---|---|---|
+| 8 | 7 fps / 143 ms | **12 fps / 83 ms** | 15 / 67 |
+| 32 | 5 fps / 200 ms | 10 fps / 100 ms | 12 / 83 |
+
+Full-resolution fill is ~9-11 ms per bilinear tap. The first halving returns ~60 ms of the
+~76 ms a radius-8 blur spends there, the second ~16 ms, the third nothing measurable - so
+**the cost curve flattens one step before the quality curve breaks**, which is the
+comfortable case: the conservative ceiling costs almost nothing.
+
+### The tap budget still overrides all of it
+
+`gaussianKernel` clamps its half-width to `(kMaxTaps-1)*2` texels, so a resulting sigma above
+10 truncates the Gaussian - narrower than the radius asked for and boxy at its edge, which is
+worse than resampling. A second short loop therefore reduces past the quality ceiling when
+sigma demands it, above radius ~48, which is exactly where HEAD already reached scale 4. It
+overrides the size clamp too: a 128x128 source at radius 60 lands on 32x32. Tolerated rather
+than measured, on the argument that a radius that large against an image that small is a flat
+wash whichever way it is computed - and it is what the code did before, whose loop had no
+notion of size at all.
+
+### What this does not touch
+
+At 1080p there is a **fixed ~34 ms per frame just for running the pass**, independent of the
+blur target's size: the control renders at 30 fps and the pass takes it to 15 even at scale
+16, where the target is 120x67. Downsampling cannot touch it, so the best a 1080p radius-8
+blur can reach is ~83 ms against the control's 33 ms. Probably render-target switching on a
+tiled GPU; that is #70.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers
