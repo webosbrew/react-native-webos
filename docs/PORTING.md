@@ -3587,6 +3587,34 @@ host uptime, so anything that only misbehaves at large values stays hidden on a 
 development machine - the same shape as the 1.0e7 sentinel that put right-aligned text ten
 million pixels off screen. That is an argument for a test, not for a different epoch.
 
+**Followed rather than diverged from, and #69 is the watch.** Checked on React Native `main`
+at `90b2ba556dfb`: byte-identical to 0.86, so nothing has moved. There is no upstream issue or
+PR asking for it either - the relevant work is all landed and all tagged
+`Changelog: [Internal]`, so it will never surface in a release note. The signal to watch is the
+file itself, and the "Partial support" qualifier on
+[reactnative.dev/docs/next/global-performance](https://reactnative.dev/docs/next/global-performance):
+when that qualifier goes, the fix landed. (Searching for it: `facebook/react-native` now
+redirects to `react/react-native`, and the old `repo:` qualifier fails.)
+
+**What matters here is not the waiting but the two lines that must move with it.** Nothing in
+this port shadows `nativePerformanceNow` or `NativePerformance`, and ReactCommon is compiled
+from the consuming app's install, so an upstream fix arrives on upgrade with no work. But two
+sites write DOM high-resolution timestamps that JavaScript subtracts from `performance.now()`:
+
+* `platform/WebOSView.cpp:104` - `touch.timeStamp = HighResTimeStamp::now();`
+* `platform/FocusManager.cpp:998` - the same, in `touchAtCentreOf`
+
+Upstream would rebase `NativePerformance::now()`; it would not rebase these. A `PanResponder`
+computing `performance.now() - touch.timeStamp` would get the boot-to-process-start offset as
+its `dt` - on a set that has been on a week, roughly 6e8 ms. Not a crash and not a zero: a
+plausible-looking enormous number, which is worse, and the same shape as the sentinel above.
+Those two lines are this port's half of the pairing invariant.
+
+`requestAnimationFrame` is safe and deliberately so: `AnimationFrameQueue::frameTimestamp()`
+reads JavaScript's `performance.now()` rather than calling `HighResTimeStamp::now()` in C++,
+so the frame timestamp is definitionally the same clock as anything an app compares it to.
+That was the reason for reading it through JavaScript and it is where the choice pays.
+
 ## One number doing two jobs, and a field that rendered blank
 
 A single-line `<TextInput style={{textAlign: 'right'}}>` - or `'center'` - rendered empty.
