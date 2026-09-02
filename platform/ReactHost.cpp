@@ -926,15 +926,34 @@ static folly::dynamic launchParametersFrom(const folly::dynamic &payload, bool f
     if (!payload.isObject()) {
         return folly::dynamic::object();
     }
-    if (const auto *parameters = payload.get_ptr("parameters");
-        parameters != nullptr && parameters->isObject()) {
-        return *parameters;
-    }
     static const char *const kSamOwnKeys[] = {"nid", "launchHidden", "interfaceMethod",
                                               "appId", "returnValue"};
     static const char *const kReplyOwnKeys[] = {"message", "event", "subscribed"};
-    folly::dynamic flat = folly::dynamic::object;
-    for (const auto &entry : payload.items()) {
+
+    // THE FILTER RUNS ON BOTH SHAPES, and the nested one needs it every bit as much as the
+    // flat one - which was learned the hard way, on a uh6100. The nested branch used to
+    // return `*parameters` whole, on the reasonable-sounding grounds that a payload which
+    // went to the trouble of wrapping the app's parameters would have kept its own fields
+    // outside the wrapper. webOS 3.4.0's relaunch reply does not:
+    //
+    //   {"message":"relaunch","returnValue":true,
+    //    "parameters":{"@system_native_app":true,"contentId":"77","launchHidden":false,
+    //                  "nid":"org.webosbrew.rn.example"}}
+    //
+    // The bookkeeping is INSIDE the wrapper, beside the deep link. Returning that whole
+    // handed an app `nid` and `launchHidden` as though it had asked for them - and did
+    // something worse than untidy: a relaunch carrying no parameters at all still came back
+    // non-empty, so it passed the "did this say anything?" test at both call sites and
+    // overwrote the parameters the app was actually launched with. Being brought to the
+    // foreground erased the deep link that started the app.
+    const folly::dynamic *source = &payload;
+    if (const auto *parameters = payload.get_ptr("parameters");
+        parameters != nullptr && parameters->isObject()) {
+        source = parameters;
+    }
+
+    folly::dynamic filtered = folly::dynamic::object;
+    for (const auto &entry : source->items()) {
         if (!entry.first.isString()) {
             continue;
         }
@@ -952,10 +971,10 @@ static folly::dynamic launchParametersFrom(const folly::dynamic &payload, bool f
             }
         }
         if (!reserved) {
-            flat[key] = entry.second;
+            filtered[key] = entry.second;
         }
     }
-    return flat;
+    return filtered;
 }
 
 void ReactHost::setLaunchArguments(const std::string &json) {

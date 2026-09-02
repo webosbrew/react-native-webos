@@ -3837,10 +3837,59 @@ exercised by feeding reply-shaped payloads through the function and the JavaScri
 emitting `webosRelaunch` on its own channel, but **native delivery of a relaunch is untested
 off a set** - and that is #39's ground rather than this one's.
 
-Also unproven: that webOS 3 relaunch REPLIES are flat. `77567f0`'s evidence is `/proc/<pid>/cmdline`,
-which is argv, not a luna reply. The fix is safe either way, because nested is still preferred
-and the flat branch only runs when there is no `parameters` key - but it is an inference, and
-worth writing down as one rather than letting a later reader take it for a measurement.
+### Then measured on a uh6100, which corrected two things
+
+**Launch parameters do reach JavaScript on a real set.** argv is flat exactly as `77567f0`
+said, both routes agree, and nothing coerces on the way - the JSON type is whatever the
+launcher sent. `ares-launch -p contentId=12345` encodes strings, so JavaScript sees
+`"12345"`; the same app launched through luna with real JSON types receives `12345`, `true`
+and `1.5` unchanged. That is worth knowing before writing `contentId === 12345`.
+
+**The relaunch reply is NESTED on this firmware, not flat.** The inference above was wrong,
+though in the harmless direction, since nested is the preferred branch. What was not harmless
+is what the nested object contains:
+
+```
+{"message":"relaunch","returnValue":true,
+ "parameters":{"@system_native_app":true,"contentId":"77","launchHidden":false,
+               "nid":"org.webosbrew.rn.example"}}
+```
+
+SAM's bookkeeping is INSIDE the wrapper, beside the deep link - and the nested branch
+returned `*parameters` whole, on the reasonable-sounding assumption that a payload which
+bothered to wrap the app's parameters would have kept its own fields outside. So an app was
+handed `nid` and `launchHidden` as though it had asked for them, and worse: a relaunch
+carrying no parameters at all still came back non-empty, passed the "did this say anything?"
+test at both call sites, and overwrote the parameters the app was launched with. Being
+brought to the foreground erased the deep link that started the app - defeating the one rule
+this code went out of its way to get right. The filter now runs on whichever shape was found,
+which is the only reason to have preferred one shape over the other in the first place.
+
+### And found the reason the relaunch never arrives at all on webOS 3
+
+`registerApp` **does not exist on webOS 3.4.0's SAM**. The example declares
+`nativeLifeCycleInterfaceVersion: 2` (the default in `cmake/WebOSPackage.cmake`),
+`registerWithLifeCycle` trusts `getAppInfo` and subscribes to `registerApp`, and the bus
+answers:
+
+```
+user.err  sam LS_NO_METH {"METHOD":"registerApp"} Couldn't find method: registerApp
+user.info sam SAM APP_LAUNCH {"status":"running","action":"close_and_launch"}
+user.info sam SAM APP_CLOSE {"action":"sigterm"}
+```
+
+The app prints `[lifecycle] interface version 2, registering with registerApp` and then hears
+nothing, forever. **The subscription failure is completely silent in the app's log.** SAM sees
+an unregistered native app and does close-and-launch instead: the deep link does arrive, but
+as a cold start, with the process killed and re-execed under the viewer. So on webOS 3.x every
+lifecycle event - `relaunch`, `pause`, `close` - is dead for a version 2 app.
+
+The firmware is capable of it. Subscribing to `registerNativeApp` by hand while the app ran
+kept the process alive across a relaunch and delivered it, which is how the reply above was
+captured, and how the end-to-end path was measured: repackaged as
+`nativeLifeCycleInterfaceVersion: 1`, the pid was unchanged across the relaunch and
+`webosRelaunch` reached JavaScript with the parameters. That belongs to the lifecycle issue
+rather than to this one, and is written up there.
 
 ## Not yet answered
 
