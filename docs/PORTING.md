@@ -576,12 +576,25 @@ nothing. So keys go out through `RCTDeviceEventEmitter`, the one channel an app 
 on without a custom native module:
 
 ```js
-DeviceEventEmitter.addListener('webosKey', ({key, pressed}) => ...)
+DeviceEventEmitter.addListener('webosKey', ({key, pressed, target, consumed}) => ...)
 ```
 
 Names follow the web's `KeyboardEvent.key` where one exists - `ArrowUp`, `Enter` - because
-that is what a JavaScript developer will guess. Keys the focus manager consumes never reach
-this channel; it is for what focus does not handle.
+that is what a JavaScript developer will guess.
+
+**Every key reaches this channel, including the ones focus consumes**, which is Android's
+model and deliberately not tvOS'. It was not always so - this paragraph used to say the
+opposite - and the change is what lets an app run its own focus engine while the platform
+still moves the highlight. `consumed` says whether the focus manager acted, and an app that
+does not care can ignore it.
+
+`target` is the tag of the view that held focus WHEN THE KEY WAS PRESSED, not the one it
+moved to. Android samples the same instant: `ReactRootView.dispatchKeyEvent` reaches
+`ReactAndroidHWInputDeviceHelper` while the old view still holds focus, and the focus search
+runs afterwards on whatever the hierarchy did not consume. A handler asking "was this key
+aimed at me" is asking about the row the viewer was sitting on, so it has to be the source
+of a move and not its destination - which also means a key-down and its matching key-up can
+name different views, because the highlight moved between them.
 
 **The view config must declare touch events.** Without `topTouchStart` and its three
 siblings in `BaseViewConfig.webos.js`, React answers a synthesized press with

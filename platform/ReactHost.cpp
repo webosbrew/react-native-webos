@@ -1340,6 +1340,18 @@ void ReactHost::attachKeyInput(QQuickWindow *window) {
         // down opens a touch on the focused view and OK coming up closes it, which is what
         // lets <Pressable> tell a tap from a hold (#19). handleKey answers false for every
         // other release, so nothing else changes about what is consumed.
+        //
+        // Read the focused tag BEFORE handleKey, because handleKey is what moves the
+        // highlight. Sampling it afterwards names the view the arrow arrived at rather than
+        // the one it left, and the two are never the same view for exactly the presses an
+        // app most wants to hear about. Android samples the same instant this does:
+        // ReactRootView.dispatchKeyEvent hands the key to ReactAndroidHWInputDeviceHelper
+        // while the old view still holds focus, and the focus search that moves it runs
+        // afterwards, on the key the hierarchy did not consume. So lastFocusedViewId there
+        // is the source of the move, and this has to be as well - a handler registered on a
+        // row is asking "was this key aimed at me", and the row the viewer was sitting on
+        // when they pressed down is the only answer to that question.
+        const int focusedTag = static_cast<int>(mountingManager_->focusManager().focusedTag());
         const bool consumedByFocus = mountingManager_->focusManager().handleKey(key, pressed);
 
         // RCTDeviceEventEmitter is React Native's own general-purpose channel from native
@@ -1350,9 +1362,7 @@ void ReactHost::attachKeyInput(QQuickWindow *window) {
         // app can tell which control the key was aimed at. 0 when nothing holds focus.
         emitDeviceEvent("webosKey",
                         folly::dynamic::object("key", key)("pressed", pressed)(
-                                "target", static_cast<int>(
-                                                  mountingManager_->focusManager().focusedTag()))(
-                                "consumed", consumedByFocus));
+                                "target", focusedTag)("consumed", consumedByFocus));
 
         if (consumedByFocus) {
             return true;

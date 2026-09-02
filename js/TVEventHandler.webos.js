@@ -18,8 +18,9 @@
  * its own focus engine without the platform guessing whether to stand aside.
  *
  * `target` is the focused view's tag, as Android sends its lastFocusedViewId, so a handler
- * can tell which control a key was aimed at. `consumed` says whether this platform's own
- * focus manager acted on it, which the fork has no equivalent for and an app can ignore.
+ * can tell which control a key was aimed at; it reaches an app under both of the fork's
+ * names for it, `target` and `tag`. `consumed` says whether this platform's own focus
+ * manager acted on it, which the fork has no equivalent for and an app can ignore.
  *
  * WHAT IS NOT REPRODUCED. Pan and swipe events are Siri-remote gestures and there is no
  * such hardware here.
@@ -48,12 +49,29 @@ const EVENT_TYPES = {
     Back: 'menu',
 };
 
-function toTVEvent(key, pressed) {
+// The fork's payload names the focused view TWICE, and both names have to be here.
+//
+// `target` is what react-native-tvos calls it in its own type (TVRemoteEvent in
+// Libraries/Types/CoreEventTypes.js declares `tag`, `target`, `eventType`, `eventKeyAction`
+// and `body`), and it is the name this platform's native side already sends. `tag` is the
+// name the fork's own code DISPATCHES on: TVFocusEventHandler keeps a Map from a component's
+// reactTag to a callback and looks it up with `data.tag`, so a payload without `tag` finds
+// nothing in that map and every handler registered through it is unreachable - which is
+// exactly what happened here (issue #33). Android sends the same number under both names
+// (ReactAndroidHWInputDeviceHelper fills tag and target from lastFocusedViewId) and so do
+// we: they are one thing, the reactTag of whatever holds focus, 0 when nothing does.
+//
+// `body` is in the fork's type but nothing in react-native reads it - on tvOS it carries
+// Siri-remote pan and swipe detail, which is hardware that does not exist here - so it is
+// left off rather than filled with an empty object that would claim a gesture happened.
+function toTVEvent(key, pressed, target) {
     return {
         eventType: EVENT_TYPES[key] ?? key,
         eventKeyAction: pressed ? 0 : 1,
         // The raw name, always, so an app can reach the keys the fork has no word for.
         key,
+        target,
+        tag: target,
     };
 }
 
@@ -71,11 +89,11 @@ export function useTVEventHandler(handler) {
     useEffect(() => {
         const subscription = RCTDeviceEventEmitter.addListener(
             WEBOS_KEY_EVENT,
-            ({key, pressed}) => {
+            ({key, pressed, target}) => {
                 // Key-down only, which is what the fork delivers by default: an app that
                 // acts on both sees every press twice.
                 if (pressed) {
-                    latest.current(toTVEvent(key, pressed));
+                    latest.current(toTVEvent(key, pressed, target));
                 }
             },
         );
@@ -94,9 +112,9 @@ export class TVEventHandler {
         this.disable();
         this.__subscription = RCTDeviceEventEmitter.addListener(
             WEBOS_KEY_EVENT,
-            ({key, pressed}) => {
+            ({key, pressed, target}) => {
                 if (pressed) {
-                    callback(component, toTVEvent(key, pressed));
+                    callback(component, toTVEvent(key, pressed, target));
                 }
             },
         );
@@ -120,6 +138,11 @@ export class TVEventHandler {
      *   Libraries/Components/TV/useTVEventHandler.js   the hook every tvOS app uses
      *   Libraries/Components/TV/TVFocusEventHandler.js which TVTextScrollView needs
      *
+     * TVFocusEventHandler is why the payload carries `tag`: it subscribes here once, at
+     * module load, and routes each event to the one callback registered for `data.tag`.
+     * It is the whole of the fork's per-component TV event API, so a payload that omits
+     * `tag` silently disables it rather than failing loudly.
+     *
      * Without it `import {useTVEventHandler} from 'react-native'` - the canonical spelling,
      * the one react-native-tvos documents - threw "undefined is not a function" from inside
      * its effect. Found by running the fork's OWN rn-tester examples, which is exactly the
@@ -130,11 +153,14 @@ export class TVEventHandler {
      * The subscription's shape is the fork's: an object with remove().
      */
     static addListener(callback) {
-        return RCTDeviceEventEmitter.addListener(WEBOS_KEY_EVENT, ({key, pressed}) => {
-            if (pressed) {
-                callback(toTVEvent(key, pressed));
-            }
-        });
+        return RCTDeviceEventEmitter.addListener(
+            WEBOS_KEY_EVENT,
+            ({key, pressed, target}) => {
+                if (pressed) {
+                    callback(toTVEvent(key, pressed, target));
+                }
+            },
+        );
     }
 }
 
