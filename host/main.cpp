@@ -363,9 +363,15 @@ int main(int argc, char *argv[]) {
     // there is no video plane and no compositor behind, so an opaque window is honest.
     window.setColor(Qt::black);
 
+    // Before the host is constructed, not after: ReactHost reads APPID in its constructor
+    // and bakes it into its luna subscriptions there, so a setter called on the next line
+    // would have renamed the string and nothing else. On this target luna is a stub and it
+    // could not matter, which is exactly why it was worth removing rather than leaving as a
+    // trap for the device build to fall into.
+    qputenv("APPID", "org.webosbrew.rn.host");
+
     facebook::react::webos::ReactHost host(window.contentItem());
     host.setScreenSize(QSize(width, height));
-    host.setAppId("org.webosbrew.rn.host");
 
     // Before the bundle loads, exactly where app/main.cpp does it: __webosLaunchParameters
     // is installed with the runtime's other globals, and an app reading it while its

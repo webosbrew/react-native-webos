@@ -115,7 +115,16 @@ public:
     void setScreenSize(QSize size) { screenSize_ = size; }
 
     // What luna registers this app as, which is what the bus checks calls against.
-    void setAppId(std::string appId) { appId_ = std::move(appId); }
+    //
+    // READ-ONLY, and there is no setter on purpose. An app's id does not change while it
+    // runs and must not: the constructor reads APPID once and bakes it into standing luna
+    // subscriptions - registerWithLifeCycle and the foreground subscription both
+    // interpolate it into their payloads at subscribe time - so anything assigned later
+    // changed this string and nothing else, leaving the app subscribed under the old id and
+    // answering for another app entirely. That is the confusion app/main.cpp already
+    // describes having had once. Set APPID in the environment before constructing a
+    // ReactHost; that is the single source of truth, and the one SAM itself uses.
+    const std::string &appId() const { return appId_; }
 
     // Which lifecycle interface this app declared - 1 or 2. Apps differ, and some must
     // use 1, so the platform reads it rather than deciding it.

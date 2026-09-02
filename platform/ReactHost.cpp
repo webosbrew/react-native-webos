@@ -1167,8 +1167,35 @@ void ReactHost::subscribeToLifeCycle(bool version2) {
                         // Version 2 only. Version 1 has no pause: the app is killed.
                         setApplicationActive(false);
                     } else if (name == "close") {
+                        // The event, and then a moment in which it can actually be heard.
+                        //
+                        // emitDeviceEvent reaches JavaScript through callFunctionOnModule,
+                        // which is QUEUED on the message queue thread. quit() on the next
+                        // line stopped the very loop that would have drained it, so a
+                        // listener on webosClose essentially never ran: the one hook an app
+                        // has for saving anything on the way out fired into a loop that was
+                        // already stopping.
+                        //
+                        // A grace period rather than a drain-and-quit, because the listener
+                        // is JavaScript and the interesting part of what it does is a
+                        // microtask behind it - a promise continuation, a state flush. The
+                        // loop keeps turning here, so ReactHost::tick runs its usual
+                        // callExpiredTasks and drainMicrotasks several times over, and the
+                        // listener gets the same frames any other code gets.
+                        //
+                        // It is deliberately SHORT and deliberately fixed. SAM is closing
+                        // this app and will not wait politely forever; an app that needs
+                        // longer than this is an app that will be SIGKILLed mid-write
+                        // whatever this number says. What the platform can honestly promise
+                        // is that the event is delivered and synchronous work after it
+                        // completes - not that arbitrary asynchronous work finishes. The
+                        // quit is unconditional, so a listener that throws or hangs still
+                        // cannot keep the process alive.
+                        static constexpr int kCloseGraceMs = 250;
+                        fprintf(stderr, "[lifecycle] closing in %d ms\n", kCloseGraceMs);
                         emitDeviceEvent("webosClose", folly::dynamic::object());
-                        QCoreApplication::quit();
+                        SingleShot::call(kCloseGraceMs, messageQueueThread_.get(),
+                                         [] { QCoreApplication::quit(); });
                     }
                 } catch (const std::exception &failure) {
                     fprintf(stderr, "[lifecycle] reply not understood: %s\n", failure.what());
