@@ -3933,6 +3933,93 @@ the log, `RELAUNCH {"contentId":"99"}` in JavaScript with none of SAM's bookkeep
 `close_and_launch` in SAM's own log any more. The refusal arrives as an ordinary
 `returnValue: false` reply carrying `errorText`, which is what makes this detectable at all.
 
+## SAM never says close, it just sends SIGTERM
+
+`webosClose` was emitted and then `QCoreApplication::quit()` ran on the next statement,
+stopping the loop that would have delivered it - so the one hook an app has for saving
+anything on the way out never fired. That much was in the issue. Fixing it produced a grace
+period of 250 ms, a number with nothing behind it, and looking for the real one found
+something better: **on webOS 3.4.0 that code path never runs at all.**
+
+**SAM does not send a close event to a native app on this firmware.** The `LSMessage*` stored
+by `registerNativeApp` has exactly one consumer in `/usr/sbin/sam` -
+`NativeAppLifeHandler::relaunch` at `0x954b8` - and `close()` never looks the subscription
+up. It is a relaunch-only channel. Confirmed by closing the app five times on a uh6100: not
+one `[lifecycle] close` line, ever.
+
+What SAM actually does, `NativeAppLifeHandler::close` at `0x94984`:
+
+```
+94aae  mov.w r0, #1000    @ 0x3e8      ; the grace period, in ms
+94ab4  ldr   r1, [pc, ...]             ; -> start_force_close
+94ab8  blx   g_timeout_add
+94b56  bl    run_close_system_command(pids, "SIGTERM")
+```
+
+One second, compiled in, stated twice in the same function (the second as `1.0e9` ns against
+`CLOCK_MONOTONIC`). Then `start_force_close` sends SIGKILL and repeats on the same 1 s timer
+until `try_count > 10`. `/etc/palm/sam-conf.json` has no timeout key of any kind - there is
+nothing to configure, and this is not a setting.
+
+There is no `kill()` import in the binary at all: it shells out, `"/bin/kill -s %s %s"`, with
+pids from a `popen("pstree -p ...")` so that descendants are signalled too.
+
+**Measured on uh6100**, `/var/log/messages` monotonic timestamps:
+
+| | |
+|---|---|
+| close request → SIGTERM | 349.5, 349.1, 340.9, 344.6 ms |
+| SIGTERM → SIGKILL (app frozen with SIGSTOP so it cannot cooperate) | **1324.6 ms, 1321.6 ms** |
+| SIGTERM → dead, app cooperating | 21.3 ms |
+
+`status:15` versus `status:9` in `NL_APP_CLOSED` says which signal did it. The ~320 ms over
+the compiled second is SAM's own `pstree` shell-out being slow on this hardware; it belongs
+to no contract and is deliberately not spent. The ~345 ms before SIGTERM is the same latency
+and is likewise not the app's to use.
+
+### So the shutdown path is SIGTERM
+
+A handler sets a flag - nothing else is safe from a signal handler - and `ReactHost::tick`,
+already running every 16 ms, picks it up. Sixteen milliseconds of latency against a
+thousand-millisecond budget is not worth a self-pipe and a `QSocketNotifier`. `SA_RESTART`,
+because the handler only sets a flag and nothing wants an interrupted syscall to stay
+interrupted. Not `SIGINT`: on the host target Ctrl-C should still kill a run outright rather
+than spending three quarters of a second on listeners nobody is waiting for.
+
+**750 ms of SAM's 1000 goes to JavaScript**, the rest to getting out. A window rather than a
+drain, for the reason a drain would have missed: the listener is JavaScript and the
+interesting half of what it does is a microtask or a timer behind it, so what it needs is
+frames. The loop keeps turning and `tick()` does its usual `callExpiredTasks` and
+`drainMicrotasks`.
+
+Verified on the host target, which could not test this before because the old path hung off
+a lifecycle event the host stub never fires:
+
+```
+[lifecycle] SIGTERM: closing, 750 ms for webosClose listeners
+CLOSEPROBE listener ran
+CLOSEPROBE microtask at +0ms
+CLOSEPROBE tick 1 at +48ms
+...
+CLOSEPROBE tick 14 at +685ms
+exited 866 ms after SIGTERM, code 0
+```
+
+Fourteen frames, the microtask, and out with 134 ms to spare against the compiled second. If
+teardown ever overruns and SIGKILL lands inside it, that is acceptable: the event has been
+delivered and the process is going away regardless. What must not overrun is the window the
+listener runs in.
+
+The lifecycle `close` branch is kept for firmware that does implement it, and now routes
+through the same shutdown. Whether a version 2 interface really sends it, and with what
+budget, is untested - this port has no set that implements `registerApp`.
+
+Two things to remember about the other end of the same second: SIGTERM goes to the app **and
+every descendant**, so a child process gets it at the same moment; and closes routed through
+LSM (`close_app_via_lsm` → `ensure_lsm_close_with_timer`, a **1300 ms** constant at
+`0x89624`, reached when `closeByAppId` carries `tryToMakeScreenshot`) add that delay *before*
+SIGTERM without enlarging what comes after it.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers

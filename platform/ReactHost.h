@@ -176,6 +176,10 @@ private:
     // interface turns out not to exist on this firmware. See the note in ReactHost.cpp for
     // why that cannot be decided before asking the bus.
     void subscribeToLifeCycle(bool version2);
+    // Emits webosClose and quits after a bounded window. Called from tick() when SIGTERM
+    // has been seen - the only close notice webOS 3 gives - and from the lifecycle close
+    // event on firmware that sends one. `reason` names which, for the log.
+    void beginShutdown(const char *reason);
     // What DevSettings.reload() does: relaunch through SAM and leave.
     void reload();
     // Leave the app: what BackHandler falls back to when nothing claimed the press.
@@ -218,6 +222,9 @@ private:
     // as long as the Scheduler does, which is as long as this object does.
     std::shared_ptr<std::vector<WebOSEventBeat *>> eventBeats_;
     bool surfaceRunning_{false};
+    // Set once beginShutdown has started, so a lifecycle close arriving alongside a SIGTERM
+    // cannot start a second one and shorten the first one's window.
+    bool shuttingDown_{false};
     QSize screenSize_{1920, 1080};
     std::string appId_{"org.webosbrew.rn.example"};
     std::string devServerHost_;

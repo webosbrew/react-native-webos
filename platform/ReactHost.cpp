@@ -52,6 +52,7 @@
 
 #include <unistd.h>
 
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -125,6 +126,31 @@ private:
     // free to hoist out of the loop it sits in.
     std::atomic<bool> running_{false};
 };
+
+// SIGTERM, which on webOS 3 is the ONLY notice an app gets that it is being closed.
+//
+// SAM's `close` lifecycle event does not reach a native app on that firmware. The
+// LSMessage* it stores from registerNativeApp has exactly one consumer in the whole
+// binary - NativeAppLifeHandler::relaunch - and close() never looks the subscription up.
+// It is a relaunch-only channel. Read out of /usr/sbin/sam on a uh6100 and confirmed by
+// closing the app five times: no [lifecycle] close line was ever printed.
+//
+// What SAM does instead, in NativeAppLifeHandler::close:
+//
+//   g_timeout_add(1000, start_force_close, ...)         <- the budget, compiled in
+//   run_close_system_command(pids, "SIGTERM")           <- /bin/kill -s SIGTERM <pids>
+//
+// so the app is signalled and has one second before start_force_close sends SIGKILL.
+// Measured at 1324 ms and 1321 ms on that set, the extra ~320 ms being SAM's own
+// popen("pstree -p ...") - hardware slowness, not budget, and deliberately not banked.
+//
+// Set from a signal handler, so nothing here may allocate, lock or call into JavaScript:
+// a flag is set and ReactHost::tick, already running every 16 ms, picks it up. Sixteen
+// milliseconds of latency against a thousand-millisecond budget is not worth a self-pipe
+// and a QSocketNotifier.
+static volatile std::sig_atomic_t g_terminationRequested = 0;
+
+extern "C" void onTerminationSignal(int /*signal*/) { g_terminationRequested = 1; }
 
 // requestAnimationFrame, paced to the frame clock.
 //
@@ -492,6 +518,20 @@ ReactHost::ReactHost(QQuickItem *rootItem)
     installBindings();
     watchApplicationState();
     registerWithLifeCycle();
+
+    // SIGTERM is how a close actually arrives on webOS 3, so it is caught here rather than
+    // left to the default disposition, which kills the process before JavaScript hears
+    // anything. SA_RESTART so that a syscall interrupted by it is resumed rather than
+    // failing with EINTR - the handler only sets a flag and everything real happens on the
+    // next tick, so there is nothing that wants an interrupted syscall to stay interrupted.
+    //
+    // Deliberately not SIGINT: on the host target Ctrl-C should still kill a run outright
+    // rather than spending three quarters of a second on listeners nobody is waiting for.
+    struct sigaction termAction {};
+    termAction.sa_handler = &onTerminationSignal;
+    sigemptyset(&termAction.sa_mask);
+    termAction.sa_flags = SA_RESTART;
+    sigaction(SIGTERM, &termAction, nullptr);
 }
 
 ReactHost::~ReactHost() {
@@ -812,6 +852,39 @@ void ReactHost::installBindings() {
     });
 }
 
+// The one shutdown path, whichever way the news arrived.
+//
+// THE BUDGET IS SAM'S, NOT A GUESS. NativeAppLifeHandler::close arms
+// g_timeout_add(1000, start_force_close, ...) and then sends SIGTERM, so there is exactly
+// one second before SIGKILL. 750 ms of that is given to JavaScript and the rest to getting
+// out; if teardown overruns and SIGKILL lands during it, that is acceptable and expected -
+// the event has already been delivered and the process is going away regardless. What must
+// not overrun is the window the listener runs in.
+//
+// A window rather than a drain, because the listener is JavaScript and the interesting half
+// of what it does is a microtask behind it. The loop keeps turning, so tick() goes on doing
+// its usual callExpiredTasks and drainMicrotasks and the listener gets ordinary frames.
+//
+// The quit is unconditional. A listener that throws, hangs or never returns cannot hold the
+// process open past the deadline - and holding it open would not help anyway, since SAM is
+// counting to a thousand either way.
+void ReactHost::beginShutdown(const char *reason) {
+    if (shuttingDown_) {
+        return;
+    }
+    shuttingDown_ = true;
+
+    // 750 of SAM's 1000. The ~320 ms of extra life measured on a uh6100 is its own
+    // popen("pstree -p ...") being slow and belongs to no contract; a faster set would not
+    // grant it, so it is not spent.
+    static constexpr int kShutdownBudgetMs = 750;
+    fprintf(stderr, "[lifecycle] %s: closing, %d ms for webosClose listeners\n", reason,
+            kShutdownBudgetMs);
+    emitDeviceEvent("webosClose", folly::dynamic::object());
+    SingleShot::call(kShutdownBudgetMs, messageQueueThread_.get(),
+                     [] { QCoreApplication::quit(); });
+}
+
 void ReactHost::tick() {
     // Events first: anything the remote produced since the last frame is flushed into
     // JavaScript, so the state it sets is rendered by the work below rather than a frame
@@ -825,6 +898,12 @@ void ReactHost::tick() {
     // committed straight to the shadow tree, without a round trip through JavaScript.
     if (animationChoreographer_ && animationChoreographer_->running()) {
         animationChoreographer_->onAnimationFrame(animationChoreographer_->now());
+    }
+
+    // SIGTERM, noticed at most one frame after it arrived. See the note beside
+    // onTerminationSignal for why this is a flag rather than anything cleverer.
+    if (g_terminationRequested != 0 && !shuttingDown_) {
+        beginShutdown("SIGTERM");
     }
 
     runtimeExecutor_([this](jsi::Runtime &runtime) {
@@ -1167,35 +1246,14 @@ void ReactHost::subscribeToLifeCycle(bool version2) {
                         // Version 2 only. Version 1 has no pause: the app is killed.
                         setApplicationActive(false);
                     } else if (name == "close") {
-                        // The event, and then a moment in which it can actually be heard.
-                        //
-                        // emitDeviceEvent reaches JavaScript through callFunctionOnModule,
-                        // which is QUEUED on the message queue thread. quit() on the next
-                        // line stopped the very loop that would have drained it, so a
-                        // listener on webosClose essentially never ran: the one hook an app
-                        // has for saving anything on the way out fired into a loop that was
-                        // already stopping.
-                        //
-                        // A grace period rather than a drain-and-quit, because the listener
-                        // is JavaScript and the interesting part of what it does is a
-                        // microtask behind it - a promise continuation, a state flush. The
-                        // loop keeps turning here, so ReactHost::tick runs its usual
-                        // callExpiredTasks and drainMicrotasks several times over, and the
-                        // listener gets the same frames any other code gets.
-                        //
-                        // It is deliberately SHORT and deliberately fixed. SAM is closing
-                        // this app and will not wait politely forever; an app that needs
-                        // longer than this is an app that will be SIGKILLed mid-write
-                        // whatever this number says. What the platform can honestly promise
-                        // is that the event is delivered and synchronous work after it
-                        // completes - not that arbitrary asynchronous work finishes. The
-                        // quit is unconditional, so a listener that throws or hangs still
-                        // cannot keep the process alive.
-                        static constexpr int kCloseGraceMs = 250;
-                        fprintf(stderr, "[lifecycle] closing in %d ms\n", kCloseGraceMs);
-                        emitDeviceEvent("webosClose", folly::dynamic::object());
-                        SingleShot::call(kCloseGraceMs, messageQueueThread_.get(),
-                                         [] { QCoreApplication::quit(); });
+                        // NEVER SEEN ON webOS 3.4.0, and kept for the firmware that does
+                        // implement it. That SAM does not deliver a close event to a native
+                        // app at all - the registerNativeApp subscription is used only for
+                        // relaunch - so on that generation shutdown arrives as SIGTERM and
+                        // is handled in tick() instead. Whether a version 2 interface really
+                        // sends this, and what budget comes with it, is untested: this port
+                        // has no set that implements registerApp.
+                        beginShutdown("lifecycle close");
                     }
                 } catch (const std::exception &failure) {
                     fprintf(stderr, "[lifecycle] reply not understood: %s\n", failure.what());
