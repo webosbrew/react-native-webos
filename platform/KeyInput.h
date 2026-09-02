@@ -20,6 +20,7 @@
 
 #include <functional>
 #include <string>
+#include <unordered_set>
 
 class QKeyEvent;
 class QQuickWindow;
@@ -50,6 +51,11 @@ protected:
 
 private:
     Handler handler_;
+    // Which Qt keys are down right now, so that a repeat can be recognised as one.
+    // QKeyEvent::isAutoRepeat() answers false for every repeat this platform delivers -
+    // see the long note in eventFilter - so a key arriving pressed while it is already in
+    // here is the only definition of "repeat" available to us.
+    std::unordered_set<int> pressedKeys_;
 };
 
 }  // namespace facebook::react::webos

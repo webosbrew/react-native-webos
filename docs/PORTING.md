@@ -3658,6 +3658,110 @@ Worth keeping in mind for the class of bug rather than this instance: a sentinel
 that means something other than what its type says, and it stays harmless exactly as long as
 nobody does arithmetic on it. This one travelled two function calls before anything did.
 
+## A press with no duration, and a filter that never fired
+
+`onLongPress` could not fire from the remote. `FocusManager::activate()` synthesised the whole
+touch in one call - `onTouchStart` then `onTouchEnd` back to back - and Pressability arms its
+long-press timer on the start and clears it on the end, so the timer was cancelled in the tick
+it was armed. `delayLongPress`, `unstable_pressDelay` and `pressRetentionOffset` were all
+configuring something that could not happen. Press-and-hold for a context menu or a delete
+confirmation is a standard television idiom and it was unreachable.
+
+The fix is to give the touch the duration the button was held: `onTouchStart` when OK goes
+down, `onTouchEnd` when it comes up. That was the issue's own sketch, and it rested on an
+assumption that turned out to be false.
+
+### What a held key actually does, measured on uh6100
+
+**A held key does pass through as one down, a real interval, one up.** Confirmed on the
+physical Magic Remote's own device node, where the OK button is `BTN_LEFT` (the M-RCU exposes
+no `KEY_ENTER`, `KEY_OK` or `KEY_SELECT` at all - LSM is what converts it to Qt `Key_Enter`).
+A three-second hold: down at t=0.002, up at t=3.002, with the app seeing `Enter (down)` at
++29 ms and `Enter (up)` at +3.023 s. So the design is sound.
+
+**`QKeyEvent::isAutoRepeat()` is always false on this stack, and the filter built on it never
+fired once.** LG's compositor forwards each repeat as another `wl_keyboard.key` with
+`state=pressed` and no release in between, and Qt's Wayland plugin has nothing to distinguish
+that from a fresh press. The proof is in where the diagnostic sat: `RN_WEBOS_KEYS` logged
+*after* the filter, and Enter is not directional, so a flagged repeat would have been dropped
+unlogged. Holding ENTER for three seconds on a USB keyboard attached to the set produced **70
+`down` lines and 1 `up`**. All sixty-nine repeats came through unflagged.
+
+Which means the thing the old comment promised to prevent - "a repeat there fires onPress
+again and again, so a held button submits a form several times" - **was happening the whole
+time**. A held OK on that keyboard fired `onPress` seventy times in three seconds. The bug was
+never hypothetical; it was just never looked at, because the only instrument that could have
+shown it printed nothing for the events it dropped.
+
+So repeats are now recognised by tracking which keys are down, which is the only definition
+available here. The policy is unchanged and finally takes effect: a repeat of a directional key
+passes through, so holding an arrow still travels a list; a repeat of anything else is dropped.
+The pressed-key set is cleared on `FocusOut`, `WindowDeactivate` and `Hide`, because a key held
+while the window loses the keyboard never gets its release, and a key stuck in that set would
+have its every future press classified as a repeat and dropped.
+
+**No LG input device sets `EV_REP`** - not one of `LGE RCU`, `M-RCU Builtin [0]`/`[1]`,
+`Simple Premium`, `Smart Remote RCU Input` or `AllJoyn Remote`; the attached Logitech receiver
+is the only device on the set that does. `input_start_autorepeat()` therefore never arms for a
+remote, and the kernel generates nothing for a held remote key. Any repeat a physically held
+remote button produces has to come from `lginput2` in userspace, which has the strings for it -
+`"====== REPEAT START ======"`, `"Not support long press.(Long key is not defined.)"`,
+`lginput_button_setLongKeyProperty` - and by the measurement above those would reach Qt just as
+unflagged. Hence the design must not depend on repeats being absent, and does not.
+
+### Instruments, for whoever measures this next
+
+**uinput hot-plug does not work on this set.** A virtual device is created correctly and is
+visible in `/proc/bus/input/devices`, and nothing ever reads it: there is no `udevd` and no
+`mdev`, so `surface-manager-starfish` enumerates `/dev/input` once at startup - it holds
+`event0` through `event11` and nothing else, forever. A device that appears later is invisible
+to the compositor permanently.
+
+**Writing `input_event` structs straight into an existing `/dev/input/eventN` does work**, and
+is the honest instrument: `evdev_write()` goes through `input_inject_event()` and
+`input_handle_event()`, the same path a real device event takes, so kernel input core, LSM,
+libim, Wayland, Qt and the app are all the genuine article. Only the RF receiver and `lginput2`
+are bypassed - which is exactly the residual gap noted above.
+
+**`ares-do key` cannot test this class of bug.** It is
+`luna://com.webos.service.networkinput/test/sendKeyCode`, whose `UInputWriter::sendKeyPress`
+emits down and up together. There is no hold API on it.
+
+The set's Python is 2.7.3 and **has no `fcntl` module** - `lib-dynload` ships `_ctypes.so` but
+not `fcntl.so` - so ioctls have to go through `ctypes.CDLL(None).ioctl`. And a backgrounded
+`( ... &)` inside `ares-do exec` is killed when the channel closes; run it in the foreground.
+
+`RN_WEBOS_KEYS` had no launch parameter, so seeing the remote's keys on a set meant running the
+binary by hand under `jailer` with the environment set. There is a `keyLog` parameter now,
+beside `focusLog`, `componentLog`, `propLog` and `glLog`. A diagnostic nobody can switch on is
+a diagnostic that does not exist, and this one's absence is most of why a dead filter survived.
+
+The host target grew `--hold "<key>,<ms>"` and `--hold-repeat <ms>` for the same reason: the
+issue could not settle any of this because `--type` posts discrete press/release pairs and
+cannot hold a key. `--hold-repeat` re-sends unflagged `KeyPress` events during the hold, which
+is what a repeat looks like here, so the seventy-presses case is reproducible on a desktop. It
+needs `Qt::PreciseTimer`: with the default coarse timer Qt groups nearby deadlines within its
+5% slack, and a 200 ms hold repeating every 40 ms delivered `down, repeat, repeat, up, down,
+repeat` - the instrument reporting its own reordering as platform behaviour.
+
+### After
+
+| scenario | result |
+|---|---|
+| short tap | PRESSIN 2057, PRESS 2058 (count 1), PRESSOUT 2193, no LONGPRESS - unchanged |
+| hold 1000 ms, `delayLongPress={200}` | PRESSIN 1972, **LONGPRESS 2182** (+210 ms), PRESSOUT 2979 |
+| hold 3000 ms, repeat every 40 ms | 1 fresh down, **74 repeats dropped**, 1 up; **`onPress` count 1** |
+| hold ArrowDown 1000 ms, repeat 150 ms | 7 downs (1 + 6 repeats), focus travelled all five rows |
+
+`onPress` does not fire after `onLongPress` - that is React Native's own Pressability
+semantics, not a platform artefact - so the count is only observable on a `<Pressable>` without
+an `onLongPress` handler.
+
+One shape worth keeping from the split: a lost release is sent as `onTouchCancel`, not
+`onTouchEnd`. Pressability answers an end with `onPress` and a cancel with nothing but
+`onPressOut`, and a viewer whose control was unmounted under their thumb never let go of it -
+so it must not count as a press.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers

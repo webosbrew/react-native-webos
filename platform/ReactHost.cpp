@@ -1054,7 +1054,11 @@ void ReactHost::attachKeyInput(QQuickWindow *window) {
         // everything built on it - without the platform having to guess whether to stay out
         // of the way: an app that wants the arrows always gets them, and one that does not
         // simply ignores them.
-        const bool consumedByFocus = pressed && mountingManager_->focusManager().handleKey(key);
+        // Both halves reach the focus manager now, because a press has a duration: OK going
+        // down opens a touch on the focused view and OK coming up closes it, which is what
+        // lets <Pressable> tell a tap from a hold (#19). handleKey answers false for every
+        // other release, so nothing else changes about what is consumed.
+        const bool consumedByFocus = mountingManager_->focusManager().handleKey(key, pressed);
 
         // RCTDeviceEventEmitter is React Native's own general-purpose channel from native
         // to JavaScript, and callFunctionOnModule is how a platform reaches it without

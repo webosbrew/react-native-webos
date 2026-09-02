@@ -125,6 +125,14 @@ void FocusManager::viewUnmounted(Tag tag) {
     for (auto entry = lastFocusedIn_.begin(); entry != lastFocusedIn_.end();) {
         entry = entry->second == tag ? lastFocusedIn_.erase(entry) : std::next(entry);
     }
+    // A control that goes away while it is being held - a row deleted by the very press
+    // that is still down, or a screen replaced from onPressIn - takes its key-up with it:
+    // the release will arrive, but there will be nothing left to send it to. Cancelled here
+    // rather than left to time out, while the view and its emitter are still alive; the
+    // Delete that follows in MountingManager is what destroys them.
+    if (activationTag_ == tag) {
+        cancelActivation();
+    }
     views_.erase(tag);
     if (focusedTag_ == tag) {
         focusedTag_ = 0;
@@ -957,23 +965,20 @@ void FocusManager::revealInAncestors(WebOSView *view) {
     }
 }
 
-void FocusManager::activate() {
-    auto *view = viewForTag(focusedTag_);
-    if (view == nullptr) {
-        return;
-    }
-    const auto &emitter = view->eventEmitter();
-    if (!emitter) {
-        return;
-    }
+namespace {
 
-    // A touch at the middle of the view, down and immediately up. React Native's press
-    // handling is the touch responder system, so this is what makes <Pressable> and the
-    // Touchable* components work from a remote without knowing anything about one.
-    const QRectF rect = absoluteRect(view);
+// A touch at the middle of a view. React Native's press handling is the touch responder
+// system, so this is what makes <Pressable> and the Touchable* components work from a
+// remote without knowing anything about one.
+//
+// Built fresh for each end of the activation rather than kept from the down, so that a
+// control which moved while it was held - a row that scrolled itself into view under the
+// viewer's thumb - reports where it actually is. The identifier is what ties the two ends
+// together for React's touch history, and it is the same on both.
+Touch touchAtCentreOf(const QRectF &rect, Tag target) {
     Touch touch{};
     touch.identifier = 0;
-    touch.target = focusedTag_;
+    touch.target = target;
     touch.offsetPoint = {static_cast<Float>(rect.width() / 2),
                          static_cast<Float>(rect.height() / 2)};
     touch.pagePoint = {static_cast<Float>(rect.center().x()),
@@ -991,27 +996,117 @@ void FocusManager::activate() {
     // time, so PanResponder's dt was zero and its velocities came out as infinity - which
     // is why a swipeable card threw itself off the screen on the smallest drag.
     touch.timeStamp = HighResTimeStamp::now();
+    return touch;
+}
 
+}  // namespace
+
+void FocusManager::activatePress() {
+    // Whatever was held before this is over, and it did not end with a release. That is a
+    // press the app was told about and never told the end of - focus was taken away
+    // mid-hold and the key-up went to the shell, say - and React's responder system would
+    // still be holding it. Ending it here, before opening another, is what keeps a lost
+    // release from costing the NEXT press: two touch starts with the same identifier and no
+    // end between them is the "Cannot find single active touch" case.
+    cancelActivation();
+
+    auto *view = viewForTag(focusedTag_);
+    if (view == nullptr) {
+        return;
+    }
+    const auto &emitter = view->eventEmitter();
+    if (!emitter) {
+        return;
+    }
+    activationTag_ = focusedTag_;
+
+    const Touch touch = touchAtCentreOf(absoluteRect(view), activationTag_);
     TouchEvent down{};
     down.touches = {touch};
     down.changedTouches = {touch};
     down.targetTouches = {touch};
+    emitter->onTouchStart(down);
+}
+
+void FocusManager::activateRelease() {
+    if (activationTag_ == 0) {
+        return;
+    }
+    // Cleared first, so that every way out of here leaves no activation open - including
+    // the ones where the view has gone and there is nobody left to tell.
+    const Tag tag = activationTag_;
+    activationTag_ = 0;
+
+    // The view the press STARTED on, not the focused one. An app may move focus from its
+    // own onPressIn - a menu that opens on press-in and takes focus into itself is the
+    // ordinary case - and the release belongs to the control being pressed. It may also
+    // have unmounted between the two halves, which is why this is looked up again rather
+    // than remembered as a pointer: viewUnmounted cancels the activation for exactly that,
+    // and this null check is what covers a view that left some other way.
+    auto *view = viewForTag(tag);
+    if (view == nullptr) {
+        return;
+    }
+    const auto &emitter = view->eventEmitter();
+    if (!emitter) {
+        return;
+    }
 
     // `touches` means the touches still on the glass, so it is empty once this one has
     // lifted - only `changedTouches` carries it. Sending the down event's payload again
     // tells React one touch is still active while none is, and its own bookkeeping says so:
     // "Cannot find single active touch", after which the responder system is left holding a
     // touch that never ends.
+    const Touch touch = touchAtCentreOf(absoluteRect(view), tag);
     TouchEvent up{};
     up.touches = {};
     up.changedTouches = {touch};
     up.targetTouches = {};
-
-    emitter->onTouchStart(down);
     emitter->onTouchEnd(up);
 }
 
-bool FocusManager::handleKey(const std::string &key) {
+void FocusManager::cancelActivation() {
+    if (activationTag_ == 0) {
+        return;
+    }
+    const Tag tag = activationTag_;
+    activationTag_ = 0;
+    auto *view = viewForTag(tag);
+    if (view == nullptr) {
+        return;
+    }
+    const auto &emitter = view->eventEmitter();
+    if (!emitter) {
+        return;
+    }
+    // A cancel and not an end, which is the whole point of having it: Pressability answers
+    // an end with onPress and a cancel with nothing but onPressOut. The viewer never let go
+    // while this control was under their thumb, so it must not count as having been pressed.
+    const Touch touch = touchAtCentreOf(absoluteRect(view), tag);
+    TouchEvent cancel{};
+    cancel.touches = {};
+    cancel.changedTouches = {touch};
+    cancel.targetTouches = {};
+    emitter->onTouchCancel(cancel);
+}
+
+bool FocusManager::handleKey(const std::string &key, bool pressed) {
+    // The release half. Only Enter has one to do anything with - it closes the touch that
+    // activatePress opened, and that is what gives the press a DURATION and makes
+    // onLongPress reachable at all (#19). Everything else is decided on the way down, so a
+    // release of it is not ours and must fall through to the shell.
+    //
+    // Consumed only when there was an activation to end, so that an Enter release whose
+    // press went somewhere else - a <TextInput> that took it for a submit - is not
+    // swallowed on that field's behalf.
+    if (!pressed) {
+        if (key == "Enter" && activationTag_ != 0) {
+            activateRelease();
+            return true;
+        }
+        return false;
+    }
+
     // The focused view gets first refusal on everything. A <TextInput> moves its caret
     // with left and right and takes Enter for a newline or a submit; it declines at the
     // ends, which is what lets one arrow key mean "move within this field" and then
@@ -1026,7 +1121,7 @@ bool FocusManager::handleKey(const std::string &key) {
         if (focusedTag_ == 0) {
             return false;
         }
-        activate();
+        activatePress();
         return true;
     }
 

@@ -41,6 +41,54 @@
 #include <cstdlib>
 #include <functional>
 
+namespace {
+
+// The keys --type and --hold both understand, by name. Shared rather than copied, so that
+// a key reachable by one flag is reachable by the other - holding is only interesting for
+// keys somebody would actually hold, and those are exactly the named ones: OK, and the
+// arrows.
+const QMap<QString, int> &namedKeys() {
+    static const QMap<QString, int> named{
+            {QStringLiteral("down"), Qt::Key_Down},
+            {QStringLiteral("up"), Qt::Key_Up},
+            {QStringLiteral("left"), Qt::Key_Left},
+            {QStringLiteral("right"), Qt::Key_Right},
+            {QStringLiteral("enter"), Qt::Key_Return},
+            {QStringLiteral("back"), Qt::Key_Backspace},
+            {QStringLiteral("tab"), Qt::Key_Tab},
+            // The media keys, which the focus manager never consumes and which therefore
+            // reach JavaScript as `webosKey` - the only keys that can exercise
+            // useTVEventHandler from here. A television remote has colour buttons too, but
+            // those are LG vendor codes rather than Qt ones and are not reachable through
+            // QKeySequence.
+            {QStringLiteral("play"), Qt::Key_MediaPlay},
+            {QStringLiteral("pause"), Qt::Key_MediaPause},
+            {QStringLiteral("stop"), Qt::Key_MediaStop},
+            {QStringLiteral("next"), Qt::Key_MediaNext},
+            {QStringLiteral("previous"), Qt::Key_MediaPrevious},
+    };
+    return named;
+}
+
+// "enter", "{enter}" or "a" - a name from the table above, with or without the braces
+// --type wants around it, or a single character. 0 when it is neither.
+int keyFromSpec(const QString &spec) {
+    QString name = spec.trimmed();
+    if (name.startsWith(QLatin1Char('{')) && name.endsWith(QLatin1Char('}'))) {
+        name = name.mid(1, name.length() - 2);
+    }
+    const QMap<QString, int> &named = namedKeys();
+    if (named.contains(name.toLower())) {
+        return named.value(name.toLower());
+    }
+    if (name.length() == 1) {
+        return QKeySequence(name.at(0))[0];
+    }
+    return 0;
+}
+
+}  // namespace
+
 int main(int argc, char *argv[]) {
     // The same handler the television installs. A segfault on a desktop is no more
     // legible by default, and sharing it is the only way to know the unwinder works
@@ -121,6 +169,35 @@ int main(int argc, char *argv[]) {
                                              "ms", QStringLiteral("1500"));
     parser.addOption(typeOption);
     parser.addOption(typeAfterOption);
+
+    // HOLDING a key, which --type cannot do: it posts a press and a release back to back,
+    // and a press with no duration is not a press anyone can make with a thumb. Everything
+    // about a held button - onLongPress, delayLongPress, and the auto-repeat filter in
+    // KeyInput that turned out never to have fired - was unreachable from here, which is
+    // why it went unmeasured for as long as it did (#19).
+    //
+    //   --hold "enter,1000"                 OK held for a second
+    //   --hold "down,3000" --hold-repeat 40 an arrow held while the platform repeats it
+    //
+    // Repeatable, and holds run one after another in the order given.
+    const QCommandLineOption holdOption("hold", "Hold a key: \"<key>,<ms>\" (repeatable). "
+                                                "Key names are --type's, in or out of braces.",
+                                        "key,ms");
+    const QCommandLineOption holdAfterOption("hold-after", "Milliseconds to wait first.", "ms",
+                                             QStringLiteral("1500"));
+    // Auto-repeat as this platform actually delivers it, which is the only reason this
+    // option exists. LG's compositor re-sends a held key as a fresh wl_keyboard.key with
+    // state=pressed and no release between, so Qt marks NONE of them isAutoRepeat() -
+    // measured on uh6100 as 70 downs and 1 up for a three-second hold of ENTER. Sending
+    // plain KeyPress events during the hold reproduces that here rather than modelling the
+    // flagged repeats of a desktop, which this stack never sees.
+    const QCommandLineOption holdRepeatOption("hold-repeat",
+                                              "Re-send an unflagged KeyPress this often "
+                                              "during a hold. 0 disables.",
+                                              "ms", QStringLiteral("0"));
+    parser.addOption(holdOption);
+    parser.addOption(holdAfterOption);
+    parser.addOption(holdRepeatOption);
 
     // Clicking, for the same reason as --type: hitSlop and pointerEvents are rules about
     // where a press counts, and a screenshot cannot show where a press would have landed.
@@ -364,25 +441,7 @@ int main(int argc, char *argv[]) {
             //   --type "abc{down}def{enter}"
             // Focus on this platform moves by arrow key, so reaching the second field in a
             // form is {down} and nothing else.
-            static const QMap<QString, int> named{
-                    {QStringLiteral("down"), Qt::Key_Down},
-                    {QStringLiteral("up"), Qt::Key_Up},
-                    {QStringLiteral("left"), Qt::Key_Left},
-                    {QStringLiteral("right"), Qt::Key_Right},
-                    {QStringLiteral("enter"), Qt::Key_Return},
-                    {QStringLiteral("back"), Qt::Key_Backspace},
-                    {QStringLiteral("tab"), Qt::Key_Tab},
-                    // The media keys, which the focus manager never consumes and which
-                    // therefore reach JavaScript as `webosKey` - the only keys that can
-                    // exercise useTVEventHandler from here. A television remote has colour
-                    // buttons too, but those are LG vendor codes rather than Qt ones and
-                    // are not reachable through QKeySequence.
-                    {QStringLiteral("play"), Qt::Key_MediaPlay},
-                    {QStringLiteral("pause"), Qt::Key_MediaPause},
-                    {QStringLiteral("stop"), Qt::Key_MediaStop},
-                    {QStringLiteral("next"), Qt::Key_MediaNext},
-                    {QStringLiteral("previous"), Qt::Key_MediaPrevious},
-            };
+            const QMap<QString, int> &named = namedKeys();
             auto send = [&window](int key, const QString &payload) {
                 QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, payload);
                 QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier, payload);
@@ -406,6 +465,57 @@ int main(int argc, char *argv[]) {
                 send(QKeySequence(character)[0], QString(character));
             }
         });
+    }
+
+    if (parser.isSet(holdOption)) {
+        const int repeatEvery = parser.value(holdRepeatOption).toInt();
+        // Each hold begins where the previous one ended, with a gap between them, so that
+        // several can be given on one command line and read in the order they were written.
+        // The gap is not cosmetic: Pressability's own press-out handling runs on a timer,
+        // and two holds butted together would have the second's press-in racing the first's
+        // press-out.
+        int at = parser.value(holdAfterOption).toInt();
+        constexpr int gapBetweenHolds = 250;
+        for (const QString &spec : parser.values(holdOption)) {
+            const int comma = spec.lastIndexOf(QLatin1Char(','));
+            if (comma < 0) {
+                fprintf(stderr, "[host] --hold wants \"<key>,<ms>\", got \"%s\"\n",
+                        qPrintable(spec));
+                continue;
+            }
+            const int key = keyFromSpec(spec.left(comma));
+            const int duration = spec.mid(comma + 1).toInt();
+            if (key == 0 || duration <= 0) {
+                fprintf(stderr, "[host] --hold cannot make sense of \"%s\"\n", qPrintable(spec));
+                continue;
+            }
+
+            auto press = [&window, key]() {
+                // autorep FALSE even for the repeats, which is the whole point of modelling
+                // them: see --hold-repeat above, and the note in KeyInput::eventFilter.
+                QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, QString(),
+                                /*autorep=*/false);
+                QCoreApplication::sendEvent(&window, &event);
+            };
+            // PRECISE timers, and that is not a nicety. The default coarse timer is allowed
+            // 5% of slack and Qt spends it by grouping nearby deadlines - which at these
+            // intervals is ±100ms, enough to deliver the release BEFORE the last repeats.
+            // Measured while writing this: a 200ms hold repeating every 40ms delivered
+            // down, repeat, repeat, up, down, repeat, so the probe saw two presses out of
+            // one hold and the instrument was reporting its own reordering as the
+            // platform's behaviour.
+            QTimer::singleShot(at, Qt::PreciseTimer, &window, press);
+            if (repeatEvery > 0) {
+                for (int elapsed = repeatEvery; elapsed < duration; elapsed += repeatEvery) {
+                    QTimer::singleShot(at + elapsed, Qt::PreciseTimer, &window, press);
+                }
+            }
+            QTimer::singleShot(at + duration, Qt::PreciseTimer, &window, [&window, key]() {
+                QKeyEvent event(QEvent::KeyRelease, key, Qt::NoModifier, QString());
+                QCoreApplication::sendEvent(&window, &event);
+            });
+            at += duration + gapBetweenHolds;
+        }
     }
 
     if (parser.isSet(grabOption) && parser.isSet(grabEveryOption)) {

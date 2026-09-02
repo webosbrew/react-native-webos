@@ -127,7 +127,10 @@ public:
     void settleFocusAfterTransaction();
 
     // Returns true when the key was consumed by focus movement or activation.
-    bool handleKey(const std::string &key);
+    // `pressed` because a touch has two ends. Only Enter has anything to do on the way
+    // up - it finishes the touch activatePress opened - and everything else is answered on
+    // the way down as before.
+    bool handleKey(const std::string &key, bool pressed);
 
     Tag focusedTag() const { return focusedTag_; }
 
@@ -165,7 +168,23 @@ private:
     // guide view is reachable by geometry precisely so that reaching it can be turned into
     // going somewhere else; this is where that happens.
     Tag resolveDestination(Tag tag) const;
-    void activate();
+    // OK going down and OK coming up, as the two halves of one touch.
+    //
+    // Together they used to be one call that emitted onTouchStart and onTouchEnd back to
+    // back, which is why onLongPress could never fire (#19): Pressability arms its
+    // long-press timer on the touch start and clears it on the touch end, so the timer was
+    // cancelled in the tick it was armed and delayLongPress, unstable_pressDelay and
+    // pressRetentionOffset were all configuring something that could not happen. A held OK
+    // does produce a real interval on the hardware - measured on uh6100, down at t=0.002
+    // and up at t=3.002 for a three-second hold of the Magic Remote's OK - so the duration
+    // to give the touch is simply the duration the button was held.
+    void activatePress();
+    void activateRelease();
+    // Ends an activation whose key-up is never going to arrive - the view was unmounted
+    // under the viewer's thumb, or the window lost the keyboard mid-press and the release
+    // went somewhere else. Sent as a CANCEL rather than an end: the viewer never let go
+    // while looking at this control, so it must not count as a press.
+    void cancelActivation();
     WebOSView *viewForTag(Tag tag) const;
     // Absolute rectangle, since views are positioned relative to their parents.
     QRectF absoluteRect(const WebOSView *view) const;
@@ -244,6 +263,12 @@ private:
 
     std::unordered_map<Tag, WebOSView *> views_;
     Tag focusedTag_{0};
+
+    // The view an open activation belongs to, or 0 when no OK is being held. The touch is
+    // ended on the view it STARTED on rather than on whatever holds focus at release time:
+    // an app is free to move focus from its own onPressIn handler, and the release must
+    // still reach the control the viewer is pressing rather than the one they moved to.
+    Tag activationTag_{0};
 
     // Where the focused view was, recorded as it leaves the scene rather than read back
     // afterwards - a detached item's absoluteRect() is relative to nothing. Consumed by

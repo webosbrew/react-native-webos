@@ -138,6 +138,14 @@ RN_WEBOS_MAIN {
         if (argc > 1 && argv[1] != nullptr && QByteArray(argv[1]).contains("glLog")) {
             qputenv("RN_WEBOS_GL", "1");
         }
+        // Every key the window is given, before anything decides what to do with it. The
+        // one diagnostic that had no launch parameter, which meant the only way to see the
+        // remote's keys on a set was to run the binary by hand under jailer with the
+        // environment set - and so the auto-repeat filter in KeyInput sat dead for as long
+        // as it existed with nothing able to say so. See #19.
+        if (argc > 1 && argv[1] != nullptr && QByteArray(argv[1]).contains("keyLog")) {
+            qputenv("RN_WEBOS_KEYS", "1");
+        }
         const QByteArray requested = qgetenv("RN_WEBOS_LOG");
         if (requested != "-") {
             std::string logPath = requested.isEmpty()

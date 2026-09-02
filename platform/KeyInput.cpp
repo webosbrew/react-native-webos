@@ -85,32 +85,78 @@ std::string KeyInput::keyName(int qtKey) {
 }
 
 bool KeyInput::eventFilter(QObject *watched, QEvent *event) {
-    const bool pressed = event->type() == QEvent::KeyPress;
-    if (!pressed && event->type() != QEvent::KeyRelease) {
+    // A key held while the window loses the keyboard never gets its release: the compositor
+    // sends the up to whoever has focus by then, and this filter is simply not told. That
+    // key would stay in pressedKeys_ for the rest of the process, and every later press of
+    // it would be classified as a repeat and dropped - a remote whose OK button works until
+    // the viewer holds it through a system dialog and then never works again. Forgetting
+    // what was down is always safe, because a key that is genuinely still held will announce
+    // itself with another press.
+    const QEvent::Type type = event->type();
+    if (type == QEvent::FocusOut || type == QEvent::WindowDeactivate || type == QEvent::Hide) {
+        pressedKeys_.clear();
+        return QObject::eventFilter(watched, event);
+    }
+
+    const bool pressed = type == QEvent::KeyPress;
+    if (!pressed && type != QEvent::KeyRelease) {
         return QObject::eventFilter(watched, event);
     }
 
     auto *keyEvent = static_cast<QKeyEvent *>(event);
+
+    // WHAT A REPEAT IS, worked out here because Qt will not tell us.
+    //
+    // QKeyEvent::isAutoRepeat() is ALWAYS FALSE on this stack. LG's compositor forwards
+    // every repeat as another wl_keyboard.key with state=pressed and no release in between,
+    // and Qt's Wayland plugin has nothing to tell that from a fresh press - the flag is set
+    // from a key map's repeat state on platforms that report one, and Wayland does not.
+    // Measured on uh6100 with a USB keyboard attached to the set: holding ENTER for three
+    // seconds produced 70 `down` lines and 1 `up`, and all 69 repeats came through with
+    // isAutoRepeat() == false. A physically held remote button is the same shape - one down,
+    // a real interval, one up on release, with any repeats in between coming from lginput2
+    // in userspace and reaching Qt just as unflagged, since LG's remotes set no EV_REP for
+    // the kernel to repeat from.
+    //
+    // So the isAutoRepeat() test that used to stand here never fired once, and the thing its
+    // comment promised to prevent was happening the whole time: a held OK fired onPress
+    // seventy times in three seconds. Tracking which keys are down is the only way to ask
+    // the question at all on this platform. Do not simplify it back to isAutoRepeat().
+    bool repeat = false;
+    if (pressed) {
+        repeat = !pressedKeys_.insert(keyEvent->key()).second;
+    } else {
+        pressedKeys_.erase(keyEvent->key());
+    }
+
+    // Every key the window is given, named or not, and whether it was taken for a repeat.
+    // What reaches an app is decided by the shell's key mask rather than by anything here,
+    // so "the app never saw it" and "the app ignored it" are worth being able to tell apart
+    // - and a key with no name at all is the usual reason a remote button appears to do
+    // nothing.
+    //
+    // BEFORE the repeat filter, deliberately. It used to sit after it, so the log could not
+    // show the one thing most likely to be wrong: a key dropped as a repeat left no trace at
+    // all, and the repeat filter above was dead for as long as this file has existed without
+    // anything printing that could have said so.
+    if (qEnvironmentVariableIsSet("RN_WEBOS_KEYS")) {
+        fprintf(stderr, "[key] qt 0x%X -> %s (%s%s)\n", keyEvent->key(),
+                keyName(keyEvent->key()).empty() ? "(unnamed)" : keyName(keyEvent->key()).c_str(),
+                pressed ? "down" : "up", repeat ? ", repeat" : "");
+    }
+
     // Held keys repeat, but only the directional ones.
     //
     // Holding a direction to travel a long list is how every television is driven, and
     // dropping auto-repeat outright meant one press per press - a list of forty rows took
-    // forty presses. Holding OK is the opposite: a repeat there fires onPress again and
-    // again, so a held button submits a form several times, which no remote-driven UI
-    // expects. Every other key follows OK rather than the arrows, because none of them is
-    // a thing anyone holds down on purpose.
-    if (keyEvent->isAutoRepeat() && !isDirectional(keyEvent->key())) {
+    // forty presses. Holding OK is the opposite: a repeat there is a second press of the
+    // same button, so a held OK submits a form again and again, which no remote-driven UI
+    // expects - and it is also what would restart the touch that FocusManager now keeps open
+    // for the length of the hold, so onLongPress could never survive one. Every other key
+    // follows OK rather than the arrows, because none of them is a thing anyone holds down
+    // on purpose.
+    if (repeat && !isDirectional(keyEvent->key())) {
         return QObject::eventFilter(watched, event);
-    }
-
-    // Every key the window is given, named or not. What reaches an app is decided by the
-    // shell's key mask rather than by anything here, so "the app never saw it" and "the app
-    // ignored it" are worth being able to tell apart - and a key with no name at all is the
-    // usual reason a remote button appears to do nothing.
-    if (qEnvironmentVariableIsSet("RN_WEBOS_KEYS")) {
-        fprintf(stderr, "[key] qt 0x%X -> %s (%s)\n", keyEvent->key(),
-                keyName(keyEvent->key()).empty() ? "(unnamed)" : keyName(keyEvent->key()).c_str(),
-                pressed ? "down" : "up");
     }
 
     const std::string name = keyName(keyEvent->key());
