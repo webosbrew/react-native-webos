@@ -4656,6 +4656,70 @@ Hermes that is on the set.
 Nothing is sampled and no timer exists unless one of the parameters is set:
 `ReactHost::startHeapDiagnostics` reads the environment and returns.
 
+## What the instrument said, and how much of the last two days it deleted
+
+`heapLog` (see the section above) was run on a uh6100 against the same scenarios, the same
+bundle artefact and the same workloads as the RSS-only runs. It contradicts most of them.
+
+| scenario | `allocatedBytes` | `heapSize` | RSS | verdict |
+|---|---|---|---|---|
+| idle, 500-row FlatList, 120 s | 1 107 832 constant, 59 of 60 samples | 8 MB constant | +0.08 MB/min | nothing |
+| FlatList soak, 440 s, 13 287 mounts | 1.154 -> 1.163 MB | 8 MB constant | **+0.11 MB/min** | collectible garbage |
+| moving geometry + Text (#72) | 1 109 640 **bit-identical**, 120 samples | 8 MB constant | **+0.45 MB/min** | **not a leak** |
+| the same + identity transform | 1 111 312 **bit-identical** | 8 MB constant | +0.74 MB/min | not a leak |
+| 60 fps re-render, no mutations | 1 108 904 bit-identical | 8 MB constant | +0.04 MB/min | nothing |
+
+### The control that makes it a measurement
+
+The binary had to change to carry the instrument, so "flat" could have been the new build
+rather than the forced collection. Same binary, same bundle, same scenarios, `heapLog` simply
+omitted:
+
+```
+g-none  no heapLog   56.2 -> 103.6 MB over 161 s   +17.68 MB/min   aborted on MemFree
+flat    no heapLog   52.7 ->  75.8 MB over 281 s   + 4.91 MB/min   2.66 kB per mount
+```
+
+Both reproduce the earlier readings. **The binary is not the variable; the forced collection
+is.** Everything above a ~1.1 MB live set was garbage the collector had not reached.
+
+And the positive controls, so the flat readings are readings rather than a dead field: a
+retain loop moves `allocatedBytes` 1.38 -> 17.6 MB with `heapSize` stepping 8/12/16/20/25 MB in
+exact 4 194 304 B units, and a 1 MB-per-100 ms `Uint8Array` moves `externalBytes` 5.2 -> 67.1 MB
+with RSS barely stirring.
+
+### What was wrong, in order
+
+* **"FlatList: 2.51 kB per cell mount, 43 times the desktop's 58 bytes, and it returned
+  nothing."** Wrong as a retention claim: it is **0.7 bytes per mount** of retained JavaScript
+  across 13 287 cycles. The 43x gap was an artefact, and the desktop was **not** flattering
+  after all - which is the opposite of what the previous section concluded. #45 is genuinely
+  closed, more firmly than the desktop suggested.
+* **"#72: whether it is a leak or a larger sawtooth is unresolved."** Resolved: sawtooth. #72
+  is closed as not-a-leak.
+* **"On hardware the identity transform grows FASTER, 33.2 against 17.4 MB/min."** The compared
+  quantity was garbage in both arms. Both retain nothing; the 2x was twice the frame rate
+  producing garbage twice as fast - which the per-update figures, 438 bytes against 439, had
+  already said plainly and which I read past.
+* **"A short run on this platform proves nothing."** True of RSS alone. With `heapLog` a 120 s
+  run is conclusive.
+
+### What survives, and where the work actually is
+
+The behaviour is still bad. Without a forced collection an ordinary animated layout that
+retains **nothing** takes the set from 56 MB to 104 MB in under three minutes and keeps going.
+That is not a retention bug and no snapshot diff will find anything, because there is nothing
+retained to find. It is Hades accumulating garbage under a ceiling of 256 MB
+(`platform/JSRuntimeFactory.h:23`) on a television with about 120 MB free - #73, now measured.
+
+`externalBytes` was 0 in every real scenario. Worth recording that it counts only native memory
+REGISTERED with Hermes, so Qt-side image and text textures would appear as RSS minus `heapSize`
+rather than there; RSS was flat under forced collection, so there is no unexplained native
+residue in these scenarios either.
+
+The set now carries the `c53173f` build and its bundle, md5 `bc488e94f78627753cbe6826b77557e5`,
+rather than the older `25f56ae7…`.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers
