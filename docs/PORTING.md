@@ -4508,10 +4508,55 @@ change (recolouring every frame is flat); the `<Text>` child is 19/20ths of it; 
 flattening, all variants mount 401 views; and it scales per view-layout-update at 60-85 bytes.
 
 `TextLayoutManager.cpp:39` constructs `textMeasureCache_` and **nothing reads it** - the name
-appears once in the repository. Every measurement builds a fresh `QTextLayout`. That explains
-24 fps against 62; it does not explain retention, and it does not explain at all why the
-IDENTITY transform suppresses both. Not reachable through a list, reachable by any animated
-layout with text in it. That is #72.
+appears once in the repository. Every measurement builds a fresh `QTextLayout`. That is worth
+fixing on its own and, as the set later showed, is NOT the cause of the growth.
+
+### Then re-run on a uh6100, which contradicted most of the above
+
+Same scenarios at reduced scale on the real Qt 5.12.3, 47 MB baseline instead of 185 MB. Idle
+transferred exactly - flat to the kilobyte, `VmData` identical at every sample - and the
+ScrollView constant transferred too, 14.9 kB/view against the desktop's 19.7. Nothing else did.
+
+**The identity transform does not suppress anything.** On hardware `[{scaleY: 1}]` grew
+FASTER, 33.2 MB/min against 17.4. Per view-layout-update the two are indistinguishable - 438
+bytes against 439 - and the transform's only effect is to double the frame rate, which doubles
+the growth per minute. The desktop's headline result was a frame-rate artefact.
+
+**Nor is the `<Text>` child the cause.** Removing it takes 439 bytes per update down to 147,
+and triples the frame rate, so the per-minute rate is unchanged at 18.5 MB/min. A moving
+`<View>` with no text in it grows just as fast in wall-clock terms.
+
+**And most of what looked like leaking is Hermes.** Two controls added on the set - 60 fps
+re-render with zero mutations, and colour churn with the geometry held fixed - rise at the same
+16-17 MB/min, plateau, and then give it all back in exact 4,096 kB steps:
+
+```
+r-none  54,956 -> 75,272 -> 54,976 kB    everything returned
+c-none  58,020 -> 100,188 -> 62,688 kB   most of it returned
+```
+
+`VmData` moves in 4 MB steps tracking RSS about 1:1, which is Hermes heap segments and matches
+#45's massif finding. **So a short run on this platform proves nothing**: both controls looked
+exactly like leaks for 90-180 seconds before they turned over. The geometry-changing case did
+not turn over in the 210 s before the safety abort - and the controls took up to two minutes -
+so whether it is a genuine leak or a larger, slower sawtooth is UNRESOLVED. #72 is rewritten
+around that.
+
+The FlatList soak is the one number that got worse rather than clearer: **2.51 kB per cell
+mount against the desktop's 58 bytes, 43 times more**, 4.64 MB/min, and it returned nothing.
+Still far from #45's 780 B - 16.5 kB, but far enough from the desktop reading to be worth
+knowing that the desktop was flattering.
+
+Two things the set could show and the desktop could not. The 4 MB staircase is legible at all
+because the baseline is 47 MB rather than 185. And `platform/JSRuntimeFactory.h:23` sets
+`kMaxHeapSizeBytes` to 256 MB reasoning from "a quarter of what a 1.3 GB television has" -
+where `MemTotal` is 1.05 GB and `MemFree` is 120 MB with an app running, so the ceiling is more
+than double what the set can give and the bounded sawtooth alone swings 20-42 MB. That is #73.
+
+No kills: webOS' memory manager never intervened, because the safety thresholds always fired
+first, deliberately. Worth knowing that SAM's accounting is far more generous than `/proc` - it
+logged `{"free":495}` MB when `MemFree` read 140 MB, counting cache and the 614 MB of swap,
+none of which was ever touched (`VmSwap` stayed 0 throughout).
 
 ## Not yet answered
 
