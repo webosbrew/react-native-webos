@@ -274,10 +274,8 @@ AppRegistry.registerComponent('MyApp', () => App);
 
 // App.js
 export default function App({contentId, mode}) {
-    // contentId is what the launch above sent, and undefined for a launch that carried
-    // nothing. Compare loosely or coerce: whether the application manager hands a bare
-    // `-p contentId=12345` across as a number or as a string is its own business and has
-    // not been pinned down here. `rootTag` is React Native's own and is always there.
+    // contentId === '12345' for the launch above, and undefined for a launch that carried
+    // nothing. `rootTag` is React Native's own and is always there.
 }
 ```
 
@@ -295,6 +293,18 @@ const {contentId} = getLaunchParameters();
 
 `getLaunchParameters()` answers `{}` when the launch carried nothing - never null, so
 reading a key off it needs no guard.
+
+**Types are the launcher's, not the platform's.** Nothing coerces on the way in, so
+`ares-launch -p contentId=12345` arrives as the string `'12345'` - `-p` encodes strings -
+while a launch made through luna with real JSON types keeps them:
+
+```sh
+ares-do -d <tv> luna 'luna://com.webos.applicationManager/launch' \
+    '{"id":"org.example.app","params":{"contentId":12345,"ready":true}}'
+```
+
+reaches JavaScript as `12345` and `true`. Measured on a webOS 3.4.0 set. If the same deep
+link can arrive from both, compare loosely or coerce.
 
 An app that is **already running** is not started again for a second deep link: the
 application manager wakes it and says what it was asked for. That arrives as a relaunch,
