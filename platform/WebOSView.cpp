@@ -13,6 +13,7 @@
 #include <QtCore/QVariant>
 #include <QtQuick/QSGGeometryNode>
 #include <QtQuick/QSGFlatColorMaterial>
+#include <QtQuick/QSGTransformNode>
 
 #include <react/renderer/components/view/TouchEventEmitter.h>
 #include <chrono>
@@ -83,7 +84,7 @@ void WebOSView::emitTouch(const QPointF &local, TouchPhase phase) {
         return;
     }
 
-    const QPointF page = mapToScene(local);
+    const QPointF page = mirrorAwareScene(local);
     Touch touch{};
     touch.identifier = 0;
     touch.target = tag_;
@@ -161,8 +162,8 @@ void WebOSView::mousePressEvent(QMouseEvent *event) {
         focus->pointerPressed(tag_);
     }
 
-    lastTouchPoint_ = event->localPos();
-    pressScenePoint_ = mapToScene(lastTouchPoint_);
+    lastTouchPoint_ = mirrorAwareLocal(event->localPos());
+    pressScenePoint_ = mirrorAwareScene(lastTouchPoint_);
     draggingToScroll_ = false;
     touchActive_ = true;
     emitTouch(lastTouchPoint_, TouchPhase::Start);
@@ -170,7 +171,7 @@ void WebOSView::mousePressEvent(QMouseEvent *event) {
 }
 
 void WebOSView::mouseMoveEvent(QMouseEvent *event) {
-    lastTouchPoint_ = event->localPos();
+    lastTouchPoint_ = mirrorAwareLocal(event->localPos());
 
     // Offer the gesture upwards before treating it as a touch. A scrolling ancestor takes
     // it once the pointer has travelled far enough, and taking it means grabbing the
@@ -178,7 +179,7 @@ void WebOSView::mouseMoveEvent(QMouseEvent *event) {
     // begun on press. Nothing more is sent from here after that.
     if (!draggingToScroll_) {
         if (auto *scroll = scrollAncestor()) {
-            if (scroll->offerDrag(pressScenePoint_, mapToScene(lastTouchPoint_))) {
+            if (scroll->offerDrag(pressScenePoint_, mirrorAwareScene(lastTouchPoint_))) {
                 draggingToScroll_ = true;
                 event->accept();
                 return;
@@ -191,7 +192,7 @@ void WebOSView::mouseMoveEvent(QMouseEvent *event) {
 }
 
 void WebOSView::mouseReleaseEvent(QMouseEvent *event) {
-    lastTouchPoint_ = event->localPos();
+    lastTouchPoint_ = mirrorAwareLocal(event->localPos());
     // Cleared before emitting, so the ungrab that Qt sends straight afterwards knows the
     // touch is already finished.
     touchActive_ = false;
@@ -236,6 +237,22 @@ void WebOSView::applyLayoutMetrics(const LayoutMetrics &layoutMetrics) {
     // so the metrics have to be recomputed whenever the frame changes.
     backgroundDirty_ = true;
     update();
+}
+
+// Moving or resizing an item makes Qt recompute its transform matrix from scratch, which
+// throws away the mirror updatePaintNode multiplied into it - and Qt marks the item dirty
+// for transform, not for content, so nothing would ask for the mirror back. update() adds
+// the content flag, and updateDirtyNode recomputes the matrix before it calls
+// updatePaintNode, so the mirror is written on top of the fresh matrix in the same pass.
+//
+// It matters most for what does not go through applyLayoutMetrics at all: a scrolling
+// ancestor moves its content by setting a position directly, and an inverted list is
+// exactly a mirror with a scroll view in it.
+void WebOSView::geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry) {
+    QQuickItem::geometryChanged(newGeometry, oldGeometry);
+    if (mirrors()) {
+        update();
+    }
 }
 
 void WebOSView::applyProps(const ViewProps &props) {
@@ -591,11 +608,51 @@ void WebOSView::applyTransform(const ViewProps &props) {
     //   [3] [7] [11] [15]
     const auto &m = resolved.matrix;
 
+    // The determinant of the 2x2 upper block is the signed area a unit square becomes under
+    // this matrix, and its SIGN is the whole reason this is no longer two calls to
+    // std::hypot. A rotation and a positive scale preserve orientation and leave it
+    // positive; a mirror turns the plane over and makes it negative. std::hypot is a
+    // magnitude and cannot see that, which is how `scaleY: -1` used to arrive here as a
+    // scale of exactly 1 - an identity transform, so `<FlatList inverted>` rendered in
+    // ordinary order with nothing in the log (#11). `scaleX: -1` fared no better: its
+    // magnitude is 1 as well, and the sign that was left over came out of atan2(0, -1) as a
+    // 180 degree rotation, which turns the content upside down instead of mirroring it.
+    //
+    // A reflection cannot be left for the rotation term to absorb, however much the
+    // arithmetic looks like it might: rotations preserve handedness and reflections reverse
+    // it, so no angle is equal to a mirror. It has to come out as a mirror about one axis,
+    // and what remains after it does IS a rotation, which QQuickItem::rotation can hold.
+    const qreal determinant = m[0] * m[5] - m[4] * m[1];
+
+    // Factored as `scale * rotation * mirror`, with the mirror INNERMOST - applied to a
+    // point before anything else. That is not a preference, it is where the mirror ends up:
+    // it is applied to this item's scene graph transform node in updatePaintNode, which Qt
+    // has already filled in with `translate(x, y) * origin * scale * rotation * -origin`,
+    // and post-multiplying puts the mirror on the right of all of it. Factoring it the
+    // other way round would give a rotation of the wrong sign for anything that both
+    // mirrors and turns.
+    //
+    // Mirroring about x and mirroring about y differ by a half turn - diag(-1, 1) is
+    // diag(1, -1) turned 180 degrees - so either axis can carry any reflection, and the
+    // matrix that comes out is the same either way. The axis is chosen to leave the SMALLER
+    // rotation behind, so that `scaleY: -1` reads as a vertical mirror and no rotation
+    // rather than a horizontal mirror plus a half turn. Identical pixels; but a log line or
+    // a debugger then shows something a person can recognise.
+    qreal mirrorX = 1;
+    qreal mirrorY = 1;
+    if (determinant < 0) {
+        (m[0] >= 0 ? mirrorY : mirrorX) = -1;
+    }
+
+    // With the mirror divided out on the right, the first column of what is left is
+    // (mirrorX * m0, mirrorX * m1) - the second column is where the loss goes, and the
+    // warning below is what looks at it. Both hypots are still magnitudes, deliberately:
+    // the sign lives in the mirror now, so what is left for scale is the length of an axis.
     const qreal scaleX = std::hypot(m[0], m[1]);
     const qreal scaleY = std::hypot(m[4], m[5]);
     // A rotation about z is all that survives this decomposition; skew and any real 3-D
-    // rotation would need QQuickTransform, which Qt keeps in its private headers.
-    const qreal rotation = std::atan2(m[1], m[0]) * 180.0 / M_PI;
+    // rotation would need a full matrix, which is a bigger change than a mirror.
+    const qreal rotation = std::atan2(mirrorX * m[1], mirrorX * m[0]) * 180.0 / M_PI;
 
     translation_ = QPointF(m[12], m[13]);
     setX(framePosition_.x() + translation_.x());
@@ -608,14 +665,46 @@ void WebOSView::applyTransform(const ViewProps &props) {
     // that is not 0%, 50% or 100% cannot be expressed.
     setTransformOrigin(QQuickItem::Center);
 
-    // Uniform scaling only: QQuickItem has one scale factor. An app scaling x and y
-    // differently gets the x factor, which is wrong but visible - the alternative is
-    // ignoring the transform entirely.
-    if (!qFuzzyCompare(scaleX == 0 ? 1 : scaleX, scaleY == 0 ? 1 : scaleY)) {
+    if (mirrorX_ != mirrorX || mirrorY_ != mirrorY) {
+        mirrorX_ = mirrorX;
+        mirrorY_ = mirrorY;
+        // The mirror is written into the transform node from updatePaintNode, and nothing
+        // else would ask for one: setScale and setRotation mark the item dirty for
+        // transform, not for content, and Qt recomputes that matrix without consulting this
+        // item at all. See updatePaintNode and geometryChanged, which exist for the same
+        // reason.
+        update();
+    }
+
+    // What the decomposition cannot carry, said out loud.
+    //
+    // This used to compare the two axis magnitudes, and it was silent on the bug above for
+    // the simple reason that a pure flip has magnitude 1 on both axes: the one diagnostic
+    // aimed at this code could not see the one thing the code got wrong. Comparing signed
+    // factors instead would only move the blind spot - it would fire on every mirror,
+    // including the ones that now come out right.
+    //
+    // So it asks the question directly: rebuild the matrix from what was extracted and
+    // compare it with the one that arrived. The first column always agrees, because the
+    // rotation and the scale were read from it, so the whole of the loss lands in the
+    // second - which the reconstruction puts at `mirror * scale * (-sin, cos)`, and that
+    // reduces to the two lines below. Anything that is not a rotation, a mirror, a uniform
+    // scale and a translation is caught here: a non-uniform scale, a skew, or the flattened
+    // remains of a 3-D rotation. Nothing that IS one of those can trip it, which is the
+    // property worth having.
+    const qreal expectedM4 = -mirrorX * mirrorY * m[1];
+    const qreal expectedM5 = mirrorX * mirrorY * m[0];
+    const qreal tolerance = 1e-4 * std::max<qreal>(1.0, std::max(scaleX, scaleY));
+    if (std::abs(m[4] - expectedM4) > tolerance || std::abs(m[5] - expectedM5) > tolerance) {
         static bool warned = false;
         if (!warned) {
             warned = true;
-            fprintf(stderr, "[view] non-uniform scale is not supported; using the x factor\n");
+            fprintf(stderr,
+                    "[view] transform is not a rotation, mirror, uniform scale and "
+                    "translation; the nearest one is drawn instead (the matrix y axis is "
+                    "[%g %g], the decomposition gives [%g %g])\n",
+                    static_cast<double>(m[4]), static_cast<double>(m[5]),
+                    static_cast<double>(expectedM4), static_cast<double>(expectedM5));
         }
     }
 }
@@ -837,14 +926,108 @@ void WebOSView::setRectangleNode(QSGGeometryNode *node, const QRectF &rect,
     node->markDirty(QSGNode::DirtyGeometry);
 }
 
+// Is anything between this item and the root mirrored?
+//
+// Walked rather than cached because a mirror can appear or vanish on any re-render, and a
+// cached flag would have to be invalidated for a whole subtree every time one did. The walk
+// is a few pointer hops on a tree that is tens deep, it happens once per item per pointer
+// event and not once per frame, and it stops at the first mirror it finds.
+bool WebOSView::anyMirrorInChain() const {
+    for (const QQuickItem *item = this; item != nullptr; item = item->parentItem()) {
+        const auto *view = dynamic_cast<const WebOSView *>(item);
+        if (view != nullptr && view->mirrors()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QPointF WebOSView::mirrorParity() const {
+    QPointF parity(1, 1);
+    for (const QQuickItem *item = this; item != nullptr; item = item->parentItem()) {
+        const auto *view = dynamic_cast<const WebOSView *>(item);
+        if (view != nullptr) {
+            // Two mirrors on one axis cancel, which is not a curiosity: `inverted` puts one
+            // on the list and another on every cell, and the cell's contents are the right
+            // way up precisely because they do.
+            parity = QPointF(parity.x() * view->mirrorX_, parity.y() * view->mirrorY_);
+        }
+    }
+    return parity;
+}
+
+QTransform WebOSView::mirrorAwareItemToScene(const QQuickItem *item) {
+    QTransform total;
+    for (const QQuickItem *node = item; node != nullptr; node = node->parentItem()) {
+        QTransform level;
+        // The same composition QQuickItemPrivate::itemToParentTransform makes, in the same
+        // order. QTransform applies the LAST call first, so this reads inside-out: a point
+        // is turned and scaled about the origin, then moved to x, y. The QQuickTransform
+        // list is not reproduced because this port never puts anything in it - it cannot,
+        // the class is not exported by the Qt on a webOS 2 television.
+        level.translate(node->x(), node->y());
+        if (node->scale() != 1 || node->rotation() != 0) {
+            const QPointF origin = node->transformOriginPoint();
+            level.translate(origin.x(), origin.y());
+            level.scale(node->scale(), node->scale());
+            level.rotate(node->rotation());
+            level.translate(-origin.x(), -origin.y());
+        }
+        // And then the mirror, innermost - applied to a point before any of the above,
+        // which is exactly where post-multiplying it onto the transform node puts it.
+        const auto *view = dynamic_cast<const WebOSView *>(node);
+        if (view != nullptr && view->mirrors()) {
+            level.translate(view->width() / 2, view->height() / 2);
+            level.scale(view->mirrorX_, view->mirrorY_);
+            level.translate(-view->width() / 2, -view->height() / 2);
+        }
+        // Item first, then its parent, then its parent's parent: QTransform multiplies for
+        // row vectors, so `a * b` means a and then b.
+        total = total * level;
+    }
+    return total;
+}
+
+// The inverse of mirrorAwareLocal: this item's coordinates back out to the scene.
+//
+// mapToScene would compose the chain Qt believes in, and a local point that has been
+// corrected for the mirror Qt does not know about would come back out on the wrong side of
+// it. The two have to agree, or a gesture recogniser comparing a page position against an
+// offset one sees them drift, and a drag inside an inverted list scrolls backwards.
+//
+// Only under a mirror, though: everywhere else mapToScene is Qt's own answer, and
+// preferring a reimplementation of it would be a way to be subtly wrong for free.
+QPointF WebOSView::mirrorAwareScene(const QPointF &local) const {
+    return anyMirrorInChain() ? mirrorAwareItemToScene(this).map(local) : mapToScene(local);
+}
+
+QPointF WebOSView::mirrorAwareLocal(const QPointF &qtLocal) const {
+    if (!anyMirrorInChain()) {
+        return qtLocal;
+    }
+    // mapToScene is Qt's own chain run forwards, so it undoes exactly the mapping that
+    // produced this point - whatever that chain contained, and without assuming this code
+    // can reproduce it. The scene position is the fact both sides agree on.
+    const QPointF scene = mapToScene(qtLocal);
+    bool invertible = false;
+    const QTransform inverse = mirrorAwareItemToScene(this).inverted(&invertible);
+    // A scale of zero makes the transform singular, and a view scaled to nothing has no
+    // point that could be under a finger anyway. Qt's answer is as good as any there.
+    return invertible ? inverse.map(scene) : qtLocal;
+}
+
 bool WebOSView::contains(const QPointF &point) const {
+    // Qt mapped this point down a chain that does not know about mirrors, so under one it
+    // names the place a viewer sees this item's reflection rather than the item. This is
+    // what decides which view a press lands on, so it is where the mirror has to be undone.
+    const QPointF local = mirrorAwareLocal(point);
     if (hitSlop_.isNull()) {
-        return QQuickItem::contains(point);
+        return QQuickItem::contains(local);
     }
     return QRectF(-hitSlop_.left(), -hitSlop_.top(),
                   width() + hitSlop_.left() + hitSlop_.right(),
                   height() + hitSlop_.top() + hitSlop_.bottom())
-            .contains(point);
+            .contains(local);
 }
 
 void WebOSView::updateOutline(QSGNode *root) {
@@ -1745,9 +1928,34 @@ void WebOSView::insertContentNode(QSGNode *root, QSGNode *content) {
     }
 }
 
-QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData * /*data*/) {
+QSGNode *WebOSView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) {
     // Runs on the render thread with the GUI thread blocked, which is the only moment it
     // is safe to touch both sides.
+
+    // The mirror, which is the one part of a transform QQuickItem's scalars cannot hold.
+    //
+    // data->transformNode is this item's own QSGTransformNode - the one above its paint
+    // node AND above every child item's node, so a mirror written here reflects the whole
+    // subtree, which is what `transform: [{scaleY: -1}]` means. Qt filled its matrix in
+    // earlier in the same pass, from x, y, scale and rotation; post-multiplying appends the
+    // mirror on the inside of all of that, which is the order applyTransform factored for.
+    //
+    // A QQuickTransform on the item would be the obvious way to do this and would also fix
+    // hit testing, which this does not - but QQuickTransform's constructor, destructor,
+    // appendToItem and typeinfo are all absent from libQt5Quick on webOS 2.2.3, whose Qt is
+    // 5.2.1, and that generation is inside the range this build claims. QSGTransformNode is
+    // Qt 5.0 and exported everywhere. What it costs is that Qt's own input mapping cannot
+    // see the mirror; WebOSView::contains and the mouse handlers put that back by hand.
+    if (data != nullptr && data->transformNode != nullptr && mirrors()) {
+        QMatrix4x4 matrix = data->transformNode->matrix();
+        const auto centreX = static_cast<float>(width() / 2);
+        const auto centreY = static_cast<float>(height() / 2);
+        matrix.translate(centreX, centreY);
+        matrix.scale(static_cast<float>(mirrorX_), static_cast<float>(mirrorY_));
+        matrix.translate(-centreX, -centreY);
+        data->transformNode->setMatrix(matrix);
+    }
+
     nodeWasRebuilt_ = oldNode == nullptr;
     if (nodeWasRebuilt_) {
         gradientNodes_.clear();

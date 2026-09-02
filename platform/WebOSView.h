@@ -31,6 +31,7 @@
 #include "WebOSShadowMaterial.h"
 
 #include <QtCore/QMarginsF>
+#include <QtGui/QTransform>
 
 #include <memory>
 #include <vector>
@@ -54,6 +55,17 @@ public:
     // The two halves of a ShadowView: where it goes, and what it looks like.
     void applyLayoutMetrics(const LayoutMetrics &layoutMetrics);
     void applyProps(const ViewProps &props);
+
+    // True when this view mirrors either axis, which is the one part of a transform that
+    // QQuickItem's own scalars cannot hold. Public because a sibling view asks it while
+    // walking the item tree - see mirrorAwareItemToScene.
+    bool mirrors() const { return mirrorX_ != 1 || mirrorY_ != 1; }
+
+    // -1 on an axis mirrored an odd number of times between the scene and this view's own
+    // coordinates, 1 otherwise. A movement measured on the glass points the other way
+    // inside a mirror, and anything that turns one into the other has to say so: a drag in
+    // an inverted list would otherwise scroll away from the finger.
+    QPointF mirrorParity() const;
 
     // How the view talks back to JavaScript - onFocus, onBlur, touches. Held rather than
     // looked up, because a mutation carries it and nothing else does.
@@ -224,6 +236,11 @@ public:
 
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
 
+    // Only to keep the mirror alive: Qt recomputes an item's transform matrix when it
+    // moves or is resized, which silently discards the mirror updatePaintNode wrote into
+    // it - and it does not ask the item to repaint while doing so. See updatePaintNode.
+    void geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry) override;
+
     // Pointer input, as touches.
     //
     // A television has a pointer - LG's Magic Remote is one, and it is how a great many
@@ -260,8 +277,29 @@ private:
     class WebOSScrollView *scrollAncestor() const;
 
     // React Native's transform is a 4x4 matrix; QQuickItem offers scale, rotation and a
-    // position. This takes the part of the matrix that maps onto those.
+    // position. This takes the part of the matrix that maps onto those, and a mirror -
+    // which is the part that maps onto none of them. See applyTransform.
     void applyTransform(const ViewProps &props);
+
+    // Scene coordinates to this item's, with the mirrors put back.
+    //
+    // Qt composes the transform it uses for hit testing out of x, y, scale, rotation and
+    // the QQuickTransform list (QQuickItemPrivate::itemToParentTransform), and a mirror is
+    // in none of those - it is applied to the scene graph node, which input never consults.
+    // So a point Qt has mapped into a mirrored subtree is on the wrong side of the mirror,
+    // and contains() would answer for the row a viewer can see in the mirror rather than the
+    // one under their finger. These undo Qt's answer and redo it.
+    //
+    // Free when nothing is mirrored, which is nearly always: anyMirrorInChain walks parents
+    // until it finds one, and the whole of the rest is skipped when it does not.
+    bool anyMirrorInChain() const;
+    QPointF mirrorAwareLocal(const QPointF &qtLocal) const;
+    // And back out again, for the page coordinates React is told about and for the scene
+    // positions a drag is measured in.
+    QPointF mirrorAwareScene(const QPointF &local) const;
+    // The item-to-scene transform Qt would compute, with each mirrored item's mirror
+    // multiplied back in on the inside - the same place updatePaintNode puts it.
+    static QTransform mirrorAwareItemToScene(const QQuickItem *item);
     void updateBackground(QSGNode *root);
     // One node per shadow, behind the background for outer shadows and in front of it for
     // inset ones. Rebuilt when the list changes; the shapes are recomputed every pass
@@ -297,6 +335,12 @@ private:
     // the next layout has to be applied to.
     QPointF framePosition_;
     QPointF translation_;
+    // The reflection half of the transform: -1 mirrors that axis about the centre of the
+    // view, 1 leaves it alone. Nothing else belongs here - a magnitude goes to scale.
+    // QQuickItem has one unsigned scale factor and an angle, and neither can express a
+    // reflection, so this one is applied to the item's scene graph transform node instead.
+    qreal mirrorX_{1};
+    qreal mirrorY_{1};
     QColor backgroundColor_{Qt::transparent};
     BorderMetrics borderMetrics_{};
     bool backgroundDirty_{true};

@@ -556,10 +556,16 @@ bool WebOSScrollView::beginOrContinueDrag(const QPointF &scenePoint) {
         // treating the press as live rather than firing it when the finger lifts.
         grabMouse();
     }
-    const QPointF moved = scrollBy(scenePoint - dragLastScenePoint_);
+    // The drag is measured on the glass and spent in the content, and a mirror anywhere
+    // between the two reverses that axis - so an inverted list, which is a mirror with a
+    // scroll view in it, would scroll away from the finger. Parity is its own inverse, so
+    // the same multiplication carries the distance actually scrolled back out to the scene.
+    const QPointF parity = mirrorParity();
+    const QPointF onGlass = scenePoint - dragLastScenePoint_;
+    const QPointF moved = scrollBy(QPointF(onGlass.x() * parity.x(), onGlass.y() * parity.y()));
     // Only the distance actually scrolled is consumed, so a drag that reaches the end of
     // the content does not accumulate an offset it will have to give back.
-    dragLastScenePoint_ += moved;
+    dragLastScenePoint_ += QPointF(moved.x() * parity.x(), moved.y() * parity.y());
     return true;
 }
 

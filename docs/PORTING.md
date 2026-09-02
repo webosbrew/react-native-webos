@@ -4191,6 +4191,100 @@ blur target's size: the control renders at 30 fps and the pass takes it to 15 ev
 blur can reach is ~83 ms against the control's 33 ms. Probably render-target switching on a
 tiled GPU; that is #70.
 
+## A mirror is not a rotation, and webOS 2 has nowhere to put one
+
+`<FlatList inverted>` rendered in ordinary order - oldest at the top, scrolled to the wrong
+end - which is the standard chat pattern broken for every list that uses it, because
+`virtualized-lists` implements `inverted` as exactly `transform: [{scaleY: -1}]` on the list
+and on each cell.
+
+`WebOSView::applyTransform` decomposed the incoming matrix with two calls to `std::hypot`,
+which is a magnitude and cannot see a sign. So `scaleY: -1` arrived as a scale of 1 - an
+identity transform, a frame pixel-identical to no transform at all - and `scaleX: -1`, whose
+magnitude is also 1, had its leftover sign come out of `atan2(0, -1)` as a **180 degree
+rotation**, turning content upside down instead of mirroring it. The one diagnostic aimed at
+this code compared the two magnitudes, and for a pure flip both are 1, so it was silent on
+precisely the case its neighbours got wrong.
+
+**A reflection cannot be absorbed into the rotation term**, however much the arithmetic looks
+like it might: rotations preserve handedness and reflections reverse it, so no angle equals a
+mirror. The sign of the 2x2 determinant is what distinguishes them, and it factors out as
+`scale * rotation * mirror` with the mirror innermost - which is not a preference but where
+it lands, since it is post-multiplied onto a transform Qt has already filled in. Either axis
+can carry any reflection (`diag(-1,1)` is `diag(1,-1)` turned half a turn), so the axis is
+chosen to leave the smaller rotation behind: `scaleY: -1` then reads as a vertical mirror
+with no rotation rather than a horizontal mirror plus 180 degrees. Identical pixels, but a
+log line a person can recognise.
+
+### QQuickTransform does not exist on webOS 2
+
+The obvious way to put a mirror on a `QQuickItem` is a `QQuickTransform` subclass, and
+`rn-example-verify` rejected it:
+
+```
+##### On Firmware 04.06.75.01, webOS 2.2.3, OTA ID: HE_DTV_W15M_AFAAABAA
+* Symbol _ZTI15QQuickTransform is undefined
+* Symbol _ZN15QQuickTransformC2EP7QObject is undefined
+```
+
+webOS 2.2.3 is Qt 5.2.1, where `QQuickTransform` was private and unexported; it became public
+later. `QQuickScale`, `QQuickTranslate` and `QQuickMatrix4x4` are absent from that dump too -
+**there is no exported way to put a transform on a QQuickItem on that firmware**, and
+`RN_WEBOS_RELEASES` is `>=2`, so it is in range. Only `QSGTransformNode` (Qt 5.0) is
+available everywhere.
+
+So the mirror goes in the scene graph, on the item's own `QSGTransformNode` via
+`UpdatePaintNodeData::transformNode`, which sits above the paint node and above every child
+item's node - so the whole subtree reflects, which is what a transform on a view has to do.
+This is the second time the compat checker has earned its place by failing a build that
+compiled and linked perfectly well here.
+
+### Three consequences, none of them optional
+
+**Qt recomputes the matrix and throws the mirror away.** Moving or resizing an item makes Qt
+rebuild its transform from scratch and mark the item dirty for TRANSFORM, not for content -
+so nothing would ask for the mirror back. `geometryChanged` calls `update()` when mirrored,
+and since `updateDirtyNode` recomputes the matrix before calling `updatePaintNode`, the
+mirror is written on top of the fresh one in the same pass. It matters most for what never
+goes through `applyLayoutMetrics`: a scrolling ancestor moves its content by setting a
+position directly, and an inverted list is a mirror with a scroll view inside it.
+
+**Qt's hit testing cannot see it.** Input is mapped through `itemToParentTransform` - x, y,
+scale, rotation, the transform list - and never looks at node matrices at all. So a
+scene-graph mirror is invisible to `contains()` and to every mouse handler, and a click in an
+inverted list would land on the row mirrored opposite the one under the pointer. `contains()`
+and the three mouse handlers now recover the true scene point and re-map it through a chain
+that includes the mirrors, short-circuiting to Qt's own answer when nothing in the chain is
+mirrored - bit-identical in that case, which is every app that does not invert a list.
+
+**A mirror between the glass and the content reverses a drag.** `WebOSScrollView` measures
+deltas on the glass and spends them in content space, so the parity of the mirrors up the
+chain (±1 per axis) multiplies the delta in and the consumed distance back out. Two mirrors
+on one axis cancel, which is not a curiosity: `inverted` puts one on the list and another on
+every cell, and the cell contents are upright precisely because they do.
+
+### Measured
+
+Marker centroids, a red bar on the top edge and a blue bar on the left so a mirror is
+distinguishable from a half turn:
+
+| case | before | after |
+|---|---|---|
+| `scaleY: -1` | identical to no transform | vertical mirror, red bar at the bottom |
+| `scaleX: -1` | 180 degree rotation | horizontal mirror, blue bar on the right |
+| `scaleY: -1` + `rotate 30deg` | 144 px out | 0.02 px |
+| `scale: -1`, `scale 0.5`, `rotate 45deg` | correct | unchanged |
+
+Worst error 144 px before, 0.17 px after, the remainder being antialiasing on the 45 degree
+edges. `<FlatList inverted>`: rows read `8 7 6 5 4 3 2 1 0` top to bottom, starting scrolled
+to the newest, with row text upright; a click at the top of the list reports row 8, and with
+the input correction disabled the same click named the wrong row.
+
+The warning was rebuilt rather than adjusted: it now reconstructs the second matrix column
+from what was extracted and compares. By construction nothing that IS a rotation, mirror,
+uniform scale or translation can trip it, and it newly catches a skew, which was silent
+before.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers
