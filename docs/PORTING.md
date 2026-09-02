@@ -4440,6 +4440,79 @@ keychain a third-party app may read. The other four are iOS affordances with no 
 a cut/copy/paste menu needs the selection gesture that does not exist, a clear button and an
 accessory view both need something to press them with, and LG's keyboard has one appearance.
 
+## What a list costs, and the leak that is not in the list
+
+Measured after the drag and mirror work, on the desktop host at 8d06037, with a **pinned copy**
+of the binary and its Hermes libraries rather than the shared build tree - which turned out to
+matter, because the shared `build-host/host/rn-host` was rebuilt underneath the run at 19:50.
+A series spanning two binaries would have looked like a finding.
+
+### A long FlatList does not leak the way #45 leaked
+
+5 000 rows, driven scroll, 900 s, **37 270 cell mounts and 37 257 unmounts**:
+
+| | #45, before it was fixed | now |
+|---|---|---|
+| slope | 9.6-53 MB/min | **182 kB/min** |
+| per mount | 780 B - 16.5 kB | **58 bytes** |
+
+50 to 300 times smaller, and the shape is right as well: the run **returns 13 MB to the OS**
+at t ≈ 100-140 s, which #45's never did. The idle half of the contrast - the half that made
+#45 diagnosable - is exact: a 5 000-row list mounted and left alone sits at 208 880 kB at
+every single sample, and inverted at 209 712 kB at every single sample.
+
+182 kB/min is not zero. It was still rising at fifteen minutes and extrapolates to about
+11 MB an hour, which on a set that is never closed is worth a soak guard - #51, still open.
+
+### A plain ScrollView holds everything, at about 20 kB a view
+
+`removeClippedSubviews` is unimplemented, and this is what that costs. Static ScrollView, RSS
+flat to the kilobyte in every case:
+
+| children | RSS | marginal |
+|---|---|---|
+| 100 | 210 712 kB | - |
+| 400 | 227 240 kB | 58.5 kB/row |
+| 800 | 250 932 kB | 59.2 kB/row |
+
+Flat marginal cost across the range is what "nothing is clipped" looks like. Extrapolated,
+**5 000 rows in a plain ScrollView is about 488 MB**, against **208.9 MB** measured for the
+same 5 000 rows in a FlatList - which is less than a hundred-child ScrollView. Virtualisation
+is the only mitigation this platform currently offers.
+
+### The inverted path costs nothing, which was the opposite of the fear
+
+The `geometryChanged` -> `update()` added with the mirror work looked like it would fire per
+cell per frame on an inverted list. It does not, and the reason is worth knowing: **the scroll
+view scrolls by moving its content item**, so the cells keep their own positions and
+`geometryChanged` fires on windowing changes rather than on every frame. Against the identical
+non-inverted control over 900 s: +460 kB (0.2%), slopes 182 against 192 kB/min, and rAF ticks
+56 230 against 56 224 - the frame beat is the same to six digits.
+
+Forced directly - 200 mirrored views whose layout position changed every frame, about 12 400
+`geometryChanged` per second - RSS was flat to the kilobyte at 62 fps.
+
+### What that forcing found instead
+
+The control for that last test leaked, and the mirror did not:
+
+| transform on 200 views moving every frame | RSS slope | fps |
+|---|---|---|
+| none | **+16.1 / +16.6 / +16.8 MB/min** | 23.6 |
+| `[]` | +14.5 MB/min | 24.0 |
+| `[{scaleY: 1}]`, the identity | **0** | 62.3 |
+| `[{scaleY: -1}]` | **0** | 62.3 |
+
+600 s of the no-transform case: 270.8 -> 419.6 MB, linear, no plateau. The geometry must
+change (recolouring every frame is flat); the `<Text>` child is 19/20ths of it; it is not view
+flattening, all variants mount 401 views; and it scales per view-layout-update at 60-85 bytes.
+
+`TextLayoutManager.cpp:39` constructs `textMeasureCache_` and **nothing reads it** - the name
+appears once in the repository. Every measurement builds a fresh `QTextLayout`. That explains
+24 fps against 62; it does not explain retention, and it does not explain at all why the
+IDENTITY transform suppresses both. Not reachable through a list, reachable by any animated
+layout with text in it. That is #72.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers
