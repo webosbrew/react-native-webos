@@ -208,6 +208,12 @@ private:
     void finishFlight(const QString &key, const QImage &image);
     void decodeInBackground(const QString &key, const QString &uri, QByteArray data);
     void remember(const QString &key, const QImage &image);
+    // Moves `key` to the back of order_ - the "most recently asked for" end - on a cache
+    // HIT. remember() already puts a freshly decoded key there on insert; this is the
+    // other half, without which a hit never ages and eviction is FIFO despite
+    // kCacheBudgetBytes's comment (ImageLoader.cpp) promising "the least recently asked
+    // for are dropped".
+    void touchCacheEntry(const QString &key);
 
     // Adds one waiter to inFlight_[key], watching `owner` if there is one. Returns the
     // waiter's id (needed by callers that must distinguish "just created the Flight" from

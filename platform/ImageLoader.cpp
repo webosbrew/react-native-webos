@@ -143,6 +143,19 @@ bool ImageLoader::isCached(const QString &uri) const {
     return cache_.find(uri) != cache_.end();
 }
 
+void ImageLoader::touchCacheEntry(const QString &key) {
+    // A linear scan, not an index kept alongside order_: the budget above is "a couple of
+    // dozen full-width posters", not a web cache with thousands of keys, so a scan over
+    // it costs less than the QImage copy load()'s hit path already made handing the
+    // pixels back. find() then splice() rather than erase+push_back, so a key already at
+    // the back - the common case, a poster asked for twice in a row - costs one pointer
+    // comparison and nothing else.
+    auto it = std::find(order_.begin(), order_.end(), key);
+    if (it != order_.end()) {
+        order_.splice(order_.end(), order_, it);
+    }
+}
+
 void ImageLoader::remember(const QString &key, const QImage &image) {
     if (image.isNull()) {
         return;
@@ -353,6 +366,10 @@ ImageLoader::LoadHandle ImageLoader::load(const ImageRequest &request, QObject *
         // Synchronous on a hit, deliberately: the pixels are already here, and going
         // through the event loop would make a cached image arrive a frame late.
         callback(cached->second);
+        // #46: order_ used to move only on insert, so a logo asked for on every screen
+        // was evicted on schedule while a one-off that happened to be newer survived -
+        // the opposite of the "least recently asked for are dropped" the budget promises.
+        touchCacheEntry(key);
         return LoadHandle{key, 0};
     }
 
