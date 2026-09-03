@@ -252,7 +252,32 @@ const HeapConfiguration &heapConfiguration() {
             derived.availableField = derived.meminfoField;
         }
 
-        if (derived.availableKb >= 0) {
+        // ADAPTIVE SIZING IS OPT-IN, and that is a decision about evidence rather than about
+        // the code below, which works and is measured. The condition it was built for -
+        // #73's 17.68 MB/min - could not be reproduced on a uh6100 afterwards: heapSize sat
+        // at 8 388 608 bytes from the first sample to the last in every arm, INCLUDING with
+        // the ceiling forced back to 256 MB and OccupancyTarget forced to 0.25. So nothing
+        // was ever near either ceiling, and no benefit was ever demonstrated.
+        //
+        // What was demonstrated is the risk on the other side. Deriving from free memory
+        // takes the limit from 256 MB to about 32 MB on a television - and that number moves
+        // run to run, because MemFree reads 110 MB idle and 66 MB with the app already
+        // running. An app with a genuinely large live set would meet a wall it did not meet
+        // before, and that case was never tested. A change with an unproven benefit and an
+        // untested downside is the wrong way round, so the default stays where it was and
+        // this is armed deliberately.
+        //
+        // RN_WEBOS_GC_ADAPTIVE=1, or the explicit RN_WEBOS_GC_MAX_MB below, turns it on for
+        // whoever reproduces the growth. See #73.
+        const char *const adaptive = std::getenv("RN_WEBOS_GC_ADAPTIVE");
+        const bool adaptiveRequested =
+                adaptive != nullptr && *adaptive != '\0' && std::strcmp(adaptive, "0") != 0 &&
+                std::strcmp(adaptive, "false") != 0 && std::strcmp(adaptive, "off") != 0;
+        if (adaptiveRequested) {
+            derived.overrides = derived.overrides.empty() ? "adaptive"
+                                                          : derived.overrides + ",adaptive";
+        }
+        if (adaptiveRequested && derived.availableKb >= 0) {
             // kB -> bytes with the halving folded in, in a 64-bit intermediate: 512 rather
             // than 1024, and `long long` because a desktop's MemAvailable in kB times 1024
             // overflows a 32-bit long.

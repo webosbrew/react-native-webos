@@ -51,7 +51,12 @@ struct HeapConfiguration {
     uint32_t initHeapBytes = 32u << 20;  // Hermes' own default.
     uint32_t minHeapBytes = 0;           // Hermes' own default; see JSRuntimeFactory.cpp.
     // NOT Hermes' 0.5. Provisional, pending the device sweep; see JSRuntimeFactory.cpp.
-    double occupancyTarget = 0.75;
+    // Hermes' own default. 0.75 was measured on a desktop and shipped briefly; the device
+    // runs that followed showed no difference at all between 0.25, 0.5 and 0.75 - heapSize
+    // never left its first segment in any of them - so the sweep that chose it was measuring
+    // a machine the port does not run on. RN_WEBOS_GC_OCCUPANCY still sets it for whoever
+    // has a workload that can tell the difference. See #73.
+    double occupancyTarget = 0.5;
     // ::hermes::vm::ReleaseUnused, as an int so this header does not drag Hermes in.
     int releaseUnused = 1;  // kReleaseUnusedOld, Hermes' own default.
 
