@@ -724,26 +724,33 @@ void sampleHeap(jsi::Runtime &runtime, const char *cause) {
                   arenaTotals.totalMmap);
     line += arenaFields;
 
-    // The image loader's stages, in pairs, plus two standalone tallies (imgReqDeduped,
-    // imgReqAborted - #46's de-dup and cancellation, not paired with anything). Which
-    // stage a difference opens up in is the whole reading - see platform/
-    // ImageStageCounters.h for the table, and tools/heap-analyse/analyse.py for the
-    // verdict it produces. Ten relaxed loads, so this costs about as much as the snprintf
-    // that formats them.
+    // The image loader's stages, in pairs, plus three standalone tallies (imgReqDeduped,
+    // imgReqAborted, imgReqCancelledQueued - #46's de-dup and cancellation, and #74's
+    // never-sent cancellation, none paired with anything) and the queue depth gauge
+    // (imgReqQueued, alongside imgCacheEntries/imgCacheBytes). Which stage a difference
+    // opens up in is the whole reading - see platform/ImageStageCounters.h for the table,
+    // and tools/heap-analyse/analyse.py for the verdict it produces. Twelve relaxed loads,
+    // so this costs about as much as the snprintf that formats them.
     const ImageStageCounts images = imageStageCounts();
-    // 320 was sized for the previous eight fields (worst case ~285 bytes at 20 digits
-    // apiece). Ten fields at the same worst case is ~355 - past 320 - so this grew with
-    // them; verified by counting bytes, not assumed.
-    char imageFields[400];
+    // 400 was sized for the previous ten fields (worst case ~355 bytes at 20 digits
+    // apiece). Twelve fields at the same worst case - each "name=" plus up to 20 digits
+    // plus a leading space, names counted below - is:
+    //   imgReqStarted= (14) imgReqFinished= (16) imgDecodeQueued= (17) imgDecodeDone= (15)
+    //   imgEventPosted= (16) imgEventRun= (13) imgReqDeduped= (14) imgReqAborted= (15)
+    //   imgReqCancelledQueued= (23) imgCacheEntries= (17) imgCacheBytes= (15)
+    //   imgReqQueued= (14)
+    // = 189 bytes of names, + 12 leading spaces + 12*20 digits + trailing '\n' + NUL
+    // = 189 + 12 + 240 + 1 + 1 = 443. Rounded up past that, not guessed: 480.
+    char imageFields[480];
     std::snprintf(imageFields, sizeof(imageFields),
                   " imgReqStarted=%lld imgReqFinished=%lld imgDecodeQueued=%lld"
                   " imgDecodeDone=%lld imgEventPosted=%lld imgEventRun=%lld"
-                  " imgReqDeduped=%lld imgReqAborted=%lld"
-                  " imgCacheEntries=%lld imgCacheBytes=%lld\n",
+                  " imgReqDeduped=%lld imgReqAborted=%lld imgReqCancelledQueued=%lld"
+                  " imgCacheEntries=%lld imgCacheBytes=%lld imgReqQueued=%lld\n",
                   images.reqStarted, images.reqFinished, images.decodeQueued,
                   images.decodeDone, images.eventPosted, images.eventRun,
-                  images.reqDeduped, images.reqAborted,
-                  images.cacheEntries, images.cacheBytes);
+                  images.reqDeduped, images.reqAborted, images.reqCancelledQueued,
+                  images.cacheEntries, images.cacheBytes, images.reqQueued);
     line += imageFields;
 
     // One fwrite of one assembled line, rather than a dozen fprintfs. stderr is unbuffered

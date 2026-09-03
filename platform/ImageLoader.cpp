@@ -31,6 +31,15 @@ namespace {
 // recently asked for are dropped.
 constexpr qint64 kCacheBudgetBytes = 48ll * 1024 * 1024;
 
+// React Native's iOS image loader caps concurrent network tasks at 4
+// (RCTImageLoader.mm, _maxConcurrentLoadingTasks ?: 4) - a single global limit, not
+// per-host. Matched here for the same reason it exists there: a poster wall with dozens
+// of distinct visible urls would otherwise open dozens of sockets and buffered response
+// bodies at once, which is exactly the per-reply memory #74 measured, just spread across
+// many keys instead of piled on one. #46's de-dup already collapsed the SAME key; this
+// bounds how many DIFFERENT keys can be in flight together.
+constexpr int kMaxConcurrentFetches = 4;
+
 // bytesPerLine * height rather than sizeInBytes(), which arrived in Qt 5.10 and is the
 // last symbol that kept this port off webOS 5.3.1. The two are the same number: an image's
 // storage is its stride times its height.
@@ -231,14 +240,35 @@ void ImageLoader::onWaiterDied(const QString &key, quint64 waiterId) {
         return;  // a newer Flight reused this key's map entry; not this one.
     }
     waiters.erase(found);
-    if (waiters.empty() && it->second.reply != nullptr) {
-        // Nobody is left to receive this - the other half of #46. finished() still fires
-        // (Qt completes an aborted reply's lifecycle the same way as any other), and that
-        // is what actually erases this entry; this just stops the transfer continuing for
+    if (!waiters.empty()) {
+        return;
+    }
+    if (it->second.reply != nullptr) {
+        // A reply is actually open on the wire - abort it. finished() still fires (Qt
+        // completes an aborted reply's lifecycle the same way as any other), and that is
+        // what actually erases this entry; this just stops the transfer continuing for
         // nobody.
         countImageStage(imgReqAborted);
         it->second.reply->abort();
+        return;
     }
+    if (it->second.queued) {
+        // Never even sent - remove it from the queue so dispatchNextQueuedFetch() never
+        // reaches it, and erase the Flight now rather than waiting for a dispatch that
+        // will never come. The best possible cancellation: zero bytes ever moved.
+        auto queuedIt = std::find_if(pendingFetches_.begin(), pendingFetches_.end(),
+                                     [&key](const PendingFetch &p) { return p.key == key; });
+        if (queuedIt != pendingFetches_.end()) {
+            pendingFetches_.erase(queuedIt);
+            setImageStage(imgReqQueued, static_cast<long long>(pendingFetches_.size()));
+        }
+        countImageStage(imgReqCancelledQueued);
+        inFlight_.erase(it);
+        return;
+    }
+    // Neither - a decode is running (or this was never a network request at all) with
+    // nobody left waiting on it. No handle to cancel a running QThreadPool task; left to
+    // finish, and finishFlight's empty-waiters path still caches the result.
 }
 
 void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QByteArray data) {
@@ -327,24 +357,43 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
     for (const auto &header : request.headers) {
         networkRequest.setRawHeader(header.first.toUtf8(), header.second.toUtf8());
     }
+    const QByteArray verb =
+            request.method.isEmpty() ? QByteArray("GET") : asciiUpper(request.method.toUtf8());
 
+    if (activeFetches_ < kMaxConcurrentFetches) {
+        startFetch(key, uri, networkRequest, verb, request.body);
+        return;
+    }
+
+    // Every slot is taken. Queued, not dropped - dispatchNextQueuedFetch() sends this the
+    // moment one frees, and onWaiterDied removes it here (and erases the Flight outright)
+    // if every waiter is gone before that happens, so a tile that scrolls away while
+    // queued never costs a request at all.
+    inFlight_[key].queued = true;
+    pendingFetches_.push_back({key, uri, networkRequest, verb, request.body});
+    setImageStage(imgReqQueued, static_cast<long long>(pendingFetches_.size()));
+}
+
+void ImageLoader::startFetch(const QString &key, const QString &uri,
+                             const QNetworkRequest &networkRequest, const QByteArray &verb,
+                             const QByteArray &body) {
     // The QIODevice overload of sendCustomRequest, for every verb including GET: the
     // QByteArray one arrived in Qt 5.8 and is the symbol that kept this port off webOS
     // 4.4.2, and platform/Networking.cpp already carries that scar. The buffer is parented
     // to the reply so it lives exactly as long as the request does.
-    auto *body = new QBuffer();
-    body->setData(request.body);
-    body->open(QIODevice::ReadOnly);
-    const QByteArray verb =
-            request.method.isEmpty() ? QByteArray("GET") : asciiUpper(request.method.toUtf8());
-    QNetworkReply *reply = network_->sendCustomRequest(networkRequest, verb, body);
-    body->setParent(reply);
+    auto *bodyBuffer = new QBuffer();
+    bodyBuffer->setData(body);
+    bodyBuffer->open(QIODevice::ReadOnly);
+    QNetworkReply *reply = network_->sendCustomRequest(networkRequest, verb, bodyBuffer);
+    bodyBuffer->setParent(reply);
     inFlight_[key].reply = reply;
+    inFlight_[key].queued = false;
+    ++activeFetches_;
     // One reply in flight from here until its finished lambda below. #46's dedup means
-    // this is now issued once per KEY rather than once per mount; imgReqDeduped is the
-    // mounts that did NOT add to this. imgReqAborted (via onWaiterDied) is the other half:
-    // a reply nobody is left to receive gets cancelled rather than left to run to a
-    // callback that would just be dropped.
+    // this is issued once per KEY rather than once per mount; imgReqDeduped is the mounts
+    // that did NOT add to this. imgReqAborted (via onWaiterDied) is cancellation of a
+    // reply already sent; imgReqCancelledQueued (also onWaiterDied) is the version that
+    // never sent anything at all because it was still waiting for a slot.
     countImageStage(imgReqStarted);
 
     // Fans out to every current waiter, not just the one that started the fetch - a tile
@@ -380,6 +429,8 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
         if (it != inFlight_.end()) {
             it->second.reply = nullptr;
         }
+        --activeFetches_;
+        dispatchNextQueuedFetch();
 
         if (ok) {
             decodeInBackground(key, uri, data);
@@ -387,6 +438,25 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
             finishFlight(key, QImage());
         }
     });
+}
+
+void ImageLoader::dispatchNextQueuedFetch() {
+    while (activeFetches_ < kMaxConcurrentFetches && !pendingFetches_.empty()) {
+        PendingFetch next = std::move(pendingFetches_.front());
+        pendingFetches_.pop_front();
+        setImageStage(imgReqQueued, static_cast<long long>(pendingFetches_.size()));
+        // The Flight can only be missing here if onWaiterDied already erased it - which
+        // it does whenever it removes a queued Flight's last waiter, always alongside
+        // removing this same entry from pendingFetches_. So this should never actually
+        // find a missing Flight; the check exists because "should never happen" is not
+        // "cannot happen" once two independent bits of state (the deque and the map) both
+        // have to agree, and the alternative is a QNetworkRequest sent for a key with
+        // nothing waiting on it.
+        if (inFlight_.find(next.key) == inFlight_.end()) {
+            continue;
+        }
+        startFetch(next.key, next.uri, next.networkRequest, next.verb, next.body);
+    }
 }
 
 bool ImageLoader::event(QEvent *event) {

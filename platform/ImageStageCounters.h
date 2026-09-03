@@ -63,9 +63,24 @@
  *                   cancellation half: a fetch nobody is left to receive is being stopped
  *                   rather than run to completion for an empty waiter list.
  *
- * The last two are not a pair but a GAUGE: what the bounded decode cache holds right now.
+ * ONE MORE TALLY, added when a cap on concurrent fetches (kMaxConcurrentFetches,
+ * platform/ImageLoader.cpp - #46's other half, distinct keys rather than duplicate ones)
+ * held DISTINCT keys in flight together to a fixed number:
+ *
+ *   imgReqCancelledQueued   onWaiterDied removed a PendingFetch that was still sitting in
+ *                   the queue, waiting for a concurrency slot, when its last waiter died -
+ *                   the cheapest possible cancellation, since nothing was ever sent.
+ *                   Distinct from imgReqAborted, which is a reply that WAS already on the
+ *                   wire; this one never got that far.
+ *
+ * The last three are not a pair but GAUGES: what the bounded decode cache holds right now,
+ * and how many distinct fetches are waiting for a concurrency slot right now.
  * imgCacheBytes sitting at its 48 MB budget with imgCacheEntries bounded is the cache
  * working as designed and is not the finding; either of them climbing past the budget is.
+ * imgReqQueued rising and falling back to zero as the queue drains is the concurrency cap
+ * working as designed; imgReqQueued that never returns to zero is a network stage that
+ * cannot keep up with kMaxConcurrentFetches, which is the same BACKLOG reading the
+ * imgReqStarted/imgReqFinished pair already gives, seen one stage earlier.
  *
  * WHERE THEY LIVE, AND WHY NOT IN ImageLoader.cpp. Two reasons, both structural:
  *
@@ -104,11 +119,14 @@ extern std::atomic<long long> imgEventRun;      // that event dispatched by Imag
 // Not a pair - see TWO MORE above. Each is its own tally.
 extern std::atomic<long long> imgReqDeduped;    // load() found an existing Flight and joined it
 extern std::atomic<long long> imgReqAborted;    // onWaiterDied called reply->abort()
+extern std::atomic<long long> imgReqCancelledQueued;  // onWaiterDied removed a never-sent PendingFetch
 
-// Gauges, not counters: the size of the decode cache right now. Written by remember(),
-// which is the only thing that changes either, and only ever from the main thread.
+// Gauges, not counters: the size of the decode cache right now, and the depth of the
+// pending-fetch queue right now. Written by remember() and by load()/startFetch()/
+// dispatchNextQueuedFetch() respectively, and only ever from the main thread.
 extern std::atomic<long long> imgCacheEntries;
 extern std::atomic<long long> imgCacheBytes;
+extern std::atomic<long long> imgReqQueued;
 
 // The increment, spelled once. Relaxed: see COST above.
 inline void countImageStage(std::atomic<long long> &counter) {
@@ -119,8 +137,8 @@ inline void setImageStage(std::atomic<long long> &gauge, long long value) {
     gauge.store(value, std::memory_order_relaxed);
 }
 
-// One consistent-enough read of all eight, for the sampler. Not a snapshot in any strict
-// sense - eight relaxed loads, taken microseconds apart - and it does not need to be: see
+// One consistent-enough read of all of them, for the sampler. Not a snapshot in any strict
+// sense - a dozen relaxed loads, taken microseconds apart - and it does not need to be: see
 // the last paragraph of COST.
 struct ImageStageCounts {
     long long reqStarted;
@@ -131,8 +149,10 @@ struct ImageStageCounts {
     long long eventRun;
     long long reqDeduped;
     long long reqAborted;
+    long long reqCancelledQueued;
     long long cacheEntries;
     long long cacheBytes;
+    long long reqQueued;
 };
 
 ImageStageCounts imageStageCounts();

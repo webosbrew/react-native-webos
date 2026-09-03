@@ -313,11 +313,15 @@ STAGE_PAIRS = [
      "events queued on the main thread, each pinning a DECODED image"),
 ]
 
-# imgReqDeduped and imgReqAborted are #46's two standalone tallies - de-dup and
-# cancellation - not part of a pair, so they are not in STAGE_PAIRS above; they still
-# belong in the reported counts alongside the pairs and the cache gauge.
+# imgReqDeduped, imgReqAborted and imgReqCancelledQueued are standalone tallies - #46's
+# de-dup and cancellation, and the concurrency cap's cancellation of a fetch that never
+# left the queue - not part of a pair, so they are not in STAGE_PAIRS above; they still
+# belong in the reported counts alongside the pairs and the two gauges.
+# imgReqQueued is a gauge, not a tally - the depth of the pending-fetch queue right now,
+# same treatment as imgCacheEntries next to it.
 STAGE_COUNTERS = [name for pair in STAGE_PAIRS for name in pair[1:3]] \
-    + ["imgCacheEntries", "imgReqDeduped", "imgReqAborted"]
+    + ["imgCacheEntries", "imgReqDeduped", "imgReqAborted", "imgReqCancelledQueued",
+       "imgReqQueued"]
 
 # Counts, not bytes. Reported as they are: dividing a request total by 1024*1024
 # would produce a number in units of nothing.

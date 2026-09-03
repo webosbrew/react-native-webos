@@ -22,7 +22,9 @@
 #include <QtCore/QPointer>
 #include <QtCore/QString>
 #include <QtGui/QImage>
+#include <QtNetwork/QNetworkRequest>
 
+#include <deque>
 #include <functional>
 #include <list>
 #include <unordered_map>
@@ -142,6 +144,25 @@ private:
     struct Flight {
         std::vector<Waiter> waiters;
         QNetworkReply *reply = nullptr;
+        // True only while this key's network fetch is sitting in the pending queue,
+        // waiting for a concurrency slot - never true for a local/data: decode (those
+        // never touch the queue) and never true once the request is actually sent. A
+        // Flight that is still queued when its last waiter dies is removed from the
+        // queue and erased outright (see onWaiterDied) - nothing was ever sent, so there
+        // is nothing to abort.
+        bool queued = false;
+    };
+
+    // Everything startFetch needs to actually call sendCustomRequest, kept around for a
+    // request that arrived while every concurrency slot was taken. `verb` and `body` are
+    // QByteArray rather than reused from the original ImageRequest because the caller's
+    // ImageRequest does not outlive load() - this has to be self-contained.
+    struct PendingFetch {
+        QString key;
+        QString uri;
+        QNetworkRequest networkRequest;
+        QByteArray verb;
+        QByteArray body;
     };
 
     // `key` is ImageRequest::cacheKey(); `source` is the uri, which is what a decode from
@@ -169,6 +190,18 @@ private:
     // finishFlight's empty-waiters path, so the next request for the same key is a hit.
     void onWaiterDied(const QString &key, quint64 waiterId);
 
+    // Actually sends the request and wires up its reply - the one thing load() and
+    // dispatchNextQueuedFetch() both need to do, so it exists once. Assumes a slot is
+    // available; callers are responsible for the concurrency check.
+    void startFetch(const QString &key, const QString &uri,
+                    const QNetworkRequest &networkRequest, const QByteArray &verb,
+                    const QByteArray &body);
+
+    // Called whenever activeFetches_ drops - a reply just finished, one way or another.
+    // Starts as many queued fetches as there are free slots (ordinarily one, since one
+    // slot just freed, but the loop is harmless if more than one ever has).
+    void dispatchNextQueuedFetch();
+
     // Small and bounded: artwork on a television is large, and an unbounded cache on a
     // device with a few hundred megabytes free is a leak with a nicer name.
     std::unordered_map<QString, QImage> cache_;
@@ -177,6 +210,11 @@ private:
 
     std::unordered_map<QString, Flight> inFlight_;
     quint64 nextWaiterId_{0};
+
+    std::deque<PendingFetch> pendingFetches_;
+    // Plain int, not atomic: touched only from load(), startFetch(), and the finished
+    // lambda, all of which run on the main thread - same footing as cache_ and inFlight_.
+    int activeFetches_{0};
 
     std::unique_ptr<QNetworkAccessManager> network_;
 };
