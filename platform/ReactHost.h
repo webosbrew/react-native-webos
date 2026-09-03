@@ -170,13 +170,31 @@ private:
     static bool openUrl(const std::string &url);
     // Subscribes to webOS' own notion of which app is in front.
     void watchApplicationState();
-    // Subscribes to the memory manager's threshold signal, on both buses, and collects when
-    // the set says it is running out. See the comment in ReactHost.cpp for what that signal
-    // is, which firmware carries it, and why "medium" is not acted on.
+    // Asks a memory manager, before the runtime is built, what this machine has and what
+    // level it is already at. Synchronous and bounded; see ReactHost.cpp for which services
+    // are tried, in which order, and why the answer cannot simply be waited for later.
+    void probeMemoryStatus();
+    // Watches for pressure, through the documented API where it exists and through the
+    // starfish signal where it does not. See the comment in ReactHost.cpp.
     void watchMemoryPressure();
-    // The last level that signal reported, so a repeated delivery - the same transition
-    // arriving on both buses on a unified hub - collects once rather than twice.
+    // The signal half of the above, kept separate so the documented API's own refusal can
+    // fall back to it - the same shape as subscribeToLifeCycle's registerApp fallback.
+    void watchMemoryPressureSignal();
+    // One reported level, from whichever source. Collects on a transition into pressure.
+    void onMemoryLevel(const std::string &level, const char *source);
+    // RN_WEBOS_MEMORY_LEVEL, which pushes one synthetic level through the line above so
+    // that the collection it triggers can be seen on a machine that is not a television.
+    // Does nothing, and starts no timer, when the variable is unset.
+    void watchSyntheticMemoryLevel();
+    // The last level anything reported, so a repeated delivery - the same transition
+    // arriving on both buses on a unified hub - collects once rather than twice. Seeded at
+    // startup by probeMemoryStatus where a manager will say, which is what closes the gap
+    // bccd5a5 left open: an edge-triggered signal tells a process that starts during
+    // pressure nothing at all until the next transition.
     std::string memoryPressureLevel_{"normal"};
+    // Whether luna://com.webos.service.memorymanager answered getMemoryStatus at startup.
+    // False on every set this port has run on; see ReactHost.cpp.
+    bool memoryStatusApi_{false};
     // Registers for SAM's native lifecycle, so returning to the app reuses this process.
     void registerWithLifeCycle();
     // One attempt at the lifecycle subscription, called again with false when the version 2

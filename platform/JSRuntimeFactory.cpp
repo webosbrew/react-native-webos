@@ -71,7 +71,26 @@ uint32_t megabytesFromEnv(const char *variable, uint32_t fallback, std::string &
     return static_cast<uint32_t>(clamped) << 20;
 }
 
+// What a memory manager on the bus reported, if ReactHost got an answer before it built
+// the runtime. Plain globals rather than anything thread-safe: both the write and the read
+// happen on the main thread during construction, in that order, and the flag below is what
+// makes a violation of that order say so rather than pass.
+PlatformMemory gPlatformMemory;
+bool gConfigurationTaken = false;
+
 }  // namespace
+
+void seedPlatformMemory(const PlatformMemory &status) {
+    if (gConfigurationTaken) {
+        // The configuration is a cached static; there is nothing to update. Say so, because
+        // the alternative is a run whose ceiling silently ignored the figure it printed.
+        fprintf(stderr, "[heap] platform memory arrived after the heap was configured; "
+                        "ignored (availableMb=%ld)\n",
+                status.availableMb);
+        return;
+    }
+    gPlatformMemory = status;
+}
 
 // THE DERIVATION, which is the part of this file worth reading.
 //
@@ -151,35 +170,107 @@ uint32_t megabytesFromEnv(const char *variable, uint32_t fallback, std::string &
 // large one from available memory would work against the very thing being fixed. It is
 // settable (RN_WEBOS_GC_MIN_MB) because the sweep may find that a floor buys back the
 // map/unmap churn that ShouldReleaseUnused causes, and that is a measurement, not a guess.
+//
+// THE PLATFORM'S OWN ACCOUNTING, added after #73 and preferred over /proc where a memory
+// manager answers - see ReactHost::probeMemoryStatus for who asks and what answers.
+//
+// UNITS ARE MEGABYTES, and that is settled by source rather than inferred from magnitude:
+// webosose/com.webos.service.memorymanager's MemoryManager::print() reads /proc/meminfo raw
+// (Proc.cpp keeps the kB string) and divides by 1024 at the point of reporting -
+// MemoryManager.cpp:189 for `total` and :194 for `available` - and the thresholds are
+// compared against that same MB figure, so they share the scale. The starfish
+// getCurrentMemState's `usable` is MB too, by magnitude: 467 against a MemTotal of 1076 MB
+// on a uh6100. The multiplication back to kB below is therefore exact, not a guess; the
+// SANITY CHECK on totalMb is what catches a firmware that reports something else, because
+// a kB figure fed in as MB would exceed MemTotal by three orders of magnitude and would
+// otherwise buy the app a 256 MB ceiling on a machine that has nothing.
+//
+// WHY THIS IS WORTH PREFERRING is NOT that the number is better. On OSE `system.available`
+// IS MemAvailable, divided by 1024 - the same figure /proc gives, truncated. What the API
+// has that /proc does not is `threshold.low.enter`: the level below which the platform
+// itself starts calling the machine short and choosing what to kill. OSE compiles that in
+// at 350 MB (SettingManager.cpp:44) and there is no way to read it off /proc at all. So the
+// ceiling stops being "half of what is free, because half feels safe" and becomes "not
+// more than the distance to the point where the platform starts killing things", which is
+// a boundary rather than a fraction.
+//
+// AND ONE FIGURE IS DELIBERATELY NOT USED. Starfish's getCurrentMemState reports `usable`,
+// and `usable` is the optimistic accounting #73 warned about: measured on a uh6100 at 467 MB
+// in the same second /proc reported MemFree 110 436 kB - a factor of four. Sizing a heap
+// from it would hand a 233 MB ceiling to a set with 108 MB free, which is precisely the bug
+// #73 was filed about. ReactHost reads it for the LEVEL, which is what it is good for, and
+// leaves the arithmetic to /proc. The rule is that the platform's number is preferred where
+// it is derived from MemAvailable and rejected where it is derived from wishful thinking,
+// and the two are told apart by which service answered, not by inspecting the value.
 const HeapConfiguration &heapConfiguration() {
     static const HeapConfiguration configuration = []() {
         HeapConfiguration derived;
         derived.meminfoPath = meminfoPath();
+        const long memTotal = meminfoKb(derived.meminfoPath.c_str(), "MemTotal");
 
         const long memAvailable = meminfoKb(derived.meminfoPath.c_str(), "MemAvailable");
         if (memAvailable >= 0) {
-            derived.availableKb = memAvailable;
-            derived.availableField = "MemAvailable";
+            derived.meminfoKb = memAvailable;
+            derived.meminfoField = "MemAvailable";
         } else {
             const long memFree = meminfoKb(derived.meminfoPath.c_str(), "MemFree");
             if (memFree >= 0) {
-                derived.availableKb = memFree;
-                derived.availableField = "MemFree";
+                derived.meminfoKb = memFree;
+                derived.meminfoField = "MemFree";
             } else {
                 // No /proc at all, or a file that is not a meminfo. SAFE DEGRADATION here
                 // means the behaviour this port already shipped and every host measurement
                 // was taken against - not a guess at a smaller number, which on a machine
                 // with memory would be a new and untested constraint. The log says the
                 // field is "none", which is the signal that the adaptive rule did not run.
-                derived.availableField = "none";
+                derived.meminfoField = "none";
             }
+        }
+
+        // The platform's figure wins where there is one and it survives the check. `<= 0` on
+        // totalMb rather than `< 0`: a memory manager reporting a total of zero has told us
+        // nothing, and dividing by nothing later would be worse than falling back.
+        const bool platformPlausible =
+                gPlatformMemory.availableMb >= 0 && gPlatformMemory.totalMb > 0 &&
+                (memTotal < 0 ||
+                 gPlatformMemory.totalMb * 1024LL <= static_cast<long long>(memTotal) * 2LL);
+        if (gPlatformMemory.availableMb >= 0 && !platformPlausible) {
+            fprintf(stderr,
+                    "[heap] memory manager reported availableMb=%ld totalMb=%ld against "
+                    "MemTotal %ld kB; not in megabytes, falling back to %s\n",
+                    gPlatformMemory.availableMb, gPlatformMemory.totalMb, memTotal,
+                    derived.meminfoPath.c_str());
+        }
+        if (platformPlausible) {
+            derived.availableKb = gPlatformMemory.availableMb * 1024L;
+            derived.availableField = "memorymanager";
+            if (gPlatformMemory.lowEnterMb >= 0) {
+                derived.lowThresholdKb = gPlatformMemory.lowEnterMb * 1024L;
+            }
+        } else {
+            derived.availableKb = derived.meminfoKb;
+            derived.availableField = derived.meminfoField;
         }
 
         if (derived.availableKb >= 0) {
             // kB -> bytes with the halving folded in, in a 64-bit intermediate: 512 rather
             // than 1024, and `long long` because a desktop's MemAvailable in kB times 1024
             // overflows a 32-bit long.
-            const long long ceiling = static_cast<long long>(derived.availableKb) * 512LL;
+            long long ceiling = static_cast<long long>(derived.availableKb) * 512LL;
+            // THE HEADROOM CAP. Where the platform published the boundary it calls "low",
+            // the ceiling is also held to the distance between here and there: growing into
+            // that gap is what makes the manager start choosing which app to kill, and this
+            // app is a candidate. Both terms are kept - the half is still the rule, this is
+            // an additional bound, because on a machine with lots of headroom the distance
+            // to the threshold is larger than half of free and the half is the tighter of
+            // the two. A negative distance, meaning the set is already under pressure, is
+            // not special-cased: it lands under the floor and the floor answers it.
+            if (derived.lowThresholdKb >= 0) {
+                const long long headroom =
+                        (static_cast<long long>(derived.availableKb) - derived.lowThresholdKb) *
+                        1024LL;
+                ceiling = std::min(ceiling, headroom);
+            }
             static constexpr long long kFloorBytes = 16LL << 20;
             derived.maxHeapBytes = static_cast<uint32_t>(
                     std::min(std::max(ceiling, kFloorBytes),
@@ -290,6 +381,7 @@ const HeapConfiguration &heapConfiguration() {
         if (derived.overrides.empty()) {
             derived.overrides = "none";
         }
+        gConfigurationTaken = true;
         return derived;
     }();
     return configuration;
@@ -336,12 +428,14 @@ std::unique_ptr<JSRuntime> makeJSRuntime() {
     // reasoning; the rule's inputs exist only at run time, on the machine that ran it.
     fprintf(stderr,
             "[heap] config maxMb=%u initMb=%u minMb=%u occupancy=%.2f release=%s "
-            "availableKb=%ld from=%s meminfo=%s overrides=%s\n",
+            "availableKb=%ld from=%s lowKb=%ld meminfoKb=%ld meminfoFrom=%s meminfo=%s "
+            "overrides=%s\n",
             configuration.maxHeapBytes >> 20, configuration.initHeapBytes >> 20,
             configuration.minHeapBytes >> 20, configuration.occupancyTarget,
             releaseUnusedName(configuration.releaseUnused), configuration.availableKb,
-            configuration.availableField.c_str(), configuration.meminfoPath.c_str(),
-            configuration.overrides.c_str());
+            configuration.availableField.c_str(), configuration.lowThresholdKb,
+            configuration.meminfoKb, configuration.meminfoField.c_str(),
+            configuration.meminfoPath.c_str(), configuration.overrides.c_str());
 
     auto gcBuilder = ::hermes::vm::GCConfig::Builder();
     gcBuilder.withMaxHeapSize(configuration.maxHeapBytes)

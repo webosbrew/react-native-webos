@@ -54,8 +54,15 @@ public:
     // A blocking call, for the few questions that must be answered before anything else
     // can proceed - the app's own lifecycle interface version, above all. Returns the raw
     // JSON reply, or an empty string if the call failed or timed out.
+    //
+    // `publicBus` is the same choice subscribe() below documents at length, and it is false
+    // for one caller: com.webos.memorymanager's getCurrentMemState, which webOS 3 registers
+    // on the PRIVATE connection only. Asked on the public bus it answers
+    // `Unknown method "getCurrentMemState" for category "/"`, which is the hub declining to
+    // show a client a method outside the API groups it has - measured on a uh6100, where
+    // `luna-send -P` gets that error and luna-send's default (private) gets the state.
     static std::string callSync(const std::string &uri, const std::string &payload,
-                                int timeoutMs = 2000);
+                                int timeoutMs = 2000, bool publicBus = true);
 
     // A standing subscription, for the platform's own use. webOS reports app lifecycle this
     // way and there is no other way to hear it: pressing Home hands the surface to another

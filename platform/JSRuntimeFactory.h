@@ -57,10 +57,39 @@ struct HeapConfiguration {
 
     // The input, kept so the log line can show its working.
     long availableKb = -1;         // what the rule was derived from, or -1 when unreadable
-    std::string availableField;    // "MemAvailable", "MemFree", or "none" - see JSRuntimeFactory.cpp
+    // "memorymanager", "MemAvailable", "MemFree", or "none" - see JSRuntimeFactory.cpp.
+    std::string availableField;
+    // threshold.low.enter, in kB, when a memory manager reported one; -1 otherwise. The
+    // level at which the platform starts calling the machine short, so the ceiling is held
+    // below it rather than guessed at.
+    long lowThresholdKb = -1;
+    // What /proc said, kept even when the platform's own accounting overrode it - the two
+    // are known to disagree and the log is where that is visible. See JSRuntimeFactory.cpp.
+    long meminfoKb = -1;
+    std::string meminfoField;      // "MemAvailable", "MemFree", or "none"
     std::string meminfoPath;       // normally /proc/meminfo; see RN_WEBOS_GC_MEMINFO
     std::string overrides;         // which fields an env var or launch parameter forced
 };
+
+// What a memory manager on the bus said about this machine, in the MEGABYTES both webOS
+// implementations report - see JSRuntimeFactory.cpp for what settles that unit.
+//
+// This struct is the whole of the coupling between the heap and the service bus, and it is
+// one-directional on purpose: react_webos_platform, which is where the heap rule lives, is
+// deliberately free of Qt and of luna (cmake/platform.cmake keeps it that way so the
+// headless probes can link it), while LunaService is compiled twice and sealed in a compat
+// build. So ReactHost does the asking and hands the answer over the wall.
+struct PlatformMemory {
+    long availableMb = -1;   // system.available, or -1 when nothing answered
+    long totalMb = -1;       // system.total, for the sanity check on the unit
+    long lowEnterMb = -1;    // threshold.low.enter, or -1 when the API reports no threshold
+};
+
+// Seeds the figures above, and MUST be called before anything asks for heapConfiguration() -
+// which in practice means before makeJSRuntime(), its only caller. The configuration is
+// computed once and cached, so a seed that arrives afterwards could only be silently
+// ignored; it is refused with a line on stderr instead.
+void seedPlatformMemory(const PlatformMemory &status);
 
 // The configuration this process will use, computed once and cached. Reads /proc/meminfo
 // and the RN_WEBOS_GC_* environment variables; see JSRuntimeFactory.cpp for the derivation

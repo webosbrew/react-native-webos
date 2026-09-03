@@ -58,7 +58,7 @@ void LunaService::callWithoutRuntime(const std::string &uri, const std::string &
 // already treats an empty answer as "assume interface version 1", so the host takes the
 // same path an app started outside SAM would.
 std::string LunaService::callSync(const std::string &uri, const std::string &payload,
-                                  int /*timeoutMs*/) {
+                                  int /*timeoutMs*/, bool /*publicBus*/) {
     report("callSync", uri, payload);
     return {};
 }

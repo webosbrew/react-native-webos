@@ -135,7 +135,7 @@ bool onSubscriptionMessage(LSHandle * /*handle*/, LSMessage *message, void *rawC
 }  // namespace
 
 std::string LunaService::callSync(const std::string &uri, const std::string &payload,
-                                 int timeoutMs) {
+                                 int timeoutMs, bool publicBus) {
     // libhelpers answers on its own thread, so this waits on a condition variable rather
     // than spinning the Qt event loop - which may not be running yet when this is called.
     struct SyncCall {
@@ -164,7 +164,7 @@ std::string LunaService::callSync(const std::string &uri, const std::string &pay
     auto *holder = new std::shared_ptr<SyncCall>(call);
     call->context.userdata = holder;
     call->context.multiple = 0;
-    call->context.pub = 1;
+    call->context.pub = publicBus ? 1 : 0;
 
     if (HLunaServiceCall(uri.c_str(), payload.c_str(), &call->context) < 0) {
         delete holder;

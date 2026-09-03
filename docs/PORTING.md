@@ -4764,13 +4764,26 @@ The line is printed unconditionally at startup, before the runtime is built, so 
 that dies building its heap still says what it was trying to build:
 
 ```
-[heap] config maxMb=58 initMb=7 minMb=0 occupancy=0.75 release=old \
-       availableKb=120580 from=MemFree meminfo=/proc/meminfo overrides=none
+[heap] config maxMb=32 initMb=4 minMb=0 occupancy=0.75 release=old availableKb=66704 \
+       from=MemFree lowKb=-1 meminfoKb=66704 meminfoFrom=MemFree meminfo=/proc/meminfo \
+       overrides=none
 ```
 
-`RN_WEBOS_GC_MEMINFO` points the reader at another file, which is how a television's numbers
-are exercised from a desktop with 27 GB free. It is environment-only - no launch parameter -
-and the `meminfo=` field means a run configured from a fake file says so in its own log.
+That is a real uh6100 line, and it is 32 MB rather than the 58 MB in the table above for the
+reason the rule exists: `MemFree` on that set read 120 580 kB when the table was made and
+66 704 kB when this line was printed. **The 58 MB is a snapshot, not a property of the
+model.** Three readings on one afternoon: 110 436 kB idle, 66 704 kB with the app running,
+87 128 kB after it closed. The arithmetic is unchanged - 66 704 / 2 = 32.6 MB - and `lowKb=-1`
+says no threshold was available to cap it further, so this line is the pre-existing code path
+taking the pre-existing branch on a smaller input.
+
+`from=` is the source the ceiling was derived from and now has four values:
+`memorymanager`, `MemAvailable`, `MemFree`, `none`. `meminfoKb`/`meminfoFrom` are what
+`/proc` said regardless, so the two accountings can be compared in every log rather than in
+a commit message. `RN_WEBOS_GC_MEMINFO` points the reader at another file, which is how a
+television's numbers are exercised from a desktop with 27 GB free. It is environment-only -
+no launch parameter - and the `meminfo=` field means a run configured from a fake file says
+so in its own log.
 
 ### The swing, and what a desktop can and cannot decide about it
 
@@ -4840,8 +4853,91 @@ the sweep sees whatever the app's own listeners dropped. `rn-host --background <
 synthesises the transition, because an offscreen desktop window is never deactivated by
 anything and a behaviour only reachable on hardware is a behaviour that ships untested.
 
-**Memory pressure**, which webOS does publish, read out of the firmware rather than out of
-documentation because there is none. There is no `memorymanager` binary on a television:
+**Memory pressure**, and the two services that might report it.
+
+### Asking the documented service first
+
+webOS OSE documents `luna://com.webos.service.memorymanager/getMemoryStatus` - subscribable,
+ACG `memorymanager.query`, and it answers everything the signal below cannot: the CURRENT
+level, `system.available` and `system.total`, and `threshold.low`/`threshold.critical`.
+`ReactHost::probeMemoryStatus` asks for it before the runtime is built, and falls back.
+
+**It is not on a television.** Settled by enumeration rather than by probing method names:
+
+```
+$ ls-monitor -i com.webos.service.memorymanager
+Service 'com.webos.service.memorymanager' is not registered at hub
+
+$ ls-monitor -i com.webos.memorymanager
+  "/":
+      "sendLowMemPopupTest": {"provides":["system","private","all","applications.internal"]}
+      "getCurrentMemState":  {"provides":["private","all"]}
+      "getCustomThreshold":  {"provides":["system","private","all","applications.internal"]}
+      "getUnitList":         {"provides":["private","all"]}
+      "getCloseAppId":       {"provides":["system","private","all","applications.internal"]}
+      "memchuteReady":       {"provides":["system","private","all","applications.internal"]}
+      "setRequiredMemory":   {"provides":["private","all"]}
+  "/com/webos/memory":
+```
+
+So on a uh6100 the OSE service does not exist at all, and starfish's bus name carries seven
+methods and the empty-looking category `/com/webos/memory`, which is the signal's.
+
+**Units are megabytes**, and that is settled by source rather than by magnitude:
+`webosose/com.webos.service.memorymanager` reads `/proc/meminfo` raw and divides by 1024
+where it reports (`MemoryManager.cpp:189` and `:194`), and the thresholds are compared
+against that same figure. OSE compiles the thresholds in at low 350/380 MB and critical
+200/230 MB (`SettingManager.cpp:44`) - there is no config file for them.
+
+**`threshold.low.enter` is what makes this worth preferring, and `system.available` is not.**
+On OSE `system.available` *is* `MemAvailable` divided by 1024 - the same number `/proc` gives,
+truncated - so preferring it buys nothing by itself. What it buys is the boundary: the
+ceiling is now also held below `available - low.enter`, the distance to the point where the
+platform starts choosing what to kill, instead of resting on "half of free, because half
+feels safe". With a synthetic OSE reply of 400 MB available and `low.enter` 350, the half
+rule would give 200 MB and the cap gives **50 MB**; the smaller wins.
+
+**And one figure is deliberately read for nothing.** `getCurrentMemState`, the starfish
+method, reports `usable` - which is the optimistic accounting #73 was filed about. Measured
+on a uh6100 in the same second `/proc` read `MemFree: 110436 kB`:
+
+```
+{"usable":467,"prevLevel:":"normal","returnValue":true,"currentLevel":"normal"}
+```
+
+467 MB against 108 MB free, a factor of four; sizing a heap from it would hand a 233 MB
+ceiling to a set that has 108 MB. It is logged and dropped. (The key really is spelled
+`prevLevel:`, with the colon inside the name, which is why nothing reads it.)
+
+**Neither call reaches a third-party app's hands on webOS 3**, and the log says so:
+
+```
+[heap] getMemoryStatus refused: Service does not exist: com.webos.service.memorymanager.
+[heap] getCurrentMemState refused: Unknown method "getCurrentMemState" for category "/"
+[heap] no memory manager answered; sizing from /proc/meminfo and watching the threshold signal
+```
+
+The second one is a PERMISSION outcome, not a routing failure, and `ls-monitor` shows why:
+the call is delivered - `TX o.w.rn.example.8 > c.webos.memorymanager//getCurrentMemState {}`
+followed by the service's `RX` - and refused by the service's own luna-service2. Introspection
+above lists that method as `{"provides":["private","all"]}` while `registerNativeApp`, which
+this app *can* call, is `{"provides":["private","applications","public","all",...]}`. The app
+is in `applications`, not in `private`. On this hub generation a method outside a client's
+groups is reported as "Unknown method", so the shape of a denial and the shape of an absence
+are the same - which is why the fallback is triggered by `returnValue:false` rather than by
+matching text, and why the text is logged instead of parsed.
+
+Two bus round trips, both answered in single-digit milliseconds because the hub answers an
+absent service immediately. It is a blocking call, and that is the decision: the ceiling is
+computed inside `makeJSRuntime()` one line into `ReactHost`'s constructor and cannot be
+revised once `GCConfig` is built, so the choice was between blocking for an answer and not
+having one - not between blocking and getting it later. `registerWithLifeCycle` already
+spends up to 2000 ms in `callSync` a few lines further down; this asks for 500 at most.
+
+### The signal, which is what actually fires
+
+Read out of the firmware rather than out of documentation because there is none. There is no
+`memorymanager` binary on a television:
 `/usr/sbin/sam` registers the extra bus name `com.webos.memorymanager` (its role file's
 `allowedNames`) and emits an LS2 **signal**, not a subscribable method:
 
@@ -4877,12 +4973,61 @@ Two details decide whether it works at all:
   is not the obstacle it looks like: the public hub grants `*` the group
   `signals.all.subscribe`, and the older private hubs have no subscribe check at all.
 
-It is edge-triggered, and there is no readable "current level" an app may ask for, so a
-subscriber that starts during pressure hears nothing until the next transition. Chromium's
-client answers that by latching the level and re-firing on a timer; this port has not, yet.
+That spelling is now corroborated twice over, which it was not when it was written - it was
+one binary's strings, read twice. `ls-monitor -i` lists the CATEGORY `/com/webos/memory` on
+the running hub, and `webosose/com.webos.service.memorymanager`'s `SUPPORT_LEGACY_API` block
+emits exactly `luna://com.webos.memorymanager/com/webos/memory/thresholdChanged` with the
+same four fields (`LunaConnector.cpp:300-353`) from an independent implementation. OSE's
+MODERN signal is a different thing and is deliberately not subscribed to: `levelChanged`, on
+service `com.webos.service.memorymanager` under category `/com/webos/service/memorymanager` -
+neither the service nor the category matches, so it is not a spelling variant. Where that
+service exists, `getMemoryStatus` carries level changes already.
 
-None of the luna half can be exercised from a desktop - `LunaService.host.cpp` stubs
-subscriptions out - so it is verified against firmware and unverified on a set.
+**The subscription installing is now observed rather than inferred.** `ls-monitor` during a
+launch, on a uh6100:
+
+```
+387077.877 TX  o.w.rn.example.8  >  c.webos.memorymanager//getCurrentMemState {}
+387077.877 RX  c.webos.memorymanager.8  >  o.w.rn.example//getCurrentMemState {}
+387077.908 RX  c.palm.hub.12  <  o.w.rn.example {"returnValue":true}
+387077.908 RX  c.palm.hub.13  <  o.w.rn.example {"returnValue":true}
+```
+
+Two replies from the hub itself, serials 12 and 13 - one `addmatch` per bus, both accepted.
+The `addmatch` requests themselves do not appear because a call to the hub is not proxied
+through the monitor, but its answers are.
+
+It is edge-triggered, and starfish publishes no readable "current level" a third-party app
+may ask for, so a subscriber that starts during pressure hears nothing until the next
+transition. Where `getMemoryStatus` answers, that gap is closed - the probe seeds the level
+before the first frame - and on webOS 3 it remains open, because the one method that would
+close it is in an API group the app is not in.
+
+The luna half is stubbed out on a desktop, so two environment-only hooks make the branches
+that only a television could take runnable anyway:
+
+```
+RN_WEBOS_MEMORY_STATUS='{"returnValue":true,"system":{"level":"low","total":1076,
+                         "available":300},"threshold":{"low":{"enter":350,"exit":380}}}'
+RN_WEBOS_MEMORY_LEVEL='critical@2000'
+```
+
+The first stands in for the reply to `getMemoryStatus` - the parse, the unit check, the seed
+and the ceiling arithmetic all run - and the second pushes one level through
+`ReactHost::onMemoryLevel`, which is the same funnel the signal and the subscription both
+reach. Both print `SYNTHETIC` in the log, so a run configured this way cannot be mistaken for
+a measurement. That is how a startup level of `low` followed by a transition to `critical`
+was seen to collect:
+
+```
+[heap] SYNTHETIC getMemoryStatus from RN_WEBOS_MEMORY_STATUS
+[heap] getMemoryStatus: level=low availableMb=300 totalMb=1076 lowEnterMb=350
+[heap] config maxMb=16 initMb=4 ... availableKb=307200 from=memorymanager lowKb=358400
+[heap] pressure low -> critical (synthetic)
+[heap] collect cause=pressure collectMs=3.77 allocatedBytes=2824752->1220800
+```
+
+Real pressure on a real set is still unverified, and cannot be induced safely.
 
 ## Not yet answered
 

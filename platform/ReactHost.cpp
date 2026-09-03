@@ -386,6 +386,11 @@ ReactHost::ReactHost(QQuickItem *rootItem)
     timerRegistry_ = timerRegistry.get();
     timerManager_ = std::make_shared<TimerManager>(std::move(timerRegistry));
 
+    // BEFORE makeJSRuntime(), which is where the heap ceiling is computed and cached, and
+    // that ordering is the whole reason this is a blocking call rather than a subscription.
+    // See probeMemoryStatus for what it asks and what it costs.
+    probeMemoryStatus();
+
     instance_ = std::make_unique<ReactInstance>(
             makeJSRuntime(), messageQueueThread_, timerManager_,
             [](jsi::Runtime & /*runtime*/, const JsErrorHandler::ProcessedError &error) {
@@ -1347,8 +1352,310 @@ void ReactHost::watchApplicationState() {
             });
 }
 
+namespace {
+
+// How long the startup probe below is allowed to block. Two bus round trips at most, and
+// on the only firmware this port has run on both are answered by the hub in single-digit
+// milliseconds - a service that is not registered is an immediate error, not a wait. The
+// timeout is here for the case that is not on record: a manager that is registered and
+// wedged. Half a second, against the 2000 ms getAppInfo already spends in the same
+// constructor, is the bound on how much slower this can make a launch.
+constexpr int kMemoryProbeTimeoutMs = 500;
+
+// The documented API. webOS OSE only; see probeMemoryStatus.
+const char *const kMemoryStatusUri = "luna://com.webos.service.memorymanager/getMemoryStatus";
+// Starfish's, found by introspecting the bus rather than by reading a document.
+const char *const kCurrentMemStateUri = "luna://com.webos.memorymanager/getCurrentMemState";
+
+// One integer out of a luna reply, or `fallback`. Written out rather than reached for with
+// folly's conversions because the two implementations disagree about type as well as name:
+// OSE reports pss as a STRING while everything else is a number, and a helper that throws
+// on the wrong one would turn a field nobody reads into a failed probe.
+long numberOr(const folly::dynamic &object, const char *key, long fallback) {
+    const auto *value = object.get_ptr(key);
+    if (value == nullptr) {
+        return fallback;
+    }
+    if (value->isInt()) {
+        return static_cast<long>(value->getInt());
+    }
+    if (value->isDouble()) {
+        return static_cast<long>(value->getDouble());
+    }
+    return fallback;
+}
+
+// TEST HOOKS, and the reason they exist: the whole of the getMemoryStatus branch below is
+// code that no machine available to this project can run. The OSE service is absent from
+// webOS 1, 2 and 3, LunaService.host.cpp answers nothing on a desktop, and a set cannot be
+// pushed into real memory pressure safely. Untestable code that only runs on a television
+// somebody else owns is how bccd5a5 came to ship a subscription nobody had seen deliver.
+//
+//   RN_WEBOS_MEMORY_STATUS='{"returnValue":true,"system":{...},"threshold":{...}}'
+//       stands in for the reply to getMemoryStatus, so the parse, the seed, the unit check
+//       and the ceiling arithmetic all run.
+//   RN_WEBOS_MEMORY_LEVEL='low@2000'
+//       feeds one level through onMemoryLevel after that many milliseconds, so the
+//       transition and the collection it triggers run.
+//
+// ENVIRONMENT ONLY, deliberately, and for the reason RN_WEBOS_GC_MEMINFO gives: there is no
+// launch parameter for either, so nothing on a television can be told a made-up memory
+// state by whoever can type an `ares-launch -p`. Both say so in the log when they are used,
+// so a run configured this way cannot be mistaken for a measurement.
+const char *syntheticMemoryStatus() {
+    const char *const requested = std::getenv("RN_WEBOS_MEMORY_STATUS");
+    return requested != nullptr && *requested != '\0' ? requested : nullptr;
+}
+
+}  // namespace
+
+// WHAT THIS MACHINE HAS, AND WHETHER IT IS ALREADY SHORT, ASKED BEFORE THE HEAP IS SIZED.
+//
+// #73 sized the ceiling from /proc/meminfo and left two things it could not do: /proc has
+// no notion of the level at which THIS PLATFORM starts killing applications, and the
+// pressure signal watchMemoryPressure subscribes to is edge-triggered, so a process that
+// starts while the set is already short hears nothing until the next transition. Both are
+// answered by asking a memory manager directly, and asking is what this does.
+//
+// WHY IT BLOCKS, which is the decision this function is. The ceiling is computed inside
+// makeJSRuntime(), one line into this class's constructor, and a heap ceiling cannot be
+// revised after Hermes has been handed it - GCConfig is consumed at construction. So the
+// choice was between blocking for an answer and not having one, NOT between blocking and
+// getting it later, and the third option - build the runtime, then rebuild it - is exactly
+// the "restructuring startup around it" that would be worse than the number is worth.
+// Blocking is also the house pattern rather than a new one: registerWithLifeCycle already
+// spends up to 2000 ms in LunaService::callSync on getAppInfo a few lines further down, for
+// the same reason, and this asks for half that at most. Measured on a uh6100, where neither
+// service answers, the pair of calls costs single-digit milliseconds; see docs/PORTING.md.
+//
+// WHAT IS TRIED, IN ORDER.
+//
+//   1. luna://com.webos.service.memorymanager/getMemoryStatus - webOS OSE's documented
+//      service, ACG memorymanager.query. Subscribable, reports system.level,
+//      system.available and system.total in megabytes, and threshold.low/critical in the
+//      same unit. This is the one worth having and it is the one that is not there: on a
+//      uh6100 (webOS 3.4.0) `ls-monitor -i com.webos.service.memorymanager` answers
+//      "Service 'com.webos.service.memorymanager' is not registered at hub".
+//
+//   2. luna://com.webos.memorymanager/getCurrentMemState - starfish's. Found by
+//      introspecting the bus name SAM registers, which lists seven methods under "/" and
+//      the signal category "/com/webos/memory" beside them. It answers
+//      {"usable":467,"prevLevel:":"normal","returnValue":true,"currentLevel":"normal"} -
+//      the key really is spelled `prevLevel:`, with the colon inside the name, which is why
+//      nothing here reads it. PRIVATE BUS ONLY: introspection lists it as
+//      {"provides":["private","all"]}, and asked over the public bus it answers
+//      `Unknown method "getCurrentMemState" for category "/"`.
+//
+//      `usable` is read for nothing. It is the platform's optimistic accounting - 467 MB in
+//      the same second /proc reported MemFree 110 436 kB - and JSRuntimeFactory.cpp explains
+//      at length why a heap must not be sized from it. What this call is for is
+//      `currentLevel`, which is the thing no signal can give a process that arrives late.
+//
+//   3. Nothing. /proc/meminfo sizes the heap, exactly as it did, and the level is assumed
+//      normal until the signal says otherwise - which is the behaviour bccd5a5 shipped.
+//
+// A REFUSAL IS MATCHED ON THE REPLY'S SHAPE, not on its text, and the shape is
+// `returnValue:false`. That is deliberate: luna-service2 answers all three failures this
+// can meet - service absent, method absent, and ACG denial - through the same path
+// (_LSTransportMessageTypeErrorUnknownMethod, wrapped by callmap.c into
+// {"returnValue":false,"errorCode":-1,"errorText":...}), so errorCode does not discriminate
+// them and errorText is the only thing that differs. It is LOGGED rather than parsed, so a
+// set that denies memorymanager.query to a third-party app says so in its own log and falls
+// back, which is the same discipline subscribeToLifeCycle applies to registerApp.
+void ReactHost::probeMemoryStatus() {
+    const auto read = [](const std::string &json, const char *what) -> folly::dynamic {
+        if (json.empty()) {
+            // No reply at all: the bus is not there (the desktop host, or an app started
+            // outside SAM), or the call timed out.
+            fprintf(stderr, "[heap] %s: no reply\n", what);
+            return nullptr;
+        }
+        try {
+            auto reply = folly::parseJson(json);
+            if (!reply.isObject()) {
+                fprintf(stderr, "[heap] %s: reply was not an object\n", what);
+                return nullptr;
+            }
+            const auto *ok = reply.get_ptr("returnValue");
+            if (ok == nullptr || !ok->isBool() || !ok->getBool()) {
+                const auto *text = reply.get_ptr("errorText");
+                fprintf(stderr, "[heap] %s refused: %s\n", what,
+                        text != nullptr && text->isString() ? text->getString().c_str()
+                                                            : json.c_str());
+                return nullptr;
+            }
+            return reply;
+        } catch (const std::exception &failure) {
+            fprintf(stderr, "[heap] %s: reply not understood: %s\n", what, failure.what());
+            return nullptr;
+        }
+    };
+
+    const char *const synthetic = syntheticMemoryStatus();
+    if (synthetic != nullptr) {
+        fprintf(stderr, "[heap] SYNTHETIC getMemoryStatus from RN_WEBOS_MEMORY_STATUS\n");
+    }
+    const folly::dynamic documented =
+            read(synthetic != nullptr
+                         ? std::string(synthetic)
+                         : LunaService::callSync(kMemoryStatusUri, "{}", kMemoryProbeTimeoutMs),
+                 "getMemoryStatus");
+    if (documented.isObject()) {
+        const auto *system = documented.get_ptr("system");
+        if (system != nullptr && system->isObject()) {
+            memoryStatusApi_ = true;
+            PlatformMemory reported;
+            reported.availableMb = numberOr(*system, "available", -1);
+            reported.totalMb = numberOr(*system, "total", -1);
+            const auto *threshold = documented.get_ptr("threshold");
+            if (threshold != nullptr && threshold->isObject()) {
+                const auto *low = threshold->get_ptr("low");
+                if (low != nullptr && low->isObject()) {
+                    reported.lowEnterMb = numberOr(*low, "enter", -1);
+                }
+            }
+            const auto *level = system->get_ptr("level");
+            if (level != nullptr && level->isString()) {
+                memoryPressureLevel_ = level->getString();
+            }
+            fprintf(stderr,
+                    "[heap] getMemoryStatus: level=%s availableMb=%ld totalMb=%ld "
+                    "lowEnterMb=%ld\n",
+                    memoryPressureLevel_.c_str(), reported.availableMb, reported.totalMb,
+                    reported.lowEnterMb);
+            seedPlatformMemory(reported);
+            return;
+        }
+        fprintf(stderr, "[heap] getMemoryStatus answered without a system object\n");
+    }
+
+    // Starfish. The private bus, because that is the only one it is on. `currentLevel` is
+    // starfish's spelling; OSE has a method of the same name under SUPPORT_LEGACY_API but
+    // it is a literal alias for getMemoryStatus and answers in that shape, which is never
+    // read here because on any set that has it the branch above already returned.
+    const folly::dynamic starfish =
+            read(LunaService::callSync(kCurrentMemStateUri, "{}", kMemoryProbeTimeoutMs,
+                                       /* publicBus */ false),
+                 "getCurrentMemState");
+    if (starfish.isObject()) {
+        const auto *level = starfish.get_ptr("currentLevel");
+        if (level != nullptr && level->isString()) {
+            memoryPressureLevel_ = level->getString();
+        }
+        // Logged and then dropped, so that the disagreement between the two accountings is
+        // on the record of every run rather than in a commit message nobody will find.
+        fprintf(stderr,
+                "[heap] getCurrentMemState: level=%s usableMb=%ld (not used to size the "
+                "heap; see JSRuntimeFactory.cpp)\n",
+                memoryPressureLevel_.c_str(), numberOr(starfish, "usable", -1));
+        return;
+    }
+
+    fprintf(stderr, "[heap] no memory manager answered; sizing from /proc/meminfo and "
+                    "watching the threshold signal\n");
+}
+
+void ReactHost::onMemoryLevel(const std::string &level, const char *source) {
+    if (level == memoryPressureLevel_) {
+        return;
+    }
+    const std::string previous = memoryPressureLevel_;
+    memoryPressureLevel_ = level;
+    fprintf(stderr, "[heap] pressure %s -> %s (%s)\n", previous.c_str(), level.c_str(), source);
+
+    // "low" and "critical" only. "medium" is the level at which webOS starts
+    // thinking about it, and collecting on every medium would mean collecting
+    // during ordinary use for a set that lives near its limit anyway - a frame cost
+    // paid continuously against a memory saving of a few megabytes. At "low" the
+    // manager is choosing which app to kill, the frames are worth less than the
+    // memory, and this app is a candidate.
+    //
+    // "medium" and "reboot" are starfish's alone; OSE's three levels are a subset of
+    // starfish's five, so one test serves both.
+    if (level == "low" || level == "critical") {
+        if (runtimeExecutor_) {
+            runtimeExecutor_([](jsi::Runtime &runtime) { collectOnSignal(runtime, "pressure"); });
+        }
+    }
+}
+
 void ReactHost::watchMemoryPressure() {
+    watchSyntheticMemoryLevel();
+
+    // THE DOCUMENTED API FIRST, where probeMemoryStatus found one. getMemoryStatus takes
+    // subscribe:true and then posts the whole status again on every level change
+    // (LunaConnector.cpp's postMemoryStatus), so one subscription covers what the signal
+    // covers and starts from a known state rather than from an assumption.
+    if (memoryStatusApi_) {
+        fprintf(stderr, "[heap] watching pressure through getMemoryStatus\n");
+        LunaService::subscribe(
+                kMemoryStatusUri, R"({"subscribe":true})", messageQueueThread_.get(),
+                [this](const std::string &json) {
+                    try {
+                        const auto reply = folly::parseJson(json);
+                        const auto *ok = reply.get_ptr("returnValue");
+                        if (ok != nullptr && ok->isBool() && !ok->getBool()) {
+                            // The probe succeeded and the subscription did not, which on
+                            // this bus means the two calls were judged differently - an ACG
+                            // that permits a query and not a subscription, or a manager that
+                            // went away between them. Said out loud, and then the signal is
+                            // tried, because a set that publishes one and not the other is
+                            // better served by the one it publishes.
+                            const auto *text = reply.get_ptr("errorText");
+                            fprintf(stderr,
+                                    "[heap] getMemoryStatus subscription refused: %s\n",
+                                    text != nullptr && text->isString()
+                                            ? text->getString().c_str()
+                                            : json.c_str());
+                            memoryStatusApi_ = false;
+                            watchMemoryPressureSignal();
+                            return;
+                        }
+                        const auto *system = reply.get_ptr("system");
+                        if (system == nullptr || !system->isObject()) {
+                            return;
+                        }
+                        const auto *level = system->get_ptr("level");
+                        if (level != nullptr && level->isString()) {
+                            onMemoryLevel(level->getString(), "getMemoryStatus");
+                        }
+                    } catch (const std::exception &failure) {
+                        fprintf(stderr, "[luna] memory status not understood: %s\n",
+                                failure.what());
+                    }
+                });
+        return;
+    }
+
+    watchMemoryPressureSignal();
+}
+
+void ReactHost::watchSyntheticMemoryLevel() {
+    const char *const requested = std::getenv("RN_WEBOS_MEMORY_LEVEL");
+    if (requested == nullptr || *requested == '\0') {
+        // An ordinary run carries no timer, which is the same discipline
+        // startHeapDiagnostics follows.
+        return;
+    }
+    const std::string spec = requested;
+    const size_t at = spec.find('@');
+    const std::string level = spec.substr(0, at);
+    const int delayMs = at == std::string::npos ? 2000 : std::atoi(spec.c_str() + at + 1);
+    fprintf(stderr, "[heap] SYNTHETIC level %s in %d ms from RN_WEBOS_MEMORY_LEVEL\n",
+            level.c_str(), delayMs);
+    auto *timer = new QTimer(messageQueueThread_.get());
+    timer->setSingleShot(true);
+    timer->setInterval(delayMs);
+    QObject::connect(timer, &QTimer::timeout, messageQueueThread_.get(),
+                     [this, level]() { onMemoryLevel(level, "synthetic"); });
+    timer->start();
+}
+
+void ReactHost::watchMemoryPressureSignal() {
     // WHAT THE TELEVISION KNOWS AND THE APP DOES NOT.
+    //
+    // The fallback since the OSE service was preferred above, and the only path any set
+    // this port runs on has ever taken.
     //
     // #73 leaves one question a heap ceiling cannot answer: the ceiling is derived from
     // memory that was free AT STARTUP, and a television's free memory is not a constant.
@@ -1376,6 +1683,20 @@ void ReactHost::watchMemoryPressure() {
     // rather than from a guess. Verified present in webOS 1 (3.4.3's Rockhopper 1.4.0),
     // webOS 2 and webOS 3 firmware; webOS 4 and later are UNVERIFIED, and the failure mode
     // there is that this subscription is never delivered, which costs nothing.
+    //
+    // THAT SPELLING IS NOW CORROBORATED TWICE OVER, which it was not when it was written -
+    // it was one binary's strings, read twice. On a uh6100,
+    // `ls-monitor -i com.webos.memorymanager` lists the CATEGORY "/com/webos/memory"
+    // alongside the seven methods under "/", so the category is observed on the running
+    // hub rather than inferred. And webosose/com.webos.service.memorymanager's
+    // SUPPORT_LEGACY_API block emits exactly
+    // luna://com.webos.memorymanager/com/webos/memory/thresholdChanged with previous,
+    // current, remainCount and foregroundAppId (LunaConnector.cpp:300-353) - the same four
+    // fields, from an independent implementation. OSE's MODERN signal is deliberately not
+    // subscribed to here: it is levelChanged, on service com.webos.service.memorymanager
+    // under category /com/webos/service/memorymanager, so neither the service nor the
+    // category matches and it is not a spelling variant of this one. Where that service
+    // exists, getMemoryStatus above carries level changes already.
     //
     // A signal is subscribed to through the bus itself rather than through the service:
     static const char *const kAddMatch = "luna://com.palm.bus/signal/addmatch";
@@ -1407,31 +1728,12 @@ void ReactHost::watchMemoryPressure() {
                 // {"returnValue":true}; that is not a threshold crossing.
                 return;
             }
-            const std::string level = current->getString();
-            if (level == memoryPressureLevel_) {
-                return;
-            }
-            const std::string previous = memoryPressureLevel_;
-            memoryPressureLevel_ = level;
-            fprintf(stderr, "[heap] pressure %s -> %s\n", previous.c_str(), level.c_str());
-
-            // "low" and "critical" only. "medium" is the level at which webOS starts
-            // thinking about it, and collecting on every medium would mean collecting
-            // during ordinary use for a set that lives near its limit anyway - a frame cost
-            // paid continuously against a memory saving of a few megabytes. At "low" the
-            // manager is choosing which app to kill, the frames are worth less than the
-            // memory, and this app is a candidate.
-            if (level == "low" || level == "critical") {
-                if (runtimeExecutor_) {
-                    runtimeExecutor_([](jsi::Runtime &runtime) {
-                        collectOnSignal(runtime, "pressure");
-                    });
-                }
-            }
+            onMemoryLevel(current->getString(), "thresholdChanged");
         } catch (const std::exception &failure) {
             fprintf(stderr, "[luna] memory signal not understood: %s\n", failure.what());
         }
     };
+    fprintf(stderr, "[heap] watching pressure through the thresholdChanged signal\n");
     LunaService::subscribe(kAddMatch, kMatch, messageQueueThread_.get(), onSignal, true);
     LunaService::subscribe(kAddMatch, kMatch, messageQueueThread_.get(), onSignal, false);
 }
