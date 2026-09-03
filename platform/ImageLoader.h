@@ -65,7 +65,9 @@ public:
     static ImageLoader &instance();
 
     // `owner` is watched, not used: if it is gone by the time the pixels arrive, the
-    // callback is dropped rather than run against a destroyed view.
+    // callback is dropped rather than run against a destroyed view. Pass nullptr when
+    // there is no view behind the request - Image.getSize and Image.prefetch answer a JS
+    // promise, which nothing can outlive - and the callback always runs. See Recipient.
     void load(const QString &uri, QObject *owner, Callback callback);
 
     // The full form. `progress` is optional and only ever called for a remote fetch: a
@@ -85,13 +87,39 @@ private:
     ImageLoader();
     ~ImageLoader() override;
 
+    // Who, if anyone, a delivery is for.
+    //
+    // A null QPointer says two entirely different things, and only one of them means the
+    // callback should be dropped. "An owner was given and has since been destroyed" is a
+    // view that unmounted mid-decode, and running its callback would touch a dead item.
+    // "No owner was ever given" is a module call - getSize, getSizeWithHeaders, prefetch -
+    // whose callback settles a JavaScript promise that has nothing to be tied to. The
+    // QPointer is null in both cases and cannot tell them apart, so whether there was an
+    // owner at all is recorded here, at the moment load() was called, rather than
+    // re-derived later from a pointer that has already lost the distinction.
+    //
+    // Getting this wrong is not a crash but a hang: every module-originated request that
+    // missed the cache had its callback dropped, and the promise behind it was never
+    // resolved and never rejected. Measured at 7,225 calls and 7,225 still pending.
+    class Recipient {
+    public:
+        explicit Recipient(QObject *owner) : watched_(owner), guarded_(owner != nullptr) {}
+
+        // False only for an owner that was supplied and has since died.
+        bool alive() const { return !guarded_ || !watched_.isNull(); }
+
+    private:
+        QPointer<QObject> watched_;
+        bool guarded_;
+    };
+
     // `key` is ImageRequest::cacheKey(); `source` is the uri, which is what a decode from
     // disk actually opens. They are the same string for every request that carries nothing
     // but a uri.
-    void deliver(const QString &key, const QImage &image, QPointer<QObject> owner,
+    void deliver(const QString &key, const QImage &image, const Recipient &recipient,
                  const Callback &callback);
     void decodeInBackground(const QString &key, const QString &uri, QByteArray data,
-                            QPointer<QObject> owner, Callback callback);
+                            Recipient recipient, Callback callback);
     void remember(const QString &key, const QImage &image);
 
     // Small and bounded: artwork on a television is large, and an unbounded cache on a

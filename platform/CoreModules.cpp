@@ -507,7 +507,14 @@ jsi::Value ImageLoaderModule::queryCache(jsi::Runtime &runtime,
     return resolved(runtime, std::move(result));
 }
 
-void ImageLoaderModule::abortRequest(jsi::Runtime & /*runtime*/, double /*requestId*/) {}
+void ImageLoaderModule::abortRequest(jsi::Runtime & /*runtime*/, double /*requestId*/) {
+    // Nothing, and knowingly so. prefetchImage hands JavaScript a request id it never
+    // generated - the argument is ignored there too - and ImageLoader has no way to cancel
+    // an in-flight fetch or decode, so there is no request here to find and no reply to
+    // abort. Real cancellation is issue #46; until then this accepts the call and returns,
+    // which is what it has always done. Left as a comment rather than an empty body so the
+    // next reader does not take silence for success.
+}
 
 DevMenu::DevMenu(std::shared_ptr<CallInvoker> jsInvoker, Reloader reload)
     : NativeDevMenuCxxSpec<DevMenu>(std::move(jsInvoker)), reload_(std::move(reload)) {}

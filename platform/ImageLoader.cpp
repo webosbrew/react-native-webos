@@ -164,22 +164,29 @@ void ImageLoader::remember(const QString &key, const QImage &image) {
     setImageStage(imgCacheBytes, cachedBytes_);
 }
 
-void ImageLoader::deliver(const QString &key, const QImage &image, QPointer<QObject> owner,
+void ImageLoader::deliver(const QString &key, const QImage &image, const Recipient &recipient,
                           const Callback &callback) {
+    // Before the guard, and deliberately: the pixels are worth keeping whether or not
+    // anyone is still listening for them. It is what makes prefetch mean anything, and what
+    // makes the second request for a row that scrolled back into view a function call.
     remember(key, image);
-    if (owner.isNull()) {
+    if (!recipient.alive()) {
         // The view was unmounted while its artwork was being decoded, which on a TV
         // happens constantly: focus moves, a row scrolls away, the item is gone.
+        //
+        // Only a view. A request with no owner at all - a module answering a JS promise -
+        // is always delivered; Recipient in the header says why a null QPointer alone
+        // cannot tell the two apart.
         return;
     }
     callback(image);
 }
 
 void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QByteArray data,
-                                     QPointer<QObject> owner, Callback callback) {
+                                     Recipient recipient, Callback callback) {
     auto *task = new DecodeTask(
             data.isEmpty() ? localPathFor(uri) : QString(), std::move(data),
-            [this, key, uri, owner, callback](QImage image) {
+            [this, key, uri, recipient, callback](QImage image) {
                 // Back to the main thread: everything below this point touches the item
                 // tree, and the scene graph is not to be poked from a pool thread.
                 //
@@ -190,12 +197,12 @@ void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QBy
                 // a DECODED image: this is the pair that costs megabytes when it grows.
                 countImageStage(imgEventPosted);
                 QCoreApplication::postEvent(
-                        this, new RunnableEvent([this, key, uri, image, owner, callback]() {
+                        this, new RunnableEvent([this, key, uri, image, recipient, callback]() {
                             if (image.isNull()) {
                                 fprintf(stderr, "[image] could not decode %s\n",
                                         qPrintable(uri));
                             }
-                            deliver(key, image, owner, callback);
+                            deliver(key, image, recipient, callback);
                         }));
             });
     // Before start(), for the reason the post above gives: a pool thread can finish the
@@ -227,7 +234,10 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
         return;
     }
 
-    QPointer<QObject> watched(owner);
+    // Built here, while `owner` still says whether one was passed. Everything downstream
+    // sees only this, because by the time the pixels arrive a raw QPointer can no longer
+    // answer the question that matters.
+    const Recipient recipient(owner);
 
     if (uri.startsWith(QLatin1String("data:"))) {
         const int comma = uri.indexOf(QLatin1Char(','));
@@ -236,12 +246,12 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
             return;
         }
         decodeInBackground(key, uri, QByteArray::fromBase64(uri.mid(comma + 1).toLatin1()),
-                           watched, std::move(callback));
+                           recipient, std::move(callback));
         return;
     }
 
     if (!isRemote(uri)) {
-        decodeInBackground(key, uri, {}, watched, std::move(callback));
+        decodeInBackground(key, uri, {}, recipient, std::move(callback));
         return;
     }
 
@@ -274,10 +284,10 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
     if (progress) {
         // onProgress. Emitted from the reply's own thread, which is this one, so there is
         // nothing to hop - but the view may still be unmounted mid-transfer, hence the
-        // same QPointer guard the delivery uses.
+        // same Recipient guard the delivery uses.
         QObject::connect(reply, &QNetworkReply::downloadProgress, this,
-                         [watched, progress](qint64 loaded, qint64 total) {
-                             if (watched.isNull()) {
+                         [recipient, progress](qint64 loaded, qint64 total) {
+                             if (!recipient.alive()) {
                                  return;
                              }
                              progress(loaded, total);
@@ -285,7 +295,7 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
     }
 
     QObject::connect(reply, &QNetworkReply::finished, this,
-                     [this, uri, key, reply, watched, callback]() {
+                     [this, uri, key, reply, recipient, callback]() {
                          // The far end of imgReqStarted, on every path out of the reply -
                          // error as well as success - because the reply is done with either
                          // way and a pair that counted only successes would report an
@@ -295,9 +305,9 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
                          if (reply->error() != QNetworkReply::NoError) {
                              fprintf(stderr, "[image] %s: %s\n", qPrintable(uri),
                                      qPrintable(reply->errorString()));
-                             deliver(key, QImage(), watched, callback);
+                             deliver(key, QImage(), recipient, callback);
                          } else {
-                             decodeInBackground(key, uri, data, watched, callback);
+                             decodeInBackground(key, uri, data, recipient, callback);
                          }
                          reply->deleteLater();
                      });
