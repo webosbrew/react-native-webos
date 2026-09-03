@@ -68,6 +68,12 @@ add_library(react_webos_platform OBJECT
         # twice would give the two sealed halves a counter each. It needs jsi and /proc and
         # nothing else, so it does not belong over there anyway.
         "${CMAKE_CURRENT_LIST_DIR}/../platform/HeapLog.cpp"
+        # The image loader's stage counters, which HeapLog prints and the Qt layer
+        # increments. Here for the same two reasons HeapLog is: they are process-wide state,
+        # and the Qt layer is compiled twice and sealed in a compat build - so a definition
+        # over there would be two sets of counters with one log line between them. The file
+        # is <atomic> and nothing else; see platform/ImageStageCounters.h.
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/ImageStageCounters.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/JSRuntimeFactory.cpp")
 
 target_include_directories(react_webos_platform PUBLIC

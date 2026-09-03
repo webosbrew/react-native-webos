@@ -31,6 +31,37 @@
  *  - A collection can be FORCED first. Hades is concurrent - see sampleHeap below, which is
  *    where that matters and why.
  *
+ * The sample line also carries the C ALLOCATOR's own books - mallocArena, mallocUordblks,
+ * mallocFordblks and mallocHblkhd, all in bytes, from glibc's mallinfo2 where the libc is
+ * new enough for it and from plain mallinfo where it is not (the television's glibc is
+ * 2.12, and that struct's int fields wrap past 2 GB, which a 32-bit set will not reach).
+ * They exist for the row the table above calls "something NATIVE is allocating", which on
+ * its own does not say whether the bytes are still WANTED. uordblks is the total handed
+ * out and not given back, so uordblks climbing alongside the native residue is retention -
+ * a leak with an owner to find - while a flat uordblks under a growing arena or hblkhd is
+ * the allocator holding free space it has not returned to the kernel, which is
+ * fragmentation or trim policy and not a leak at all. uordblks + fordblks should stay near
+ * arena; where it does not, suspect the wrap before believing the number. All four are -1
+ * on a libc that cannot answer, never absent, because a column that disappears halfway
+ * through a series moves every column after it.
+ *
+ * Beside them, from malloc_info() rather than mallinfo(): mallocArenaCount,
+ * mallocSystemCurrent, mallocTotalRest and mallocTotalMmap, which are the same books added
+ * up across EVERY arena rather than the main one. mallinfo on an old glibc - the
+ * television's is 2.12 - reports the main arena only, and the image decode pool allocates
+ * from thread arenas it would therefore never see. Having both on one line settles that on
+ * the device instead of by argument: mallocSystemCurrent much larger than mallocArena, with
+ * mallocArenaCount above 1, means only these columns can see the pool's memory. The XML
+ * malloc_info actually produces is dumped as a `[mallocinfo]` block once every sixty
+ * samples - a separate prefix, so no parser can mistake it for a sample.
+ *
+ * And then the image loader's own stage counters - imgReqStarted, imgReqFinished,
+ * imgDecodeQueued, imgDecodeDone, imgEventPosted, imgEventRun, imgCacheEntries,
+ * imgCacheBytes - which say something the byte totals above cannot: whether a rise is
+ * memory RETAINED or memory merely QUEUED. They are in pairs, each bracketing one object's
+ * lifetime, so a growing difference names the stage that is falling behind.
+ * platform/ImageStageCounters.h carries the table of what each divergence means.
+ *
  * Deliberately Qt-free and in react_webos_platform rather than the Qt layer, for JsLog.h's
  * reason: a compat build compiles the Qt layer twice and seals the halves, so state kept
  * over there would be two copies with one file between them. The sequence counter and the

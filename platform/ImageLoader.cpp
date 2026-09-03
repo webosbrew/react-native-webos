@@ -1,6 +1,7 @@
 #include "ImageLoader.h"
 
 #include "AsciiText.h"
+#include "ImageStageCounters.h"
 
 #include "QtEventLoop.h"
 
@@ -76,6 +77,13 @@ public:
             image.load(source_);
         }
         done_(image);
+        // AFTER done_, not before: done_ is what posts the delivery event, so the task is
+        // only finished once it has returned. imgEventPosted therefore leads imgDecodeDone
+        // by at most one per task, which is noise against a deficit that is a finding.
+        //
+        // imgDecodeQueued minus this is DecodeTasks queued on or running in the pool, each
+        // holding its whole compressed payload - a growing difference is decode backlog.
+        countImageStage(imgDecodeDone);
     }
 
 private:
@@ -147,6 +155,13 @@ void ImageLoader::remember(const QString &key, const QImage &image) {
             cache_.erase(found);
         }
     }
+
+    // After the eviction, so the pair published is what the cache holds now rather than
+    // what it held for the instant it was over budget. This is the only place either
+    // changes. A gauge and not a counter: imgCacheBytes should climb to the budget above
+    // and then sit there, and it is the ONE number here that is expected to be large.
+    setImageStage(imgCacheEntries, static_cast<long long>(cache_.size()));
+    setImageStage(imgCacheBytes, cachedBytes_);
 }
 
 void ImageLoader::deliver(const QString &key, const QImage &image, QPointer<QObject> owner,
@@ -167,6 +182,13 @@ void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QBy
             [this, key, uri, owner, callback](QImage image) {
                 // Back to the main thread: everything below this point touches the item
                 // tree, and the scene graph is not to be poked from a pool thread.
+                //
+                // Counted BEFORE the post, because the main thread may run the event before
+                // postEvent returns and imgEventRun must never be able to overtake
+                // imgEventPosted - a negative difference would read as a delivery running
+                // twice. The difference is events queued and not yet run, and each one pins
+                // a DECODED image: this is the pair that costs megabytes when it grows.
+                countImageStage(imgEventPosted);
                 QCoreApplication::postEvent(
                         this, new RunnableEvent([this, key, uri, image, owner, callback]() {
                             if (image.isNull()) {
@@ -176,6 +198,9 @@ void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QBy
                             deliver(key, image, owner, callback);
                         }));
             });
+    // Before start(), for the reason the post above gives: a pool thread can finish the
+    // task before start() returns, and imgDecodeDone must not be able to overtake it.
+    countImageStage(imgDecodeQueued);
     QThreadPool::globalInstance()->start(task);
 }
 
@@ -240,6 +265,11 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
             request.method.isEmpty() ? QByteArray("GET") : asciiUpper(request.method.toUtf8());
     QNetworkReply *reply = network_->sendCustomRequest(networkRequest, verb, body);
     body->setParent(reply);
+    // One reply in flight from here until its finished lambda below. Nothing de-duplicates
+    // and nothing aborts on unmount, so this is issued at MOUNT rate while the far end
+    // moves at the server's rate; the difference between the two counters is how many
+    // replies (and their buffered bodies) that has left outstanding.
+    countImageStage(imgReqStarted);
 
     if (progress) {
         // onProgress. Emitted from the reply's own thread, which is this one, so there is
@@ -256,6 +286,11 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
 
     QObject::connect(reply, &QNetworkReply::finished, this,
                      [this, uri, key, reply, watched, callback]() {
+                         // The far end of imgReqStarted, on every path out of the reply -
+                         // error as well as success - because the reply is done with either
+                         // way and a pair that counted only successes would report an
+                         // unrecoverable backlog every time a server refused.
+                         countImageStage(imgReqFinished);
                          const QByteArray data = reply->readAll();
                          if (reply->error() != QNetworkReply::NoError) {
                              fprintf(stderr, "[image] %s: %s\n", qPrintable(uri),
@@ -270,6 +305,9 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
 
 bool ImageLoader::event(QEvent *event) {
     if (event->type() == RunnableEvent::type()) {
+        // The far end of imgEventPosted: this object is posted to from decodeInBackground
+        // and from nowhere else, so the two count the same events.
+        countImageStage(imgEventRun);
         static_cast<RunnableEvent *>(event)->run();
         return true;
     }

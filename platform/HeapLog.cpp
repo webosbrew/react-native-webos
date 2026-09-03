@@ -1,5 +1,6 @@
 #include "HeapLog.h"
 
+#include "ImageStageCounters.h"
 #include "JSRuntimeFactory.h"
 #include "Startup.h"
 
@@ -8,6 +9,24 @@
 
 #include <sys/stat.h>
 #include <unistd.h>
+
+// mallinfo/mallinfo2 live here, and only glibc has them. mallinfo2 is glibc >= 2.33; the
+// webOS NDK's is 2.12, so the television compiles the older one. __GLIBC_PREREQ itself
+// comes from glibc's features.h, hence the second half of the guard - a libc that is not
+// glibc must not be asked whether it is a new enough glibc.
+#if defined(__GLIBC__)
+#include <malloc.h>
+#if defined(__GLIBC_PREREQ) && __GLIBC_PREREQ(2, 33)
+#define RN_WEBOS_HAVE_MALLINFO2 1
+#endif
+// malloc_info(0, FILE*) is glibc >= 2.10 and dumps EVERY arena as XML, which is the whole
+// reason it is here: mallinfo on an old glibc answers for the main arena only, and the
+// image decode pool allocates from thread arenas that are therefore invisible to it. The
+// television's 2.12 has it. See mallocInfoDocument below.
+#if defined(__GLIBC_PREREQ) && __GLIBC_PREREQ(2, 10)
+#define RN_WEBOS_HAVE_MALLOC_INFO 1
+#endif
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -134,6 +153,216 @@ long procStatusKb(const char *field) {
     }
     std::fclose(status);
     return value;
+}
+
+// What the C ALLOCATOR thinks it is holding, in bytes, or -1 for every field where the
+// libc does not offer the question.
+//
+// vmRssKb minus heapSize - the native residue this whole file exists to expose - says that
+// something outside Hermes is holding pages. It cannot say WHOSE they are, and the two
+// answers want opposite fixes:
+//
+//   uordblks rising with the residue      the program asked for those bytes and has not
+//                                         given them back: RETENTION, a leak to be found
+//   uordblks flat, arena or hblkhd rising the program's live total is unchanged and the
+//                                         allocator is sitting on free space it has not
+//                                         returned to the kernel: FRAGMENTATION or trim
+//                                         policy, and not a leak at all
+//
+// fordblks is the free half of the same books, so uordblks + fordblks should stay close to
+// arena; a series where it does not is a sign the numbers wrapped (below) rather than a
+// discovery.
+//
+// THE WRAP. mallinfo2 reports size_t and is exact. Plain mallinfo's fields are `int`, so
+// every one of them wraps past 2 GB and a very large arena reads as a negative number or a
+// small positive one. A webOS television is 32-bit with well under 2 GB to give a single
+// process, so the old struct is believable there - but a value near 2^31 on that path
+// should be read as suspect rather than as a finding. Both are widened to int64_t on the
+// way out so the log's columns do not change type with the build.
+struct MallocAccounting {
+    long long arena = -1;     // bytes obtained from the system by brk, across normal arenas
+    long long uordblks = -1;  // bytes in use by the program
+    long long fordblks = -1;  // bytes free inside those arenas
+    long long hblkhd = -1;    // bytes in mmap'ed regions, which are outside arena entirely
+};
+
+// COST, and why this is called from exactly one place: mallinfo takes the arena locks and
+// walks the bin structure of every arena, which is not free and briefly blocks every other
+// thread that wants to allocate. At the sampler's rate - at most a few times a second -
+// that is irrelevant. It would not be on an allocation path, so this must not be called
+// from one: the sampler is its only caller and should stay so.
+MallocAccounting mallocAccounting() {
+    MallocAccounting accounting;
+#if defined(__GLIBC__)
+#if defined(RN_WEBOS_HAVE_MALLINFO2)
+    const struct mallinfo2 info = mallinfo2();  // size_t fields, exact
+#else
+    const struct mallinfo info = mallinfo();  // int fields - see THE WRAP above
+#endif
+    accounting.arena = static_cast<long long>(info.arena);
+    accounting.uordblks = static_cast<long long>(info.uordblks);
+    accounting.fordblks = static_cast<long long>(info.fordblks);
+    accounting.hblkhd = static_cast<long long>(info.hblkhd);
+#endif
+    // Anything that is not glibc leaves all four at -1, the same way procStatusKb reports a
+    // field the kernel does not have. The keys are emitted either way - see sampleHeap -
+    // because a column that vanishes mid-series breaks a parser in a way nobody notices
+    // until the plot is already wrong.
+    return accounting;
+}
+
+// WHAT mallinfo MAY NOT BE TELLING US, and how to find out on the device rather than by
+// reading a changelog.
+//
+// glibc serves threads from separate ARENAS - the main one grown with brk, the rest
+// mmap'ed, one per contending thread up to eight times the core count. The image decode
+// pool is exactly such a set of threads, so a decode backlog holding compressed payloads
+// and decoded QImages would allocate largely OUTSIDE the main arena. On older glibc,
+// mallinfo() reports the MAIN ARENA ONLY: the loop over `ar_ptr` that adds the others up
+// arrived later, and the television's libc is 2.12. If that is what it does there, every
+// malloc* figure on this line is blind to precisely the memory being hunted, and would sit
+// reassuringly flat while a hundred megabytes accumulated a thread away.
+//
+// That is a claim about one device's libc, and it is settled by MEASURING it: malloc_info
+// walks every arena on every glibc that has it, so mallocSystemCurrent (its aggregate) next
+// to mallocArena (mallinfo's) on the same line says, on the actual set, whether the two
+// agree. Equal-ish with one arena means mallinfo is fine and nothing here matters; a
+// systemCurrent several times the arena, with mallocArenaCount > 1, means mallinfo is
+// main-arena-only on that libc and only these columns can see the pool's memory.
+struct MallocArenaTotals {
+    long long arenas = -1;         // <heap nr="..."> elements: how many arenas exist
+    long long systemCurrent = -1;  // aggregate <system type="current">, bytes from the kernel
+    long long totalRest = -1;      // aggregate <total type="rest">, bytes free in all bins
+    long long totalMmap = -1;      // aggregate <total type="mmap">, bytes in mmap'ed chunks
+};
+
+// The XML, or an empty string on a libc that cannot produce it. open_memstream rather than
+// a temporary file: this runs once a second on a television whose /tmp is RAM, and a file
+// there would add to the number being measured - the same argument heapDir exists for.
+std::string mallocInfoDocument() {
+#if defined(RN_WEBOS_HAVE_MALLOC_INFO)
+    char *buffer = nullptr;
+    size_t size = 0;
+    FILE *stream = open_memstream(&buffer, &size);
+    if (stream == nullptr) {
+        return std::string();
+    }
+    // Qualified, because sampleHeap has a local called malloc_info and this file would
+    // otherwise compile differently depending on where the call sits.
+    ::malloc_info(0, stream);
+    std::fclose(stream);  // required before `buffer` and `size` are valid
+    std::string xml(buffer == nullptr ? "" : buffer, buffer == nullptr ? 0 : size);
+    std::free(buffer);
+    return xml;
+#else
+    return std::string();
+#endif
+}
+
+// The number in `attribute` at or after `from`, or -1. Deliberately a text scan and not a
+// parser: this is glibc's own fixed output, it is a few kilobytes, and pulling in an XML
+// parser to read four integers out of it would be the larger cost by far.
+long long numberAfter(const std::string &xml, size_t from, const char *attribute) {
+    const size_t at = xml.find(attribute, from);
+    if (at == std::string::npos) {
+        return -1;
+    }
+    return std::strtoll(xml.c_str() + at + std::strlen(attribute), nullptr, 10);
+}
+
+// The LAST occurrence of an element, which is how the aggregates are found: malloc_info
+// prints one block per arena and then repeats the same element names once more, outside
+// every <heap>, for the whole process. The final <system type="current"> is therefore the
+// total and the ones before it are per-arena.
+long long lastElementNumber(const std::string &xml, const char *element,
+                            const char *attribute) {
+    const size_t at = xml.rfind(element);
+    if (at == std::string::npos) {
+        return -1;
+    }
+    return numberAfter(xml, at, attribute);
+}
+
+MallocArenaTotals parseMallocInfo(const std::string &xml) {
+    MallocArenaTotals totals;
+    if (xml.empty()) {
+        return totals;  // all -1, like mallocAccounting on a libc that cannot answer
+    }
+    long long arenas = 0;
+    for (size_t at = xml.find("<heap nr="); at != std::string::npos;
+         at = xml.find("<heap nr=", at + 1)) {
+        ++arenas;
+    }
+    totals.arenas = arenas;
+    totals.systemCurrent = lastElementNumber(xml, "<system type=\"current\"", "size=\"");
+    totals.totalRest = lastElementNumber(xml, "<total type=\"rest\"", "size=\"");
+    totals.totalMmap = lastElementNumber(xml, "<total type=\"mmap\"", "size=\"");
+    return totals;
+}
+
+// One XML dump every this many samples. At the usual one sample a second that is once a
+// minute, which is the rate this is for: the four parsed figures are on EVERY sample line
+// and answer the question above on their own, while the document itself is only wanted
+// occasionally, to see the per-arena split and the bin histogram behind them.
+//
+// Not every sample, because it is bulky and the log rotates at 512 KB keeping one
+// generation - a dump a second would push the samples it exists to explain out of the file.
+constexpr int kMallocInfoEverySamples = 60;
+
+// The document, every line prefixed so one grep finds it and no line of it can be mistaken
+// for a sample. `[mallocinfo]` and not `[heap] ...`, because tools/heap-analyse/analyse.py
+// treats every `[heap]` line carrying a seq= as a sample to parse, and this block carries a
+// seq= on purpose - to say which sample it belongs beside.
+//
+// The per-bin <size .../> and <unsorted .../> entries are dropped: they are the bulk of the
+// document, they are a histogram nothing here reads, and the count of what was dropped is
+// on the header line so their absence is stated rather than silent. Everything structural -
+// the heaps, the totals, the system and aspace figures - is kept verbatim.
+void writeMallocInfo(const std::string &xml, int sequence, double ms,
+                     const MallocArenaTotals &totals) {
+    if (xml.empty()) {
+        return;
+    }
+    std::string block;
+    block.reserve(xml.size() + 512);
+    char header[224];
+    long long elided = 0;
+    std::string body;
+    size_t at = 0;
+    while (at < xml.size()) {
+        size_t end = xml.find('\n', at);
+        if (end == std::string::npos) {
+            end = xml.size();
+        }
+        const std::string entry = xml.substr(at, end - at);
+        at = end + 1;
+        if (entry.empty()) {
+            continue;
+        }
+        // The bin entries are indented by two spaces inside <sizes>, so the comparison
+        // starts past the indent. "<size " with the space, not "<sizes>": the wrapper stays
+        // so the block is still well-formed XML and can be handed to anything that reads it.
+        const size_t text = entry.find_first_not_of(" \t");
+        if (text != std::string::npos &&
+            (entry.compare(text, 6, "<size ") == 0 ||
+             entry.compare(text, 10, "<unsorted ") == 0)) {
+            ++elided;
+            continue;
+        }
+        body += "[mallocinfo] ";
+        body += entry;
+        body += '\n';
+    }
+    std::snprintf(header, sizeof(header),
+                  "[mallocinfo] seq=%d ms=%.0f arenas=%lld systemCurrent=%lld"
+                  " totalRest=%lld totalMmap=%lld elidedSizeLines=%lld\n",
+                  sequence, ms, totals.arenas, totals.systemCurrent, totals.totalRest,
+                  totals.totalMmap, elided);
+    block += header;
+    block += body;
+    // One write for the whole block, for the reason the sample line is one write: stderr is
+    // shared with glog and with every console.log the app makes.
+    std::fwrite(block.data(), 1, block.size(), stderr);
 }
 
 // Sample number. Not a collection count: one collectGarbage on this Hades increments
@@ -464,9 +693,51 @@ void sampleHeap(jsi::Runtime &runtime, const char *cause) {
     // And the kernel's side of the same instant. VmRSS is what every earlier measurement in
     // this port reported; VmData is where the Hermes segments show up, moving in 4 MB steps
     // roughly 1:1 with RSS; VmSwap says whether a fall in RSS was a release or a page-out.
-    std::snprintf(field, sizeof(field), " vmRssKb=%ld vmDataKb=%ld vmSwapKb=%ld\n",
+    std::snprintf(field, sizeof(field), " vmRssKb=%ld vmDataKb=%ld vmSwapKb=%ld",
                   procStatusKb("VmRSS"), procStatusKb("VmData"), procStatusKb("VmSwap"));
     line += field;
+
+    // And the allocator's own books for that same instant, which is what tells a retained
+    // byte from a merely un-returned one. See mallocAccounting above for the reading and
+    // for why it is called here and nowhere else. Its own buffer because four 64-bit
+    // decimals with their keys do not fit in `field`.
+    const MallocAccounting malloc_info = mallocAccounting();
+    char mallocFields[192];
+    std::snprintf(mallocFields, sizeof(mallocFields),
+                  " mallocArena=%lld mallocUordblks=%lld mallocFordblks=%lld"
+                  " mallocHblkhd=%lld",
+                  malloc_info.arena, malloc_info.uordblks, malloc_info.fordblks,
+                  malloc_info.hblkhd);
+    line += mallocFields;
+
+    // And the same books read the OTHER way, across every arena rather than the main one.
+    // On every sample rather than only on the dump, because the comparison against
+    // mallocArena above is only worth anything if both are from the same instant - and
+    // because a column that appears once a minute is not a column. See MallocArenaTotals.
+    const std::string mallocInfoXml = mallocInfoDocument();
+    const MallocArenaTotals arenaTotals = parseMallocInfo(mallocInfoXml);
+    char arenaFields[192];
+    std::snprintf(arenaFields, sizeof(arenaFields),
+                  " mallocArenaCount=%lld mallocSystemCurrent=%lld mallocTotalRest=%lld"
+                  " mallocTotalMmap=%lld",
+                  arenaTotals.arenas, arenaTotals.systemCurrent, arenaTotals.totalRest,
+                  arenaTotals.totalMmap);
+    line += arenaFields;
+
+    // The image loader's stages, in pairs. Which stage a difference opens up in is the
+    // whole reading - see platform/ImageStageCounters.h for the table, and
+    // tools/heap-analyse/analyse.py for the verdict it produces. Eight relaxed loads, so
+    // this costs about as much as the snprintf that formats them.
+    const ImageStageCounts images = imageStageCounts();
+    char imageFields[320];
+    std::snprintf(imageFields, sizeof(imageFields),
+                  " imgReqStarted=%lld imgReqFinished=%lld imgDecodeQueued=%lld"
+                  " imgDecodeDone=%lld imgEventPosted=%lld imgEventRun=%lld"
+                  " imgCacheEntries=%lld imgCacheBytes=%lld\n",
+                  images.reqStarted, images.reqFinished, images.decodeQueued,
+                  images.decodeDone, images.eventPosted, images.eventRun,
+                  images.cacheEntries, images.cacheBytes);
+    line += imageFields;
 
     // One fwrite of one assembled line, rather than a dozen fprintfs. stderr is unbuffered
     // in this process - app/main.cpp sets _IONBF - and on a television it is a file on
@@ -474,6 +745,12 @@ void sampleHeap(jsi::Runtime &runtime, const char *cause) {
     // by parts could be interleaved with another writer's output and arrive as two half
     // lines that no parser can put back together.
     std::fwrite(line.data(), 1, line.size(), stderr);
+
+    // And, occasionally, the document those four aggregates were read out of - after the
+    // sample, so the sample line is still the first thing under a given seq.
+    if (sequence % kMallocInfoEverySamples == 1) {
+        writeMallocInfo(mallocInfoXml, sequence, millisecondsSinceStart(), arenaTotals);
+    }
 }
 
 void collectOnSignal(jsi::Runtime &runtime, const char *cause) {
