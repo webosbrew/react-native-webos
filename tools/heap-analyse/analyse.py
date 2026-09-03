@@ -313,8 +313,11 @@ STAGE_PAIRS = [
      "events queued on the main thread, each pinning a DECODED image"),
 ]
 
+# imgReqDeduped and imgReqAborted are #46's two standalone tallies - de-dup and
+# cancellation - not part of a pair, so they are not in STAGE_PAIRS above; they still
+# belong in the reported counts alongside the pairs and the cache gauge.
 STAGE_COUNTERS = [name for pair in STAGE_PAIRS for name in pair[1:3]] \
-    + ["imgCacheEntries"]
+    + ["imgCacheEntries", "imgReqDeduped", "imgReqAborted"]
 
 # Counts, not bytes. Reported as they are: dividing a request total by 1024*1024
 # would produce a number in units of nothing.

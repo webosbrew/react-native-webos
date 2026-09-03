@@ -11,6 +11,8 @@ std::atomic<long long> imgDecodeQueued{0};
 std::atomic<long long> imgDecodeDone{0};
 std::atomic<long long> imgEventPosted{0};
 std::atomic<long long> imgEventRun{0};
+std::atomic<long long> imgReqDeduped{0};
+std::atomic<long long> imgReqAborted{0};
 std::atomic<long long> imgCacheEntries{0};
 std::atomic<long long> imgCacheBytes{0};
 
@@ -23,6 +25,8 @@ ImageStageCounts imageStageCounts() {
     counts.decodeDone = imgDecodeDone.load(std::memory_order_relaxed);
     counts.eventPosted = imgEventPosted.load(std::memory_order_relaxed);
     counts.eventRun = imgEventRun.load(std::memory_order_relaxed);
+    counts.reqDeduped = imgReqDeduped.load(std::memory_order_relaxed);
+    counts.reqAborted = imgReqAborted.load(std::memory_order_relaxed);
     counts.cacheEntries = imgCacheEntries.load(std::memory_order_relaxed);
     counts.cacheBytes = imgCacheBytes.load(std::memory_order_relaxed);
     return counts;

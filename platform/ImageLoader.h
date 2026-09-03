@@ -17,6 +17,7 @@
  */
 #pragma once
 
+#include <QtCore/QMetaObject>
 #include <QtCore/QObject>
 #include <QtCore/QPointer>
 #include <QtCore/QString>
@@ -29,6 +30,7 @@
 #include <vector>
 
 class QNetworkAccessManager;
+class QNetworkReply;
 
 namespace facebook::react::webos {
 
@@ -113,20 +115,68 @@ private:
         bool guarded_;
     };
 
+    // One request in flight (or one decode in flight after its fetch completed - see
+    // Flight below) and everyone waiting on it. #46: eight <Image> tiles on one url used
+    // to make eight fetches; now the second through eighth find this and join it.
+    struct Waiter {
+        quint64 id{0};
+        // {nullptr} rather than left without an initializer: Recipient's only constructor
+        // is the explicit single-argument one (by design - see Recipient above), so a
+        // bare `Waiter waiter;` in addWaiter needs this to default-construct at all. It is
+        // overwritten immediately after with the real owner, so the transient value here
+        // is never observed.
+        Recipient recipient{nullptr};
+        Callback callback;
+        ProgressCallback progress;
+        // Fires when `recipient`'s owner is destroyed - QPointer alone is passive and
+        // would not be re-checked until delivery, which is too late to abort a network
+        // fetch nobody wants any more. Invalid (default-constructed) when there was no
+        // owner to watch.
+        QMetaObject::Connection diedConnection;
+    };
+
+    // Everyone waiting on one key, plus the reply to abort if the last of them stops
+    // waiting. `reply` is only ever non-null during the network phase; it is cleared once
+    // the transfer finishes (successfully or not) so a waiter dying mid-decode does not
+    // reach for a reply that has already called deleteLater().
+    struct Flight {
+        std::vector<Waiter> waiters;
+        QNetworkReply *reply = nullptr;
+    };
+
     // `key` is ImageRequest::cacheKey(); `source` is the uri, which is what a decode from
     // disk actually opens. They are the same string for every request that carries nothing
     // but a uri.
     void deliver(const QString &key, const QImage &image, const Recipient &recipient,
                  const Callback &callback);
-    void decodeInBackground(const QString &key, const QString &uri, QByteArray data,
-                            Recipient recipient, Callback callback);
+    void finishFlight(const QString &key, const QImage &image);
+    void decodeInBackground(const QString &key, const QString &uri, QByteArray data);
     void remember(const QString &key, const QImage &image);
+
+    // Adds one waiter to inFlight_[key], watching `owner` if there is one. Returns the
+    // waiter's id (needed by callers that must distinguish "just created the Flight" from
+    // "joined an existing one" only by having checked inFlight_.find() themselves first -
+    // this call always inserts).
+    quint64 addWaiter(const QString &key, QObject *owner, Callback callback,
+                      ProgressCallback progress);
+
+    // `owner` for the waiter identified by (key, waiterId) has been destroyed. Removes it;
+    // if that was the last waiter on a request still on the network, aborts the reply -
+    // nobody is left to receive it, so nothing is served that every view already unmounted
+    // for. A waiter dying mid-decode cannot be recalled the same way (there is no handle
+    // to a running QThreadPool task, and cancelling QRunnables mid-flight is not something
+    // Qt offers), so the decode is left to finish; remember() still caches the result via
+    // finishFlight's empty-waiters path, so the next request for the same key is a hit.
+    void onWaiterDied(const QString &key, quint64 waiterId);
 
     // Small and bounded: artwork on a television is large, and an unbounded cache on a
     // device with a few hundred megabytes free is a leak with a nicer name.
     std::unordered_map<QString, QImage> cache_;
     std::list<QString> order_;
     qint64 cachedBytes_{0};
+
+    std::unordered_map<QString, Flight> inFlight_;
+    quint64 nextWaiterId_{0};
 
     std::unique_ptr<QNetworkAccessManager> network_;
 };

@@ -49,6 +49,20 @@
  * deliver() rather than what is queued in front of it. tools/heap-analyse/analyse.py reads
  * exactly this and prints the verdict.
  *
+ * TWO MORE, added when #46 (the backlog case above, made concrete: no in-flight dedup and
+ * no abort on unmount) was fixed. Neither is part of a pair - each is a tally of one kind
+ * of event, not a stage two objects pass through - so they are reported alongside the
+ * pairs rather than folded into one.
+ *
+ *   imgReqDeduped   load() found an existing Flight for the key and joined it instead of
+ *                   calling sendCustomRequest. Rising roughly in step with (mounts minus
+ *                   imgReqStarted) is the de-dup half of #46 working: most mounts on a
+ *                   shared url are contributing a waiter, not a request.
+ *   imgReqAborted   onWaiterDied found the waiter list it emptied was the last thing
+ *                   holding a reply open, and called QNetworkReply::abort(). Rising is the
+ *                   cancellation half: a fetch nobody is left to receive is being stopped
+ *                   rather than run to completion for an empty waiter list.
+ *
  * The last two are not a pair but a GAUGE: what the bounded decode cache holds right now.
  * imgCacheBytes sitting at its 48 MB budget with imgCacheEntries bounded is the cache
  * working as designed and is not the finding; either of them climbing past the budget is.
@@ -87,6 +101,10 @@ extern std::atomic<long long> imgDecodeDone;    // that task's run() body return
 extern std::atomic<long long> imgEventPosted;   // RunnableEvent posted to the main thread
 extern std::atomic<long long> imgEventRun;      // that event dispatched by ImageLoader::event
 
+// Not a pair - see TWO MORE above. Each is its own tally.
+extern std::atomic<long long> imgReqDeduped;    // load() found an existing Flight and joined it
+extern std::atomic<long long> imgReqAborted;    // onWaiterDied called reply->abort()
+
 // Gauges, not counters: the size of the decode cache right now. Written by remember(),
 // which is the only thing that changes either, and only ever from the main thread.
 extern std::atomic<long long> imgCacheEntries;
@@ -111,6 +129,8 @@ struct ImageStageCounts {
     long long decodeDone;
     long long eventPosted;
     long long eventRun;
+    long long reqDeduped;
+    long long reqAborted;
     long long cacheEntries;
     long long cacheBytes;
 };

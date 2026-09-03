@@ -508,12 +508,15 @@ jsi::Value ImageLoaderModule::queryCache(jsi::Runtime &runtime,
 }
 
 void ImageLoaderModule::abortRequest(jsi::Runtime & /*runtime*/, double /*requestId*/) {
-    // Nothing, and knowingly so. prefetchImage hands JavaScript a request id it never
-    // generated - the argument is ignored there too - and ImageLoader has no way to cancel
-    // an in-flight fetch or decode, so there is no request here to find and no reply to
-    // abort. Real cancellation is issue #46; until then this accepts the call and returns,
-    // which is what it has always done. Left as a comment rather than an empty body so the
-    // next reader does not take silence for success.
+    // Nothing, and knowingly so - but for a narrower reason than before. Unmount-driven
+    // cancellation now exists: a view's fetch is aborted automatically when the last thing
+    // waiting on it goes away (ImageLoader::onWaiterDied, platform/ImageLoader.cpp). What
+    // is still missing is cancellation BY REQUEST ID from JavaScript - this method is a
+    // no-op because prefetchImage never generates a real id for JS to hand back here (the
+    // argument is ignored there too), so there is no id-keyed way to find a specific
+    // request and cancel just it. That would need request ids threaded through
+    // ImageLoader, which is a separate, larger change. Left as a comment rather than an
+    // empty body so the next reader does not take silence for success.
 }
 
 DevMenu::DevMenu(std::shared_ptr<CallInvoker> jsInvoker, Reloader reload)

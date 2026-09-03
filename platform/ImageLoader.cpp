@@ -16,6 +16,7 @@
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
 
+#include <algorithm>
 #include <cstdio>
 
 // QRunnable's destructor, and with it QRunnable's vtable and typeinfo, used to be defined
@@ -182,11 +183,68 @@ void ImageLoader::deliver(const QString &key, const QImage &image, const Recipie
     callback(image);
 }
 
-void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QByteArray data,
-                                     Recipient recipient, Callback callback) {
+void ImageLoader::finishFlight(const QString &key, const QImage &image) {
+    auto it = inFlight_.find(key);
+    std::vector<Waiter> waiters;
+    if (it != inFlight_.end()) {
+        waiters = std::move(it->second.waiters);
+        inFlight_.erase(it);
+    }
+    if (waiters.empty()) {
+        // Every waiter died before this arrived, or (should not happen) there was never
+        // an entry. Either way, remember() still runs, so the next request for this key
+        // is a cache hit instead of a repeat of the work just done.
+        remember(key, image);
+        return;
+    }
+    for (auto &waiter : waiters) {
+        QObject::disconnect(waiter.diedConnection);
+        deliver(key, image, waiter.recipient, waiter.callback);
+    }
+}
+
+quint64 ImageLoader::addWaiter(const QString &key, QObject *owner, Callback callback,
+                               ProgressCallback progress) {
+    Waiter waiter;
+    waiter.id = ++nextWaiterId_;
+    waiter.recipient = Recipient(owner);
+    waiter.callback = std::move(callback);
+    waiter.progress = std::move(progress);
+    const quint64 id = waiter.id;
+    if (owner != nullptr) {
+        waiter.diedConnection = QObject::connect(owner, &QObject::destroyed, this,
+                                                  [this, key, id]() { onWaiterDied(key, id); });
+    }
+    inFlight_[key].waiters.push_back(std::move(waiter));
+    return id;
+}
+
+void ImageLoader::onWaiterDied(const QString &key, quint64 waiterId) {
+    auto it = inFlight_.find(key);
+    if (it == inFlight_.end()) {
+        return;  // already finished and erased; this is a stale echo of that.
+    }
+    auto &waiters = it->second.waiters;
+    auto found = std::find_if(waiters.begin(), waiters.end(),
+                              [waiterId](const Waiter &w) { return w.id == waiterId; });
+    if (found == waiters.end()) {
+        return;  // a newer Flight reused this key's map entry; not this one.
+    }
+    waiters.erase(found);
+    if (waiters.empty() && it->second.reply != nullptr) {
+        // Nobody is left to receive this - the other half of #46. finished() still fires
+        // (Qt completes an aborted reply's lifecycle the same way as any other), and that
+        // is what actually erases this entry; this just stops the transfer continuing for
+        // nobody.
+        countImageStage(imgReqAborted);
+        it->second.reply->abort();
+    }
+}
+
+void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QByteArray data) {
     auto *task = new DecodeTask(
             data.isEmpty() ? localPathFor(uri) : QString(), std::move(data),
-            [this, key, uri, recipient, callback](QImage image) {
+            [this, key, uri](QImage image) {
                 // Back to the main thread: everything below this point touches the item
                 // tree, and the scene graph is not to be poked from a pool thread.
                 //
@@ -197,12 +255,12 @@ void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QBy
                 // a DECODED image: this is the pair that costs megabytes when it grows.
                 countImageStage(imgEventPosted);
                 QCoreApplication::postEvent(
-                        this, new RunnableEvent([this, key, uri, image, recipient, callback]() {
+                        this, new RunnableEvent([this, key, uri, image]() {
                             if (image.isNull()) {
                                 fprintf(stderr, "[image] could not decode %s\n",
                                         qPrintable(uri));
                             }
-                            deliver(key, image, recipient, callback);
+                            finishFlight(key, image);
                         }));
             });
     // Before start(), for the reason the post above gives: a pool thread can finish the
@@ -234,24 +292,30 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
         return;
     }
 
-    // Built here, while `owner` still says whether one was passed. Everything downstream
-    // sees only this, because by the time the pixels arrive a raw QPointer can no longer
-    // answer the question that matters.
-    const Recipient recipient(owner);
+    // #46: a second call for a key already being fetched joins the first instead of
+    // starting a fetch of its own - eight <Image> tiles on one url used to make eight
+    // requests; now they make one.
+    const bool joining = inFlight_.find(key) != inFlight_.end();
+    if (joining) {
+        countImageStage(imgReqDeduped);
+    }
+    addWaiter(key, owner, std::move(callback), std::move(progress));
+    if (joining) {
+        return;
+    }
 
     if (uri.startsWith(QLatin1String("data:"))) {
         const int comma = uri.indexOf(QLatin1Char(','));
         if (comma < 0) {
-            callback(QImage());
+            finishFlight(key, QImage());
             return;
         }
-        decodeInBackground(key, uri, QByteArray::fromBase64(uri.mid(comma + 1).toLatin1()),
-                           recipient, std::move(callback));
+        decodeInBackground(key, uri, QByteArray::fromBase64(uri.mid(comma + 1).toLatin1()));
         return;
     }
 
     if (!isRemote(uri)) {
-        decodeInBackground(key, uri, {}, recipient, std::move(callback));
+        decodeInBackground(key, uri, {});
         return;
     }
 
@@ -275,42 +339,54 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
             request.method.isEmpty() ? QByteArray("GET") : asciiUpper(request.method.toUtf8());
     QNetworkReply *reply = network_->sendCustomRequest(networkRequest, verb, body);
     body->setParent(reply);
-    // One reply in flight from here until its finished lambda below. Nothing de-duplicates
-    // and nothing aborts on unmount, so this is issued at MOUNT rate while the far end
-    // moves at the server's rate; the difference between the two counters is how many
-    // replies (and their buffered bodies) that has left outstanding.
+    inFlight_[key].reply = reply;
+    // One reply in flight from here until its finished lambda below. #46's dedup means
+    // this is now issued once per KEY rather than once per mount; imgReqDeduped is the
+    // mounts that did NOT add to this. imgReqAborted (via onWaiterDied) is the other half:
+    // a reply nobody is left to receive gets cancelled rather than left to run to a
+    // callback that would just be dropped.
     countImageStage(imgReqStarted);
 
-    if (progress) {
-        // onProgress. Emitted from the reply's own thread, which is this one, so there is
-        // nothing to hop - but the view may still be unmounted mid-transfer, hence the
-        // same Recipient guard the delivery uses.
-        QObject::connect(reply, &QNetworkReply::downloadProgress, this,
-                         [recipient, progress](qint64 loaded, qint64 total) {
-                             if (!recipient.alive()) {
-                                 return;
-                             }
-                             progress(loaded, total);
-                         });
-    }
-
-    QObject::connect(reply, &QNetworkReply::finished, this,
-                     [this, uri, key, reply, recipient, callback]() {
-                         // The far end of imgReqStarted, on every path out of the reply -
-                         // error as well as success - because the reply is done with either
-                         // way and a pair that counted only successes would report an
-                         // unrecoverable backlog every time a server refused.
-                         countImageStage(imgReqFinished);
-                         const QByteArray data = reply->readAll();
-                         if (reply->error() != QNetworkReply::NoError) {
-                             fprintf(stderr, "[image] %s: %s\n", qPrintable(uri),
-                                     qPrintable(reply->errorString()));
-                             deliver(key, QImage(), recipient, callback);
-                         } else {
-                             decodeInBackground(key, uri, data, recipient, callback);
+    // Fans out to every current waiter, not just the one that started the fetch - a tile
+    // that joined mid-transfer still wants to know how far it has got.
+    QObject::connect(reply, &QNetworkReply::downloadProgress, this,
+                     [this, key](qint64 loaded, qint64 total) {
+                         auto it = inFlight_.find(key);
+                         if (it == inFlight_.end()) {
+                             return;
                          }
-                         reply->deleteLater();
+                         for (auto &waiter : it->second.waiters) {
+                             if (waiter.recipient.alive() && waiter.progress) {
+                                 waiter.progress(loaded, total);
+                             }
+                         }
                      });
+
+    QObject::connect(reply, &QNetworkReply::finished, this, [this, uri, key, reply]() {
+        // The far end of imgReqStarted, on every path out of the reply - error as well as
+        // success - because the reply is done with either way and a pair that counted only
+        // successes would report an unrecoverable backlog every time a server refused.
+        countImageStage(imgReqFinished);
+        const QByteArray data = reply->readAll();
+        const bool ok = reply->error() == QNetworkReply::NoError;
+        if (!ok) {
+            fprintf(stderr, "[image] %s: %s\n", qPrintable(uri), qPrintable(reply->errorString()));
+        }
+        reply->deleteLater();
+
+        // The network phase is over either way; clear the reply so a waiter that dies
+        // during the decode that follows does not reach for something already gone.
+        auto it = inFlight_.find(key);
+        if (it != inFlight_.end()) {
+            it->second.reply = nullptr;
+        }
+
+        if (ok) {
+            decodeInBackground(key, uri, data);
+        } else {
+            finishFlight(key, QImage());
+        }
+    });
 }
 
 bool ImageLoader::event(QEvent *event) {
