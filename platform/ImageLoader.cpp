@@ -208,6 +208,11 @@ void ImageLoader::finishFlight(const QString &key, const QImage &image) {
     }
     for (auto &waiter : waiters) {
         QObject::disconnect(waiter.diedConnection);
+        if (waiter.requestId.has_value()) {
+            // Delivered normally - by far the common case for a prefetch. Nothing left to
+            // cancel, so nothing left to name.
+            prefetchRequests_.erase(*waiter.requestId);
+        }
         deliver(key, image, waiter.recipient, waiter.callback);
     }
 }
@@ -271,6 +276,35 @@ void ImageLoader::onWaiterDied(const QString &key, quint64 waiterId) {
     // finish, and finishFlight's empty-waiters path still caches the result.
 }
 
+void ImageLoader::trackPrefetch(double requestId, const QString &key, quint64 waiterId) {
+    prefetchRequests_[requestId] = {key, waiterId};
+    auto it = inFlight_.find(key);
+    if (it == inFlight_.end()) {
+        // Cannot happen given load() and this call are back-to-back on the main thread
+        // with nothing between them that reaches the event loop - the waiter load() just
+        // created is always still exactly here. Defensive no-op rather than an assert,
+        // since the cost of being wrong about "cannot happen" is a stale map entry, not a
+        // crash.
+        return;
+    }
+    auto found = std::find_if(it->second.waiters.begin(), it->second.waiters.end(),
+                              [waiterId](const Waiter &w) { return w.id == waiterId; });
+    if (found != it->second.waiters.end()) {
+        found->requestId = requestId;
+    }
+}
+
+void ImageLoader::cancelPrefetch(double requestId) {
+    auto found = prefetchRequests_.find(requestId);
+    if (found == prefetchRequests_.end()) {
+        return;
+    }
+    const QString key = found->second.first;
+    const quint64 waiterId = found->second.second;
+    prefetchRequests_.erase(found);
+    onWaiterDied(key, waiterId);  // same removal path a dead view's owner would take
+}
+
 void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QByteArray data) {
     auto *task = new DecodeTask(
             data.isEmpty() ? localPathFor(uri) : QString(), std::move(data),
@@ -299,18 +333,18 @@ void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QBy
     QThreadPool::globalInstance()->start(task);
 }
 
-void ImageLoader::load(const QString &uri, QObject *owner, Callback callback) {
+ImageLoader::LoadHandle ImageLoader::load(const QString &uri, QObject *owner, Callback callback) {
     ImageRequest request;
     request.uri = uri;
-    load(request, owner, std::move(callback));
+    return load(request, owner, std::move(callback));
 }
 
-void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback callback,
-                       ProgressCallback progress) {
+ImageLoader::LoadHandle ImageLoader::load(const ImageRequest &request, QObject *owner,
+                                          Callback callback, ProgressCallback progress) {
     const QString &uri = request.uri;
     if (uri.isEmpty()) {
         callback(QImage());
-        return;
+        return LoadHandle{};
     }
 
     const QString key = request.cacheKey();
@@ -319,7 +353,7 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
         // Synchronous on a hit, deliberately: the pixels are already here, and going
         // through the event loop would make a cached image arrive a frame late.
         callback(cached->second);
-        return;
+        return LoadHandle{key, 0};
     }
 
     // #46: a second call for a key already being fetched joins the first instead of
@@ -329,24 +363,24 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
     if (joining) {
         countImageStage(imgReqDeduped);
     }
-    addWaiter(key, owner, std::move(callback), std::move(progress));
+    const quint64 waiterId = addWaiter(key, owner, std::move(callback), std::move(progress));
     if (joining) {
-        return;
+        return LoadHandle{key, waiterId};
     }
 
     if (uri.startsWith(QLatin1String("data:"))) {
         const int comma = uri.indexOf(QLatin1Char(','));
         if (comma < 0) {
             finishFlight(key, QImage());
-            return;
+            return LoadHandle{key, waiterId};
         }
         decodeInBackground(key, uri, QByteArray::fromBase64(uri.mid(comma + 1).toLatin1()));
-        return;
+        return LoadHandle{key, waiterId};
     }
 
     if (!isRemote(uri)) {
         decodeInBackground(key, uri, {});
-        return;
+        return LoadHandle{key, waiterId};
     }
 
     QNetworkRequest networkRequest{QUrl(uri)};
@@ -362,7 +396,7 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
 
     if (activeFetches_ < kMaxConcurrentFetches) {
         startFetch(key, uri, networkRequest, verb, request.body);
-        return;
+        return LoadHandle{key, waiterId};
     }
 
     // Every slot is taken. Queued, not dropped - dispatchNextQueuedFetch() sends this the
@@ -372,6 +406,7 @@ void ImageLoader::load(const ImageRequest &request, QObject *owner, Callback cal
     inFlight_[key].queued = true;
     pendingFetches_.push_back({key, uri, networkRequest, verb, request.body});
     setImageStage(imgReqQueued, static_cast<long long>(pendingFetches_.size()));
+    return LoadHandle{key, waiterId};
 }
 
 void ImageLoader::startFetch(const QString &key, const QString &uri,

@@ -27,6 +27,7 @@
 #include <deque>
 #include <functional>
 #include <list>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -68,21 +69,51 @@ public:
 
     static ImageLoader &instance();
 
+    // What load() actually did, for a caller that needs to name its own request later -
+    // only Image.prefetch does (see trackPrefetch/cancelPrefetch below); every other
+    // caller (a mounted <Image>, Image.getSize) ignores this.
+    struct LoadHandle {
+        QString key;
+        // 0 means the callback already ran synchronously - a cache hit - and there is no
+        // waiter to identify because none was created. nextWaiterId_ is pre-incremented
+        // before being assigned (see addWaiter), so a real waiter id is never 0.
+        quint64 waiterId{0};
+    };
+
     // `owner` is watched, not used: if it is gone by the time the pixels arrive, the
     // callback is dropped rather than run against a destroyed view. Pass nullptr when
     // there is no view behind the request - Image.getSize and Image.prefetch answer a JS
     // promise, which nothing can outlive - and the callback always runs. See Recipient.
-    void load(const QString &uri, QObject *owner, Callback callback);
+    // The returned LoadHandle names the waiter that was created, if any - see
+    // trackPrefetch below for the one caller that needs it.
+    LoadHandle load(const QString &uri, QObject *owner, Callback callback);
 
     // The full form. `progress` is optional and only ever called for a remote fetch: a
     // local file or a data: uri has no transfer to report on.
-    void load(const ImageRequest &request, QObject *owner, Callback callback,
-              ProgressCallback progress = {});
+    LoadHandle load(const ImageRequest &request, QObject *owner, Callback callback,
+                    ProgressCallback progress = {});
 
     // Whether the decoded pixels for this uri are in memory right now. Image.queryCache
     // asks this; it used to answer "nothing is cached" unconditionally, which was true of
     // what it knew rather than of what the cache held.
     bool isCached(const QString &uri) const;
+
+    // Image.prefetch, effectively - registers `requestId` (JS's own counter) against the
+    // waiter load() just created (see LoadHandle), so a later cancelPrefetch(requestId)
+    // can find and remove exactly it. Call once, immediately after a load() whose
+    // LoadHandle.waiterId is nonzero - nothing between the two calls may reach the event
+    // loop, so the waiter this names is always still exactly where load() left it.
+    void trackPrefetch(double requestId, const QString &key, quint64 waiterId);
+
+    // Image.abortPrefetch / the ImageLoaderModule::abortRequest TurboModule method.
+    // Removes the waiter registered under `requestId`, if one still is - via the same
+    // path a dead view's owner would take (onWaiterDied): a reply already on the wire is
+    // aborted, a fetch still waiting for a concurrency slot is pulled from the queue and
+    // never sent, a decode already running is left alone. A requestId nobody registered,
+    // or one whose prefetch has already delivered, is a silent no-op - Image.abortPrefetch
+    // has never had a way to report "there was nothing to abort" and does not gain one
+    // here.
+    void cancelPrefetch(double requestId);
 
 protected:
     bool event(QEvent *event) override;
@@ -135,6 +166,10 @@ private:
         // fetch nobody wants any more. Invalid (default-constructed) when there was no
         // owner to watch.
         QMetaObject::Connection diedConnection;
+        // Set only for a waiter created by Image.prefetch - the id JS will later pass to
+        // Image.abortPrefetch. Every other waiter (a mounted <Image>, Image.getSize) has
+        // none; there is nothing for JS to cancel by id because there is no id to give it.
+        std::optional<double> requestId;
     };
 
     // Everyone waiting on one key, plus the reply to abort if the last of them stops
@@ -210,6 +245,7 @@ private:
 
     std::unordered_map<QString, Flight> inFlight_;
     quint64 nextWaiterId_{0};
+    std::unordered_map<double, std::pair<QString, quint64>> prefetchRequests_;
 
     std::deque<PendingFetch> pendingFetches_;
     // Plain int, not atomic: touched only from load(), startFetch(), and the finished

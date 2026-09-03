@@ -195,7 +195,25 @@ Image.getSizeWithHeaders = (uri, headers, success, failure) => {
     return size;
 };
 
-Image.prefetch = uri => NativeImageLoader.prefetchImage(uri, 0);
+// Android's shape (Image.android.js:34-109), not iOS's - iOS has no requestId/abort
+// concept for a prefetch at all, and the native spec here is NativeImageLoaderAndroidCxxSpec
+// (platform/CoreModules.h:252), which does.
+//
+// A counter, not a hash: Image.abortPrefetch just needs to name ONE specific in-flight
+// request, and the native side (platform/ImageLoader.cpp, ImageLoader::trackPrefetch)
+// only ever looks it up by exact value. Starts at 1, matching Image.android.js - 0 was
+// what every prefetch call sent before this existed, and nothing native ever read it.
+let _prefetchRequestId = 0;
+
+Image.prefetch = (uri, callback) => {
+    const requestId = ++_prefetchRequestId;
+    if (callback) {
+        callback(requestId);
+    }
+    return NativeImageLoader.prefetchImage(uri, requestId);
+};
+
+Image.abortPrefetch = requestId => NativeImageLoader.abortRequest(requestId);
 Image.queryCache = uris => NativeImageLoader.queryCache(uris);
 
 export default Image;

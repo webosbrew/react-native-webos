@@ -475,16 +475,22 @@ jsi::Value ImageLoaderModule::getSizeWithHeaders(jsi::Runtime &runtime, jsi::Str
 }
 
 jsi::Value ImageLoaderModule::prefetchImage(jsi::Runtime &runtime, jsi::String uri,
-                                            double /*requestId*/) {
-    // Loading is what warms the cache, so this is a get whose result is thrown away.
-    return deferred(runtime, jsInvoker_, [uri = uri.utf8(runtime)](Settle settle) {
-        ImageLoader::instance().load(QString::fromStdString(uri), nullptr,
-                                     [settle](const QImage &image) {
-                                         const bool ok = !image.isNull();
-                                         settle(true, [ok](jsi::Runtime &rt) {
-                                             return jsi::Value(ok);
-                                         });
-                                     });
+                                            double requestId) {
+    // Loading is what warms the cache, so this is a get whose result is thrown away - but
+    // the request itself is worth naming, so Image.abortPrefetch(requestId) can find and
+    // cancel it while it is still waiting on something.
+    return deferred(runtime, jsInvoker_, [uri = uri.utf8(runtime), requestId](Settle settle) {
+        const auto handle = ImageLoader::instance().load(
+                QString::fromStdString(uri), nullptr,
+                [settle](const QImage &image) {
+                    const bool ok = !image.isNull();
+                    settle(true, [ok](jsi::Runtime &rt) {
+                        return jsi::Value(ok);
+                    });
+                });
+        if (handle.waiterId != 0) {
+            ImageLoader::instance().trackPrefetch(requestId, handle.key, handle.waiterId);
+        }
     });
 }
 
@@ -507,16 +513,11 @@ jsi::Value ImageLoaderModule::queryCache(jsi::Runtime &runtime,
     return resolved(runtime, std::move(result));
 }
 
-void ImageLoaderModule::abortRequest(jsi::Runtime & /*runtime*/, double /*requestId*/) {
-    // Nothing, and knowingly so - but for a narrower reason than before. Unmount-driven
-    // cancellation now exists: a view's fetch is aborted automatically when the last thing
-    // waiting on it goes away (ImageLoader::onWaiterDied, platform/ImageLoader.cpp). What
-    // is still missing is cancellation BY REQUEST ID from JavaScript - this method is a
-    // no-op because prefetchImage never generates a real id for JS to hand back here (the
-    // argument is ignored there too), so there is no id-keyed way to find a specific
-    // request and cancel just it. That would need request ids threaded through
-    // ImageLoader, which is a separate, larger change. Left as a comment rather than an
-    // empty body so the next reader does not take silence for success.
+void ImageLoaderModule::abortRequest(jsi::Runtime & /*runtime*/, double requestId) {
+    // Image.abortPrefetch's other half. Cancellation itself lives in ImageLoader, which
+    // already has to do this for a view that unmounts mid-fetch (onWaiterDied) -
+    // cancelPrefetch is the same removal, named by an id instead of by a dying QObject.
+    ImageLoader::instance().cancelPrefetch(requestId);
 }
 
 DevMenu::DevMenu(std::shared_ptr<CallInvoker> jsInvoker, Reloader reload)
