@@ -1,5 +1,6 @@
 #include "HeapLog.h"
 
+#include "JSRuntimeFactory.h"
 #include "Startup.h"
 
 #include <jsi/instrumentation.h>
@@ -144,6 +145,207 @@ int &sampleCount() {
     return count;
 }
 
+// One figure out of a getHeapInfo map, or -1 when this Hermes does not report it. Hermes
+// prefixes every key with "hermes_"; every caller here wants the unprefixed name.
+long long heapField(const std::unordered_map<std::string, int64_t> &info, const char *name) {
+    const auto found = info.find(std::string("hermes_") + name);
+    return found == info.end() ? -1LL : static_cast<long long>(found->second);
+}
+
+// One collection, timed, with the before and after figures on one line. Shared by the
+// pressure/background signal and by the watcher below, because the pair of readings IS the
+// record - a collection that recovered nothing and a collection that never ran look
+// identical from a single number, and that difference is the whole question about whether
+// collecting at this moment was worth anything.
+struct CollectionResult {
+    long long allocatedBefore = -1;
+    long long allocatedAfter = -1;
+    long long heapBefore = -1;
+    long long heapAfter = -1;
+    double collectMs = 0;
+};
+
+CollectionResult performCollection(jsi::Runtime &runtime, const char *cause, const char *extra) {
+    jsi::Instrumentation &instrumentation = runtime.instrumentation();
+
+    // Two getHeapInfo calls around one collection. The `false` is the same trade sampleHeap
+    // makes: mallocSizeEstimate walks every cell, and this runs at moments - the app going
+    // to the background, or a frame the watcher chose - when nobody is waiting for a heap
+    // census.
+    const std::unordered_map<std::string, int64_t> before = instrumentation.getHeapInfo(false);
+    const long rssBeforeKb = procStatusKb("VmRSS");
+    const auto started = std::chrono::steady_clock::now();
+    instrumentation.collectGarbage(cause);
+    const double collectMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
+                    .count();
+    const std::unordered_map<std::string, int64_t> after = instrumentation.getHeapInfo(false);
+
+    CollectionResult result;
+    result.allocatedBefore = heapField(before, "allocatedBytes");
+    result.allocatedAfter = heapField(after, "allocatedBytes");
+    result.heapBefore = heapField(before, "heapSize");
+    result.heapAfter = heapField(after, "heapSize");
+    result.collectMs = collectMs;
+
+    fprintf(stderr,
+            "[heap] collect ms=%.0f cause=%s collectMs=%.2f allocatedBytes=%lld->%lld "
+            "heapSize=%lld->%lld vmRssKb=%ld->%ld%s\n",
+            millisecondsSinceStart(), cause, collectMs, result.allocatedBefore,
+            result.allocatedAfter, result.heapBefore, result.heapAfter, rssBeforeKb,
+            procStatusKb("VmRSS"), extra);
+    return result;
+}
+
+// THE FOUR NUMBERS THE WATCHER IS, AND WHY EACH IS THAT NUMBER.
+//
+// Every one of them is a defence against a way this feature could be worse than not having
+// it. They are stated here rather than at the point of use because they are only meaningful
+// against each other.
+//
+// kCheckIntervalMs = 5000. What it costs to LOOK: getHeapInfo builds an
+// unordered_map<std::string,int64_t> of a dozen-odd entries, so the instrument that asks
+// "am I bloated" allocates, and asking every frame would be a garbage source of its own.
+// Five seconds against a measured worst case of 17.68 MB/min is 1.5 MB of growth unnoticed,
+// which is nothing next to the budget below. The latency of NOTICING is not the quantity
+// that matters here; the growth being bounded at all is.
+//
+// kCollectGapMs = 15000. What it costs to ACT, and the number this whole design turns on. A
+// full collection was expected to cost 10-16 ms on a uh6100 and MEASURED 18.0, 28.4 and
+// 24.1 ms there under an animated layout, against 10.0-10.2 ms for the one the background
+// signal takes on an app that has just started. Take 28 ms as the worst case: one per 15 s
+// is 0.19% of wall clock, and at the 25 fps that workload got - a 39 ms frame - it is
+// most of one frame dropped every 15 s, one frame in roughly 375. Against that, 15 s at the
+// 17.68 MB/min of #73 would bound the sawtooth's amplitude at about 4.4 MB above the budget,
+// a thirtieth of what the set had free. A shorter gap buys a tighter bound at a linear cost
+// in frames; a longer one stops bounding anything an operator would notice.
+//
+// kBudgetFraction = 1/4 of the CEILING, clamped to [4 MB, 32 MB]. Not a byte count, because
+// the ceiling is now derived from the machine (platform/JSRuntimeFactory.cpp: half of
+// available, floor 16 MB, cap 256 MB) and a constant that is right on a uh6100 - which
+// derives 32 MB, so a budget of 8 MB - would be a quarter of the whole heap on a set under
+// pressure and an irrelevance on a desktop. A quarter says: a heap may carry garbage worth a
+// quarter of everything it is ever allowed, and no more. The clamps stop the rule from
+// asking a 16 MB heap to run with 4 MB of slack it needs, and from letting a 256 MB desktop
+// ceiling licence 64 MB of banked garbage.
+//
+// kIdleAllocationBytes = 1 MB per check. THE IDLE GATE, and the cheapest of the four to get
+// wrong: an app sitting on a menu with a large heap and a flat allocatedBytes needs no
+// collection however large that heap is, because nothing is producing garbage and the next
+// allocation will reuse the space. The measured idle runs were flat TO THE KILOBYTE over
+// 120 s, and the workload that is the target allocates over a hundred megabytes a second, so
+// there are three orders of magnitude between the two cases and the threshold's exact value
+// is not delicate. totalAllocatedBytes is the field to read for this - it is cumulative and
+// monotonic, so it says "JavaScript did work" independently of what the collector has got
+// round to, which allocatedBytes on a concurrent Hades does not.
+constexpr int kCheckIntervalMs = 5000;
+constexpr int kCollectGapMs = 15000;
+constexpr long long kBudgetFloorBytes = 4LL << 20;
+constexpr long long kBudgetCapBytes = 32LL << 20;
+constexpr long long kIdleAllocationBytes = 1LL << 20;
+// Three doublings: 15 s, 30 s, 60 s, 120 s. Past two minutes the watcher has established
+// that this app's live set really is that big and there is nothing left for it to recover;
+// it keeps checking, because a live set can shrink again, but it stops paying frames to
+// find out.
+constexpr int kMaxBackOffDoublings = 3;
+
+struct WatchSettings {
+    // OFF unless asked for, and that is a measurement rather than caution. The condition it
+    // guards against - #73's 17.68 MB/min - could not be reproduced on a uh6100 with this
+    // build: heapSize sat at 8 388 608 bytes from the first sample to the last in every arm,
+    // including with the ceiling forced back to the old 256 MB and OccupancyTarget forced to
+    // 0.25. So the watcher is a cheap, correct guard against something nobody can currently
+    // produce, and default-on would have every app paying a getHeapInfo every five seconds
+    // forever for it. `heapWatch=on` arms it for whoever next reproduces that growth - which
+    // is the run that would decide the budget fraction, since that number is still a guess.
+    bool enabled = false;
+    int checkMs = kCheckIntervalMs;
+    long long budgetBytes = 0;
+    int gapMs = kCollectGapMs;
+    bool overridden = false;
+};
+
+// `heapWatch=off`, `heapWatch=5000`, `heapWatch=5000,8`, `heapWatch=5000,8,15000`.
+//
+// Read once and cached, for readIntervalMs' reason: a feature that could be turned on
+// halfway through a run would produce a measurement with a hole in it. The comma fields are
+// there because the two knobs that decide whether this trade is worth taking cannot be
+// chosen from a desktop - the host has thirty times a television's memory and three times
+// its frame rate - so they have to be sweepable on the set, which means settable on the set.
+WatchSettings readWatchSettings() {
+    WatchSettings settings;
+
+    // The budget, before any override: a quarter of the ceiling the machine's own memory
+    // produced, held inside the clamps above.
+    settings.budgetBytes =
+            std::min(std::max(static_cast<long long>(heapConfiguration().maxHeapBytes) / 4,
+                              kBudgetFloorBytes),
+                     kBudgetCapBytes);
+
+    const char *const requested = std::getenv("RN_WEBOS_HEAP_WATCH");
+    if (requested == nullptr || *requested == '\0') {
+        return settings;
+    }
+    if (std::strcmp(requested, "0") == 0 || std::strcmp(requested, "false") == 0 ||
+        std::strcmp(requested, "off") == 0) {
+        settings.enabled = false;
+        return settings;
+    }
+    // Anything else asked for it, so arm it; the interval parse below only refines how often.
+    settings.enabled = true;
+
+    // "on"/"true"/"1" - the spelling every other switch in this port uses - means the
+    // defaults, not a check every millisecond. Same trap readIntervalMs guards against.
+    const char *cursor = requested;
+    char *end = nullptr;
+    const long checkMs = std::strtol(cursor, &end, 10);
+    if (end != cursor && checkMs >= 250) {
+        settings.checkMs = static_cast<int>(std::min(checkMs, 3600000L));
+        settings.overridden = true;
+    }
+    const char *comma = std::strchr(requested, ',');
+    if (comma != nullptr) {
+        const long budgetMb = std::strtol(comma + 1, nullptr, 10);
+        if (budgetMb > 0) {
+            settings.budgetBytes = static_cast<long long>(budgetMb) << 20;
+            settings.overridden = true;
+        }
+        const char *second = std::strchr(comma + 1, ',');
+        if (second != nullptr) {
+            const long gapMs = std::strtol(second + 1, nullptr, 10);
+            if (gapMs >= 0) {
+                settings.gapMs = static_cast<int>(std::min(gapMs, 3600000L));
+                settings.overridden = true;
+            }
+        }
+    }
+    return settings;
+}
+
+const WatchSettings &watchSettings() {
+    static const WatchSettings settings = readWatchSettings();
+    return settings;
+}
+
+struct WatchState {
+    bool started = false;
+    std::chrono::steady_clock::time_point lastCheck{};
+    std::chrono::steady_clock::time_point lastCollect{};
+    // Cumulative bytes ever allocated, at the previous check. The idle gate's input.
+    long long previousTotalAllocated = -1;
+    // allocatedBytes read immediately after the watcher's own last collection, which is the
+    // only moment this process ever knows the LIVE SET: at any other instant allocatedBytes
+    // is the live set plus whatever the concurrent collector has not reached. -1 until the
+    // first collection, and the estimate below is deliberately conservative until then.
+    long long liveSetBytes = -1;
+    int consecutiveFailures = 0;
+};
+
+WatchState &watchState() {
+    static WatchState state;
+    return state;
+}
+
 }  // namespace
 
 int heapLogIntervalMs() {
@@ -275,36 +477,121 @@ void sampleHeap(jsi::Runtime &runtime, const char *cause) {
 }
 
 void collectOnSignal(jsi::Runtime &runtime, const char *cause) {
-    jsi::Instrumentation &instrumentation = runtime.instrumentation();
+    performCollection(runtime, cause, "");
+}
 
-    // Two getHeapInfo calls around one collection. The `false` is the same trade sampleHeap
-    // makes: mallocSizeEstimate walks every cell, and this runs at a moment - the app going
-    // to the background - when the viewer is already waiting for something else to happen.
-    const std::unordered_map<std::string, int64_t> before = instrumentation.getHeapInfo(false);
-    const long rssBeforeKb = procStatusKb("VmRSS");
-    const auto started = std::chrono::steady_clock::now();
-    instrumentation.collectGarbage(cause);
-    const double collectMs =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
-                    .count();
-    const std::unordered_map<std::string, int64_t> after = instrumentation.getHeapInfo(false);
+bool heapWatchEnabled() {
+    return watchSettings().enabled;
+}
 
-    const auto read = [](const std::unordered_map<std::string, int64_t> &info,
-                         const char *name) -> long long {
-        const auto found = info.find(std::string("hermes_") + name);
-        return found == info.end() ? -1LL : static_cast<long long>(found->second);
-    };
-
-    // Before AND after, both figures, on one line. A collection that recovered nothing and a
-    // collection that never ran look identical from a single reading, and the difference
-    // decides whether this signal is worth having at all - which is a question the device
-    // sweep still has to answer, and cannot if the log only says "collected".
+void logHeapWatchConfiguration() {
+    const WatchSettings &settings = watchSettings();
+    if (!settings.enabled) {
+        fprintf(stderr, "[heap] watch off; nothing will collect but pressure and background\n");
+        return;
+    }
     fprintf(stderr,
-            "[heap] collect cause=%s collectMs=%.2f allocatedBytes=%lld->%lld "
-            "heapSize=%lld->%lld vmRssKb=%ld->%ld\n",
-            cause, collectMs, read(before, "allocatedBytes"), read(after, "allocatedBytes"),
-            read(before, "heapSize"), read(after, "heapSize"), rssBeforeKb,
-            procStatusKb("VmRSS"));
+            "[heap] watch every %d ms, budget %lld B of a %u B ceiling, at most one "
+            "collection per %d ms%s\n",
+            settings.checkMs, settings.budgetBytes, heapConfiguration().maxHeapBytes,
+            settings.gapMs, settings.overridden ? " (overridden)" : "");
+}
+
+void watchHeap(jsi::Runtime &runtime) {
+    const WatchSettings &settings = watchSettings();
+    if (!settings.enabled) {
+        return;
+    }
+
+    // Everything above this line is one predictable branch and everything below it happens on
+    // one frame in three hundred. This runs from ReactHost::tick, so it is on the hot path
+    // sixty times a second and the cost of merely HAVING the watcher has to round to nothing.
+    WatchState &state = watchState();
+    const auto now = std::chrono::steady_clock::now();
+    if (!state.started) {
+        state.started = true;
+        state.lastCheck = now;
+        // Not the epoch: the first collection is held off for one full gap. Startup is the
+        // one moment when a large heap is expected and legitimate - the bundle has just been
+        // evaluated - and collecting into the first frames is exactly where a dropped frame
+        // is most visible.
+        state.lastCollect = now;
+        return;
+    }
+    if (now - state.lastCheck < std::chrono::milliseconds(settings.checkMs)) {
+        return;
+    }
+    state.lastCheck = now;
+
+    const std::unordered_map<std::string, int64_t> info =
+            runtime.instrumentation().getHeapInfo(false);
+    const long long heapSize = heapField(info, "heapSize");
+    const long long allocated = heapField(info, "allocatedBytes");
+    const long long totalAllocated = heapField(info, "totalAllocatedBytes");
+    if (heapSize < 0 || allocated < 0) {
+        // A Hermes that does not report the two figures the rule is made of. Nothing to
+        // decide with, so decide nothing rather than collect blindly.
+        return;
+    }
+
+    // THE IDLE GATE. See kIdleAllocationBytes.
+    const long long allocatedSince =
+            (totalAllocated < 0 || state.previousTotalAllocated < 0)
+                    ? -1
+                    : totalAllocated - state.previousTotalAllocated;
+    state.previousTotalAllocated = totalAllocated;
+    if (allocatedSince >= 0 && allocatedSince < kIdleAllocationBytes) {
+        return;
+    }
+
+    // THE LIVE SET, ESTIMATED. heapSize minus allocatedBytes is not the banked garbage - on a
+    // concurrent Hades, allocatedBytes at an arbitrary instant is the live set PLUS whatever
+    // has not been swept yet, so that difference is free capacity and it is smallest exactly
+    // when the garbage is worst. The live set is knowable only just after a collection, so
+    // that is what is remembered; the min with the current reading keeps the estimate from
+    // going stale high after the app drops a screen, and before the first collection the
+    // reading itself is used, which OVERSTATES the live set and so understates the excess.
+    // Erring that way means the watcher's first act is never a collection it did not need.
+    const long long live =
+            state.liveSetBytes >= 0 ? std::min(state.liveSetBytes, allocated) : allocated;
+    const long long excess = heapSize - live;
+    if (excess <= settings.budgetBytes) {
+        return;
+    }
+
+    // THE RATE LIMIT, doubled per consecutive failure. See kCollectGapMs.
+    const int gapMs = settings.gapMs << state.consecutiveFailures;
+    if (now - state.lastCollect < std::chrono::milliseconds(gapMs)) {
+        return;
+    }
+
+    char extra[192];
+    std::snprintf(extra, sizeof(extra), " excess=%lld budget=%lld live=%lld gapMs=%d backoff=%d",
+                  excess, settings.budgetBytes, live, gapMs, state.consecutiveFailures);
+    const CollectionResult result = performCollection(runtime, "watch", extra);
+
+    // From after the collection, not from before it: the gap is time the app gets to keep,
+    // and a 16 ms collection charged to the previous frame should not also be charged to the
+    // next interval.
+    state.lastCollect = std::chrono::steady_clock::now();
+    state.liveSetBytes = result.allocatedAfter;
+    // previousTotalAllocated was already set from this check's reading, above, and is
+    // deliberately not re-read here: the two getHeapInfo calls performCollection makes do
+    // allocate, and charging the watcher's own instrumentation to the app would be the idle
+    // gate measuring itself.
+
+    // THE BACK-OFF. What was asked for was a smaller heap, so what is judged is the heap: if
+    // collecting did not give back at least half a budget's worth of heapSize, the live set
+    // really is that large - or these are segments Hermes means to keep - and collecting
+    // again in fifteen seconds would buy the same nothing at the same price in frames.
+    const long long recovered =
+            (result.heapBefore >= 0 && result.heapAfter >= 0) ? result.heapBefore - result.heapAfter
+                                                              : 0;
+    if (recovered >= settings.budgetBytes / 2) {
+        state.consecutiveFailures = 0;
+    } else if (state.consecutiveFailures < kMaxBackOffDoublings) {
+        ++state.consecutiveFailures;
+    }
 }
 
 void writeHeapSnapshot(jsi::Runtime &runtime, double requestedAtMs) {

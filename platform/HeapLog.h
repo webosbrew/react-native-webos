@@ -100,6 +100,63 @@ void sampleHeap(jsi::Runtime &runtime, const char *cause);
 // consult heapLogIntervalMs.
 void collectOnSignal(jsi::Runtime &runtime, const char *cause);
 
+// THE SELF-WATCHING COLLECTION TRIGGER - the app noticing its own bloat.
+//
+// Everything above is an instrument. This is a feature, and it exists because the two
+// signals this port already had are both signals about the MACHINE and the pathology is a
+// property of the APP:
+//
+//   thresholdChanged  fires when webOS is already short, and in every measured run of the
+//                     workload below the set was NEVER short - MemFree sat at 66-110 MB
+//                     while the app went 56 -> 104 MB in under three minutes.
+//   background        fires when the app is not being used, which is exactly when its
+//                     garbage costs nothing.
+//
+// Neither notices an app banking 40 MB of collectible garbage on a healthy television, and
+// that is the measured behaviour: a ~1.1 MB live set inside a heap that keeps growing at
+// 17.68 MB/min because Hades sizes the heap from OCCUPANCY - a ratio - and a ratio knows
+// nothing about a set with 120 MB free. See docs/PORTING.md, "What the instrument said".
+//
+// So: sample the heap occasionally, and when the heap is much bigger than the live set,
+// collect. The four constraints that make this a feature rather than a frame-eater, and
+// what each costs if got wrong, are written in HeapLog.cpp beside the numbers.
+//
+//   -p heapWatch=off               turn it off, which is how it is measured against its
+//                                  own absence
+//   -p heapWatch=5000              check every 5 s (the default)
+//   -p heapWatch=5000,8            ... with an 8 MB budget rather than the derived one
+//   -p heapWatch=5000,8,15000      ... and at most one collection per 15 s
+//
+//   RN_WEBOS_HEAP_WATCH=off        the same, anywhere else
+//
+// WHAT IT DID WHEN IT WAS MEASURED, because that is not what this comment above promises.
+// On a uh6100 running this build, the condition it fires on DOES NOT OCCUR: over three
+// paired 175 s runs of an animated layout at 25 fps, `heapSize` sat at 8 388 608 bytes from
+// the first sample to the last with a live set of 1-5 MB, VmRSS moved +0.01 to +0.04 MB/min,
+// and the watcher collected NOTHING. Forcing the ceiling back to the 256 MB of #73, and then
+// forcing OccupancyTarget down to 0.25 as well, did not move `heapSize` off 8 MB either.
+// Whatever produced 17.68 MB/min on this set in the #73 session no longer reproduces here.
+//
+// So what the device runs actually priced was the COST, by forcing the budget to 1 MB:
+// three collections in 175 s (not eleven - the back-off below caught that they were
+// recovering no heapSize and doubled the gap twice), 18.0/28.4/24.1 ms each, and 25.47 fps
+// against 25.37 and 25.40 with the watcher off and absent. The mechanism is affordable. It
+// is the pathology that could not be produced to point it at.
+//
+// Whether the watcher runs at all. False when `off` was asked for; read once and cached,
+// so tick() pays one predictable branch a frame for it.
+bool heapWatchEnabled();
+
+// One line saying what the watcher was configured with, printed once at startup for the
+// same reason heapConfiguration() prints its working: a heap swept by a rule nobody can see
+// is worse than a heap swept by a constant.
+void logHeapWatchConfiguration();
+
+// Called from ReactHost::tick, on the JavaScript queue, every frame. Returns after one
+// clock comparison except on the few frames where a check is due, and collects on fewer
+// frames still - see the rate limit in HeapLog.cpp.
+void watchHeap(jsi::Runtime &runtime);
+
 // A Chrome DevTools heap snapshot, written under heapDir. Chrome's Comparison view diffs
 // two of these and names what was retained between them and by what - which is the only
 // instrument that answers "WHICH objects" rather than "how many bytes".

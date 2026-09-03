@@ -197,6 +197,19 @@ RN_WEBOS_MAIN {
             if (!snapshots.isEmpty()) {
                 qputenv("RN_WEBOS_HEAP_SNAPSHOT", snapshots);
             }
+            // The self-watching collection trigger, which unlike everything else in this
+            // block is ON unless this turns it OFF. `-p heapWatch=off` is how it is
+            // measured against its own absence - same binary, same bundle, one parameter -
+            // and the comma fields are for sweeping the two numbers that decide whether the
+            // trade is worth taking on a set that was already only managing 13 fps. See
+            // platform/HeapLog.h.
+            //
+            //   ares-launch -d <tv> <appid> -p heapWatch=off
+            //   ares-launch -d <tv> <appid> -p heapWatch=5000,8,15000
+            const QByteArray watch = launchParameterValue(argv[1], "heapWatch");
+            if (!watch.isEmpty()) {
+                qputenv("RN_WEBOS_HEAP_WATCH", watch);
+            }
             // Where the .heapsnapshot files go. Worth having as a parameter rather than a
             // constant because the default is /tmp, which on a television is tmpfs - RAM -
             // and a snapshot of a real heap is megabytes of the memory being measured. A

@@ -900,6 +900,12 @@ void ReactHost::startHeapDiagnostics() {
     // it usually does, because the one thing this instrument must not do is change the
     // number it exists to measure - an app carrying a heap sampler it is not using would
     // make every measurement of the ordinary case a measurement of the sampler.
+    // The watcher is NOT one of the things that has to be asked for - it is on unless it is
+    // turned off - so its line comes before the early return, and it is one line either way.
+    // A run whose log does not say what the watcher was doing is a run whose memory figures
+    // cannot be compared with any other run's.
+    logHeapWatchConfiguration();
+
     const int intervalMs = heapLogIntervalMs();
     const std::vector<double> &snapshotTimes = heapSnapshotTimesMs();
     if (intervalMs <= 0 && snapshotTimes.empty()) {
@@ -976,6 +982,13 @@ void ReactHost::tick() {
         }
         runtimeScheduler_->callExpiredTasks(runtime);
         runtime.drainMicrotasks();
+
+        // Last, after the frame's JavaScript is finished and its microtasks are drained,
+        // which is the only point in a frame where the garbage this frame made is actually
+        // garbage. Returns after one clock comparison on all but one frame in three hundred;
+        // see platform/HeapLog.h for what it does on the others and why it is a feature
+        // rather than an instrument.
+        watchHeap(runtime);
     });
 }
 
