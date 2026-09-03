@@ -68,7 +68,8 @@ std::string LunaService::callSync(const std::string &uri, const std::string &pay
 // disagree with the television about when an app is active.
 void LunaService::subscribe(const std::string &uri, const std::string &payload,
                             QObject * /*owner*/,
-                            std::function<void(const std::string &json)> /*onMessage*/) {
+                            std::function<void(const std::string &json)> /*onMessage*/,
+                            bool /*publicBus*/) {
     report("subscribe", uri, payload);
 }
 

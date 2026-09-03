@@ -4720,6 +4720,170 @@ residue in these scenarios either.
 The set now carries the `c53173f` build and its bundle, md5 `bc488e94f78627753cbe6826b77557e5`,
 rather than the older `25f56ae7…`.
 
+## A heap sized by the machine it is on
+
+`platform/JSRuntimeFactory.cpp` no longer configures one constant. What #73 actually
+exposed was not a number that was too big but a number derived from the wrong quantity -
+"a quarter of what a 1.3 GB television has", reasoning from `MemTotal`, on a set whose
+`MemTotal` is 1.05 GB and whose `MemFree` is 120 MB with an app running. The rule that
+replaced it, and why each figure was picked, is written at length in that file; the shape
+of it is:
+
+```
+available = MemAvailable, or MemFree where the kernel has no MemAvailable
+maxHeap   = clamp(available / 2, 16 MB, 256 MB)
+initHeap  = clamp(maxHeap / 8,    4 MB,  32 MB)
+minHeap   = 0, deliberately - a floor is memory held whether it is needed or not
+```
+
+Three of those bounds are chosen so that **a machine with memory to spare gets exactly what
+it got before**: 256 MB is the old constant, and a 256 MB ceiling lands `initHeap` on
+Hermes' own 32 MB default. Only a device that cannot honour 256 MB is reined in, so no host
+measurement taken before this change has to be taken again.
+
+**`MemAvailable` is the honest figure and a webOS 3 television has not got it.** It arrived
+in Linux 3.14; the sets run 3.10. So the fallback branch is the one that runs on the
+hardware this is for, and it is `MemFree` alone rather than the `MemFree + Buffers + Cached`
+that `free` printed for twenty years - that estimate was tried, and against a uh6100's
+figures it produces a **151 MB ceiling on a set with 120 MB actually free**, which is #73
+again in smaller type. Swap is not counted at all: the uh6100 has 614 MB of it, `VmSwap`
+read 0 in every sample ever taken there, and the memory manager kills the group rather than
+waiting for the kernel to page anything out.
+
+Derived configurations, from real and synthetic `/proc/meminfo`:
+
+| input | `MemAvailable` | `MemFree` | ceiling | init |
+|---|---|---|---|---|
+| this desktop | 28 036 512 kB | - | 256 MB | 32 MB |
+| uh6100, measured | absent | 120 580 kB | **58 MB** | 7 MB |
+| a webOS 1-sized set | absent | 41 000 kB | 35 MB | 4 MB |
+| a set under pressure | absent | 9 000 kB | 16 MB (floor) | 4 MB |
+| no /proc at all | - | - | 256 MB | 32 MB |
+
+The line is printed unconditionally at startup, before the runtime is built, so a process
+that dies building its heap still says what it was trying to build:
+
+```
+[heap] config maxMb=58 initMb=7 minMb=0 occupancy=0.75 release=old \
+       availableKb=120580 from=MemFree meminfo=/proc/meminfo overrides=none
+```
+
+`RN_WEBOS_GC_MEMINFO` points the reader at another file, which is how a television's numbers
+are exercised from a desktop with 27 GB free. It is environment-only - no launch parameter -
+and the `meminfo=` field means a run configured from a fake file says so in its own log.
+
+### The swing, and what a desktop can and cannot decide about it
+
+The ceiling bounds the sawtooth; it does not shrink it. `OccupancyTarget` and
+`ShouldReleaseUnused` do, and both are now settable - `-p gcOccupancy=0.75`,
+`-p gcRelease=youngAlways`, `-p gcMaxHeap=48`, and the `RN_WEBOS_GC_*` variables behind them.
+
+Swept on the host over a workload that re-renders 144 views a frame and retains nothing
+(`examples/apps/basic/probe-gc.js`), 60 s a cell, ceiling pinned to the uh6100's 58 MB,
+`heapLog=1000,nocollect` - **the forced collection has to be off**, or every configuration
+reports the same swept heap and the sweep measures the instrument:
+
+| occupancy | release | fps | mean heapSize | mean RSS | max RSS | collections |
+|---|---|---|---|---|---|---|
+| 0.25 | old | 24.82 | 16.00 MB | 252.7 MB | 256.6 MB | 1026 |
+| 0.25 | youngAlways | 21.39 | 16.00 MB | 252.1 MB | 255.4 MB | 889 |
+| 0.50 | none | 23.94 | 12.00 MB | 235.2 MB | 238.9 MB | 1156 |
+| 0.50 | old | 25.22 | 12.00 MB | 235.0 MB | 239.0 MB | 1193 |
+| 0.50 | youngOnFull | 31.48 | 12.00 MB | 235.9 MB | 241.1 MB | 1459 |
+| 0.50 | youngAlways | 23.33 | 12.00 MB | 235.0 MB | 238.7 MB | 1098 |
+| 0.75 | old | 23.89 | 8.80 MB | 230.2 MB | 234.3 MB | 1362 |
+| 0.75 | youngAlways | 23.82 | 9.12 MB | 230.6 MB | 234.8 MB | 1352 |
+
+Frame rate on an unloaded desktop varies by 14 fps run to run, so that column is only
+readable in matched triples - three runs of each occupancy, interleaved:
+
+| occupancy | fps (3 runs) | mean fps | mean heapSize | mean RSS |
+|---|---|---|---|---|
+| 0.25 | 24.82 / 38.34 / 35.82 | 32.99 | 16.00 MB | 254.9 MB |
+| 0.50 | 25.22 / 37.88 / 33.26 | 32.12 | 12.00 MB | 237.0 MB |
+| 0.75 | 23.89 / 37.01 / 34.95 | 31.95 | 8.77 MB | 232.1 MB |
+
+**`OccupancyTarget` is decidable here and `ShouldReleaseUnused` is not.** Occupancy is
+monotonic in both heap size and RSS - 0.75 costs 8.77 MB of heap where 0.25 costs 16.00, and
+23 MB less RSS - and within a matched triple the three differ by at most 1.5 fps, in no
+consistent direction. Its cost is collections: 1362 against 1193, +14% for the same
+allocation throughput. So **0.75 is the default, provisionally**: the only end of the range
+with a measured benefit and no measured cost, marked provisional because the cost it might
+have is the one a desktop running at 32 fps cannot see on a set that runs the same workload
+at 13.
+
+`ShouldReleaseUnused` stays at Hermes' `kReleaseUnusedOld`. All four values are
+indistinguishable on the host - 235.2, 235.0, 235.9, 235.0 MB - and the logs say why: the
+heap never grew past 12 MB, so there were never unused segments to release. That is a fact
+about a desktop, not about the knob, and picking a non-default on the argument alone is
+precisely how the old constant got its comment.
+
+One thing the sweep found that is *not* GC policy: RSS rises 8-11 MB/min in every cell,
+identically, while `heapSize` is pinned and `allocatedBytes` is bounded. It is not the
+JavaScript heap and it is not the collector.
+
+### Collecting on a signal instead of on a timer
+
+Two moments now force a collection, and the pair of before/after figures is logged for each,
+because a collection that recovered nothing and a collection that never ran look the same
+from one reading:
+
+```
+[heap] collect cause=background collectMs=6.63 allocatedBytes=8375048->2749056 \
+       heapSize=12582912->8388608 vmRssKb=239580->237492
+```
+
+**Backgrounding**, which is `ReactHost::setApplicationActive(false)`, is the free one: the
+app is not drawing, the compositor has given the screen away, and it is also the moment
+webOS is most likely to want the memory. It runs after `appStateDidChange` is emitted, so
+the sweep sees whatever the app's own listeners dropped. `rn-host --background <ms>`
+synthesises the transition, because an offscreen desktop window is never deactivated by
+anything and a behaviour only reachable on hardware is a behaviour that ships untested.
+
+**Memory pressure**, which webOS does publish, read out of the firmware rather than out of
+documentation because there is none. There is no `memorymanager` binary on a television:
+`/usr/sbin/sam` registers the extra bus name `com.webos.memorymanager` (its role file's
+`allowedNames`) and emits an LS2 **signal**, not a subscribable method:
+
+```
+luna://com.webos.memorymanager/com/webos/memory/thresholdChanged
+{"previous":"normal","current":"low","foregroundAppId":"...","remainCount":3}
+```
+
+The five level strings - `normal`, `medium`, `low`, `critical`, `reboot` - are a table in
+`sam`'s `.rodata`. Present and identical in webOS 1 (Rockhopper 1.4.0), webOS 2 (2.2.3) and
+webOS 3 (3.4.3) firmware; **webOS 4 and later are unverified**, and the failure mode there is
+a subscription that never fires, which costs nothing. The same category/method pair appears
+in the set's own `libcbe.so` and `libWebAppMgr.so`, which is what LG's browser drives
+Chromium's `MemoryPressureListener` from - and that client's source is public
+(`webosose/chromium53`, `base/memory/memory_pressure_monitor_webos.cc`), which is where
+"treat `low` and `critical` as critical, `medium` as moderate" comes from rather than from a
+guess. This port collects on `low` and `critical` only: at `medium` the manager is only
+thinking about it, and collecting there means paying frames continuously on a set that lives
+near its limit anyway.
+
+Two details decide whether it works at all:
+
+* **A signal is subscribed to through the bus, not the service** - `addmatch` on
+  `com.palm.bus`, with the category and method in the payload. The memory manager's own
+  methods (`getCloseAppId`, `listKillCandidate`, `getCustomThreshold`) are in the hub's
+  `private` API group and an app cannot call them; the signal is the only reachable surface.
+* **SAM sends it down `LSPalmServiceGetPrivateConnection`.** webOS 3 runs one unified
+  `ls-hubd` and the public/private split is a compatibility group, so a public-bus
+  subscription receives it; **webOS 1 and 2 run two separate hubs with separate signal maps**
+  and only the private one carries it. Hence `LunaService::subscribe`'s new `publicBus`
+  argument, and hence subscribing on *both* - neither hub charges for a subscription that
+  never fires, and where both deliver, the level check makes the second a no-op. Permission
+  is not the obstacle it looks like: the public hub grants `*` the group
+  `signals.all.subscribe`, and the older private hubs have no subscribe check at all.
+
+It is edge-triggered, and there is no readable "current level" an app may ask for, so a
+subscriber that starts during pressure hears nothing until the next transition. Chromium's
+client answers that by latching the level and re-firing on a timer; this port has not, yet.
+
+None of the luna half can be exercised from a desktop - `LunaService.host.cpp` stubs
+subscriptions out - so it is verified against firmware and unverified on a set.
+
 ## Not yet answered
 
 ## luna-service, through libhelpers

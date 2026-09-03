@@ -232,6 +232,22 @@ int main(int argc, char *argv[]) {
                                          "ms");
     parser.addOption(crashOption);
 
+    // Going to the background, which on a television is somebody pressing Home and here is
+    // nothing at all: a desktop window under QT_QPA_PLATFORM=offscreen is never deactivated
+    // by anything, so QWindow::activeChanged - the signal the line below hangs the state
+    // change on - never fires and the backgrounded path cannot be reached from this target
+    // at all. That path now COLLECTS (see ReactHost::setApplicationActive), which is a
+    // behaviour rather than a report, and a behaviour that can only be exercised on
+    // hardware is a behaviour that gets shipped untested.
+    //
+    // So this synthesises the transition, the same way --type synthesises a keystroke and
+    // --click a press: background at <ms>, foreground again 2 s later, so one run shows the
+    // collection AND that the app comes back.
+    const QCommandLineOption backgroundOption("background",
+                                              "Go to the background after this many "
+                                              "milliseconds, and return 2 s later.", "ms");
+    parser.addOption(backgroundOption);
+
     // Dragging, because a snap only happens on release and a click has no travel. Sent as
     // press, a few moves, then release - the same shape a real gesture has, and enough for
     // the drag slop to be exceeded.
@@ -445,6 +461,18 @@ int main(int argc, char *argv[]) {
 
     QObject::connect(&window, &QWindow::activeChanged,
                      [&host, &window]() { host.setApplicationActive(window.isActive()); });
+
+    if (parser.isSet(backgroundOption)) {
+        const int atMs = parser.value(backgroundOption).toInt();
+        QTimer::singleShot(atMs, &window, [&host, &window]() {
+            fprintf(stderr, "[host] backgrounding\n");
+            host.setApplicationActive(false);
+            QTimer::singleShot(2000, &window, [&host]() {
+                fprintf(stderr, "[host] foregrounding\n");
+                host.setApplicationActive(true);
+            });
+        });
+    }
 
     host.attachKeyInput(&window);
     window.show();

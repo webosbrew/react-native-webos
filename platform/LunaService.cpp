@@ -178,7 +178,8 @@ std::string LunaService::callSync(const std::string &uri, const std::string &pay
 }
 
 void LunaService::subscribe(const std::string &uri, const std::string &payload, QObject *owner,
-                            std::function<void(const std::string &json)> onMessage) {
+                            std::function<void(const std::string &json)> onMessage,
+                            bool publicBus) {
     auto *subscription = new Subscription();
     subscription->owner = owner;
     subscription->onMessage = std::move(onMessage);
@@ -186,10 +187,11 @@ void LunaService::subscribe(const std::string &uri, const std::string &payload, 
     subscription->context.userdata = subscription;
     // The difference between a call and a subscription is this one field.
     subscription->context.multiple = 1;
-    subscription->context.pub = 1;
+    subscription->context.pub = publicBus ? 1 : 0;
 
     if (HLunaServiceCall(uri.c_str(), payload.c_str(), &subscription->context) < 0) {
-        fprintf(stderr, "[luna] subscribe failed: %s\n", uri.c_str());
+        fprintf(stderr, "[luna] subscribe failed on the %s bus: %s\n",
+                publicBus ? "public" : "private", uri.c_str());
         delete subscription;
     }
 }

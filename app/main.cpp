@@ -205,6 +205,40 @@ RN_WEBOS_MAIN {
             if (!directory.isEmpty()) {
                 qputenv("RN_WEBOS_HEAP_DIR", directory);
             }
+            // How the GC is configured, which until #73 was one compiled-in constant and is
+            // now a rule derived from /proc/meminfo - see platform/JSRuntimeFactory.cpp.
+            // These exist because the two knobs that govern the SWING, OccupancyTarget and
+            // ShouldReleaseUnused, cannot be chosen from a desktop: the host has thirty
+            // times a television's memory and four times its frame rate, so the trade
+            // between RSS and frames lands somewhere else entirely. They have to be swept on
+            // the set, which means they have to be settable on the set, which means launch
+            // parameters.
+            //
+            //   ares-launch -d <tv> <appid> -p gcOccupancy=0.75 -p gcRelease=youngAlways
+            //   ares-launch -d <tv> <appid> -p gcMaxHeap=48        megabytes, not bytes
+            //
+            // Read once by heapConfiguration() while the runtime is being built, and printed
+            // in full on the [heap] config line whether or not any of them was given, so a
+            // trace always says which configuration produced it. Note there is deliberately
+            // NO parameter for the /proc/meminfo path: the test hook that fakes a smaller
+            // machine is an environment variable only, so nothing that can reach ares-launch
+            // can make a television derive its heap from a file somebody wrote.
+            static const struct {
+                const char *parameter;
+                const char *variable;
+            } kGcKnobs[] = {
+                    {"gcMaxHeap", "RN_WEBOS_GC_MAX_MB"},
+                    {"gcInitHeap", "RN_WEBOS_GC_INIT_MB"},
+                    {"gcMinHeap", "RN_WEBOS_GC_MIN_MB"},
+                    {"gcOccupancy", "RN_WEBOS_GC_OCCUPANCY"},
+                    {"gcRelease", "RN_WEBOS_GC_RELEASE"},
+            };
+            for (const auto &knob : kGcKnobs) {
+                const QByteArray value = launchParameterValue(argv[1], knob.parameter);
+                if (!value.isEmpty()) {
+                    qputenv(knob.variable, value);
+                }
+            }
         }
         const QByteArray requested = qgetenv("RN_WEBOS_LOG");
         if (requested != "-") {

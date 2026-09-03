@@ -64,8 +64,18 @@ public:
     // `owner` is where replies are delivered - on its thread, through an event - and the
     // subscription lives as long as the process does. Nothing here cancels one, because
     // nothing here has ever needed to.
+    //
+    // `publicBus` chooses which of luna-service2's two hubs the call goes out on, and it is
+    // false for exactly one thing: the memory-pressure signal, which SAM publishes through
+    // LSPalmServiceGetPrivateConnection. On webOS 3 the two are one unified ls-hubd and the
+    // distinction is a compatibility group, so either value reaches it; on webOS 1 and 2
+    // they are two separate daemons with separate signal maps, and a public-bus client
+    // cannot see a private-bus signal at all. Everything else an app talks to is a service
+    // on the public bus, which is why that is the default and why it stayed hard-coded for
+    // as long as it did.
     static void subscribe(const std::string &uri, const std::string &payload, QObject *owner,
-                          std::function<void(const std::string &json)> onMessage);
+                          std::function<void(const std::string &json)> onMessage,
+                          bool publicBus = true);
 
     // Public because the reply callback libhelpers invokes is a free function, and it is
     // the thing that owns one of these between the call and the answer.

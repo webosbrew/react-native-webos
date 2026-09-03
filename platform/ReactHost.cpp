@@ -518,6 +518,7 @@ ReactHost::ReactHost(QQuickItem *rootItem)
 
     installBindings();
     watchApplicationState();
+    watchMemoryPressure();
     registerWithLifeCycle();
     startHeapDiagnostics();
 
@@ -901,8 +902,10 @@ void ReactHost::startHeapDiagnostics() {
     }
 
     if (intervalMs > 0) {
-        fprintf(stderr, "[heap] sampling every %d ms, after a forced collection each time\n",
-                intervalMs);
+        fprintf(stderr, "[heap] sampling every %d ms, %s\n", intervalMs,
+                heapLogCollectsFirst() ? "after a forced collection each time"
+                                       : "WITHOUT a forced collection - policy, not "
+                                         "retention; see platform/HeapLog.h");
         // Parented to the message queue thread object, like the frame timer above: it is
         // the QObject that lives exactly as long as this host does, and a timer parented to
         // it dies with it.
@@ -1344,6 +1347,95 @@ void ReactHost::watchApplicationState() {
             });
 }
 
+void ReactHost::watchMemoryPressure() {
+    // WHAT THE TELEVISION KNOWS AND THE APP DOES NOT.
+    //
+    // #73 leaves one question a heap ceiling cannot answer: the ceiling is derived from
+    // memory that was free AT STARTUP, and a television's free memory is not a constant.
+    // The viewer opens the browser, a recording starts, a second app is left running - and
+    // the figure this process sized itself against half an hour ago is fiction. webOS knows
+    // when that happens, because a memory manager inside SAM is watching it in order to
+    // decide what to kill (memorymanager-conf.json's GroupKillTimeout and CriticalTimeout
+    // are the deadlines it kills against). Being told is strictly better than sampling
+    // /proc on a timer, which costs something forever in order to notice something rare.
+    //
+    // WHAT IT PUBLISHES, read out of the firmware rather than out of documentation, because
+    // there is none. `/usr/sbin/sam` registers the extra bus name com.webos.memorymanager -
+    // there is no separate memorymanager binary on a TV; the OSE daemon of that name is a
+    // different program - and emits an LS2 SIGNAL, not a subscribable method:
+    //
+    //     luna://com.webos.memorymanager/com/webos/memory/thresholdChanged
+    //     {"previous":"normal","current":"low","foregroundAppId":"...","remainCount":3}
+    //
+    // The level strings come from a five-entry table in sam's .rodata: normal, medium, low,
+    // critical, reboot. The same string pair appears in this firmware's own libcbe.so and
+    // libWebAppMgr.so, which is what LG's browser drives Chromium's MemoryPressureListener
+    // from; the public source of that client (webosose/chromium53,
+    // base/memory/memory_pressure_monitor_webos.cc) treats "low" and "critical" as
+    // CRITICAL and "medium" as MODERATE, which is where the thresholds below come from
+    // rather than from a guess. Verified present in webOS 1 (3.4.3's Rockhopper 1.4.0),
+    // webOS 2 and webOS 3 firmware; webOS 4 and later are UNVERIFIED, and the failure mode
+    // there is that this subscription is never delivered, which costs nothing.
+    //
+    // A signal is subscribed to through the bus itself rather than through the service:
+    static const char *const kAddMatch = "luna://com.palm.bus/signal/addmatch";
+    static const char *const kMatch =
+            R"({"category":"/com/webos/memory","method":"thresholdChanged","subscribe":true})";
+
+    // BOTH BUSES, and that is deliberate rather than sloppy. SAM sends this signal down
+    // LSPalmServiceGetPrivateConnection. On webOS 3 there is one unified ls-hubd and the
+    // public/private split is a compatibility group, so the public subscription receives
+    // it; on webOS 1 and 2 the two hubs are separate daemons with separate signal maps and
+    // only the private one carries it. Neither hub charges anything for a subscription that
+    // never fires, and asking both is what makes this work on all three generations without
+    // a firmware test that would itself have to be right. Where both DO deliver, the level
+    // check below makes the second delivery a no-op - it is the same transition.
+    //
+    // Permission: the public hub's client-permissions.d/webos-signals.perm.json grants "*"
+    // the group signals.all.subscribe, and the private hub of the older sets has no
+    // subscribe check at all (AllowNullOutboundByDefault, and no
+    // LSHubIsClientAllowedToSubscribeSignal in its ls-hubd). The memory manager's METHODS -
+    // getCloseAppId, listKillCandidate and the rest - are in the private API group and are
+    // not reachable by an app; the signal is the only surface, and it is the one worth
+    // having.
+    const auto onSignal = [this](const std::string &json) {
+        try {
+            const auto message = folly::parseJson(json);
+            const auto *current = message.get_ptr("current");
+            if (current == nullptr || !current->isString()) {
+                // addmatch answers the subscription request itself with a bare
+                // {"returnValue":true}; that is not a threshold crossing.
+                return;
+            }
+            const std::string level = current->getString();
+            if (level == memoryPressureLevel_) {
+                return;
+            }
+            const std::string previous = memoryPressureLevel_;
+            memoryPressureLevel_ = level;
+            fprintf(stderr, "[heap] pressure %s -> %s\n", previous.c_str(), level.c_str());
+
+            // "low" and "critical" only. "medium" is the level at which webOS starts
+            // thinking about it, and collecting on every medium would mean collecting
+            // during ordinary use for a set that lives near its limit anyway - a frame cost
+            // paid continuously against a memory saving of a few megabytes. At "low" the
+            // manager is choosing which app to kill, the frames are worth less than the
+            // memory, and this app is a candidate.
+            if (level == "low" || level == "critical") {
+                if (runtimeExecutor_) {
+                    runtimeExecutor_([](jsi::Runtime &runtime) {
+                        collectOnSignal(runtime, "pressure");
+                    });
+                }
+            }
+        } catch (const std::exception &failure) {
+            fprintf(stderr, "[luna] memory signal not understood: %s\n", failure.what());
+        }
+    };
+    LunaService::subscribe(kAddMatch, kMatch, messageQueueThread_.get(), onSignal, true);
+    LunaService::subscribe(kAddMatch, kMatch, messageQueueThread_.get(), onSignal, false);
+}
+
 void ReactHost::setApplicationActive(bool active) {
     if (AppState::isActive() == active) {
         return;
@@ -1353,6 +1445,34 @@ void ReactHost::setApplicationActive(bool active) {
     emitDeviceEvent("appStateDidChange",
                     folly::dynamic::object("app_state", active ? "active" : "background"));
     emitDeviceEvent("appStateFocusChange", folly::dynamic(active));
+
+    // GOING TO THE BACKGROUND IS THE ONE MOMENT A COLLECTION IS FREE.
+    //
+    // #73 is not a leak - measured, at length: an animated layout retaining nothing still
+    // takes a set from 56 MB to 104 MB in three minutes, because Hades is concurrent and
+    // sizes the heap around an allocation rate rather than around what the television has
+    // left. Every other answer to that costs something. Collecting more eagerly costs
+    // frames; a smaller ceiling costs headroom. This costs nothing that anyone can see,
+    // because at this instant the app is not drawing, the compositor has given the screen
+    // to something else, and the viewer is looking at another app - which is also, and not
+    // coincidentally, the moment webOS is most likely to want the memory back, since the
+    // set only starts killing background apps when the foreground one needs room.
+    //
+    // AFTER the events above rather than before them: appStateDidChange is what an app
+    // listens to in order to drop its own caches, and collecting before it has had the
+    // chance to would collect a heap that is about to become collectable. The executor
+    // queues this behind the JavaScript those listeners run, so the sweep sees what they
+    // dropped.
+    //
+    // Unconditional - no diagnostic has to be asked for. The one line collectOnSignal
+    // writes is an event rather than a series, it happens when the app is backgrounded and
+    // at no other time, and without it there is no way to tell a collection that recovered
+    // forty megabytes from one that recovered nothing.
+    if (!active && !shuttingDown_ && runtimeExecutor_) {
+        runtimeExecutor_([](jsi::Runtime &runtime) {
+            collectOnSignal(runtime, "background");
+        });
+    }
 }
 
 bool ReactHost::openUrl(const std::string &url) {

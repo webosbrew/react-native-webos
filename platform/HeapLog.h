@@ -42,12 +42,22 @@
  * filled, nothing is sampled. See ReactHost::startHeapDiagnostics.
  *
  *   -p heapLog=1000                on a television: a sample every second
+ *   -p heapLog=1000,nocollect      the same, WITHOUT the forced collection - see below
  *   -p heapSnapshot=2000,180000    a Chrome .heapsnapshot at 2 s and at 180 s
  *   -p heapDir=/tmp/usb            where those files go, if not beside the log
  *
  *   RN_WEBOS_HEAP=1000             the same three, anywhere else
  *   RN_WEBOS_HEAP_SNAPSHOT=2000,180000
  *   RN_WEBOS_HEAP_DIR=/tmp/usb
+ *
+ * `nocollect` exists because the forced collection has exactly one blind spot and it is the
+ * blind spot that matters for #73. Flattening the sawtooth is what makes the RETENTION
+ * question answerable; it also makes the GC-POLICY question unanswerable, because heapSize
+ * read immediately after a full collection is a property of the collection and not of the
+ * policy. Sweeping OccupancyTarget or ShouldReleaseUnused with the collection in place
+ * measures nothing at all - every configuration reports the same swept heap. So: default
+ * on, for retention; `nocollect` for policy, where heapSize and VmRSS are the readings and
+ * allocatedBytes is not to be believed.
  */
 #pragma once
 
@@ -64,6 +74,11 @@ namespace facebook::react::webos {
 // once and cached, because it is consulted on a timer.
 int heapLogIntervalMs();
 
+// Whether each sample forces a full collection first. True unless `nocollect` was asked
+// for; see the note above for why turning it off is a different instrument rather than a
+// cheaper one.
+bool heapLogCollectsFirst();
+
 // The times, in milliseconds since process start, at which a heap snapshot was asked for.
 // Empty - and allocating nothing - when none was.
 const std::vector<double> &heapSnapshotTimesMs();
@@ -73,6 +88,17 @@ const std::vector<double> &heapSnapshotTimesMs();
 // Forces a full collection FIRST; see the comment in HeapLog.cpp for why removing that is
 // not the optimisation it looks like.
 void sampleHeap(jsi::Runtime &runtime, const char *cause);
+
+// A collection asked for by something that is not the sampler - the app going to the
+// background being the one that exists - with one line saying what it recovered.
+//
+// Separate from sampleHeap because the two are for different readers. A sample belongs to a
+// series and is parsed by a script; this is an EVENT, it happens perhaps twice in the life
+// of a process, and its whole content is the pair of before/after figures that say whether
+// collecting at this moment was worth anything. It also runs when no diagnostic was asked
+// for at all - the collection is a feature, not an instrument - which is why it does not
+// consult heapLogIntervalMs.
+void collectOnSignal(jsi::Runtime &runtime, const char *cause);
 
 // A Chrome DevTools heap snapshot, written under heapDir. Chrome's Comparison view diffs
 // two of these and names what was retained between them and by what - which is the only

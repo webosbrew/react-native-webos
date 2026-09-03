@@ -55,6 +55,19 @@ int readIntervalMs() {
     return static_cast<int>(std::min(parsed, 3600000L));
 }
 
+// `heapLog=1000,nocollect`. A suffix on the interval rather than a parameter of its own,
+// because the two are meaningless apart: there is no such thing as asking for the
+// collection without asking for a sample, and a second parameter would make an illegal
+// combination expressible. strstr rather than a split - the value is a dozen characters and
+// this is read once.
+bool readCollectsFirst() {
+    const char *const requested = std::getenv("RN_WEBOS_HEAP");
+    if (requested == nullptr) {
+        return true;
+    }
+    return std::strstr(requested, "nocollect") == nullptr;
+}
+
 std::vector<double> readSnapshotTimesMs() {
     std::vector<double> times;
     const char *const requested = std::getenv("RN_WEBOS_HEAP_SNAPSHOT");
@@ -138,6 +151,11 @@ int heapLogIntervalMs() {
     return interval;
 }
 
+bool heapLogCollectsFirst() {
+    static const bool collects = readCollectsFirst();
+    return collects;
+}
+
 const std::vector<double> &heapSnapshotTimesMs() {
     static const std::vector<double> times = readSnapshotTimesMs();
     return times;
@@ -168,14 +186,22 @@ void sampleHeap(jsi::Runtime &runtime, const char *cause) {
     // process it measures. The app pauses, and heapSize afterwards reflects a heap that has
     // just been swept rather than one running freely, so `heapLog` cannot be used to observe
     // the GC's own policy - the sawtooth of #73 is exactly what this flattens out. It is an
-    // instrument for the RETENTION question. For the policy question, sample RSS from
-    // outside as before, or read heapSize here and remember that this collection made it.
-    const auto beforeCollect = std::chrono::steady_clock::now();
-    instrumentation.collectGarbage(cause);
-    const double collectMs =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
-                                                      beforeCollect)
-                    .count();
+    // instrument for the RETENTION question.
+    //
+    // For the POLICY question - which is what a sweep of OccupancyTarget or
+    // ShouldReleaseUnused asks, and what #73 is actually about - `heapLog=1000,nocollect`
+    // turns it off, and then heapSize and vmRssKb are the readings that mean something
+    // while allocatedBytes means "what the concurrent collector has got round to so far".
+    // The collectMs column is 0 in that mode, which is how a series says which instrument
+    // it came from without anyone having to remember.
+    double collectMs = 0;
+    if (heapLogCollectsFirst()) {
+        const auto beforeCollect = std::chrono::steady_clock::now();
+        instrumentation.collectGarbage(cause);
+        collectMs = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - beforeCollect)
+                            .count();
+    }
 
     // false: the expensive figure is mallocSizeEstimate, which walks every cell to add up
     // the native memory hanging off it. That walk is O(heap) on top of the collection above
@@ -246,6 +272,39 @@ void sampleHeap(jsi::Runtime &runtime, const char *cause) {
     // by parts could be interleaved with another writer's output and arrive as two half
     // lines that no parser can put back together.
     std::fwrite(line.data(), 1, line.size(), stderr);
+}
+
+void collectOnSignal(jsi::Runtime &runtime, const char *cause) {
+    jsi::Instrumentation &instrumentation = runtime.instrumentation();
+
+    // Two getHeapInfo calls around one collection. The `false` is the same trade sampleHeap
+    // makes: mallocSizeEstimate walks every cell, and this runs at a moment - the app going
+    // to the background - when the viewer is already waiting for something else to happen.
+    const std::unordered_map<std::string, int64_t> before = instrumentation.getHeapInfo(false);
+    const long rssBeforeKb = procStatusKb("VmRSS");
+    const auto started = std::chrono::steady_clock::now();
+    instrumentation.collectGarbage(cause);
+    const double collectMs =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started)
+                    .count();
+    const std::unordered_map<std::string, int64_t> after = instrumentation.getHeapInfo(false);
+
+    const auto read = [](const std::unordered_map<std::string, int64_t> &info,
+                         const char *name) -> long long {
+        const auto found = info.find(std::string("hermes_") + name);
+        return found == info.end() ? -1LL : static_cast<long long>(found->second);
+    };
+
+    // Before AND after, both figures, on one line. A collection that recovered nothing and a
+    // collection that never ran look identical from a single reading, and the difference
+    // decides whether this signal is worth having at all - which is a question the device
+    // sweep still has to answer, and cannot if the log only says "collected".
+    fprintf(stderr,
+            "[heap] collect cause=%s collectMs=%.2f allocatedBytes=%lld->%lld "
+            "heapSize=%lld->%lld vmRssKb=%ld->%ld\n",
+            cause, collectMs, read(before, "allocatedBytes"), read(after, "allocatedBytes"),
+            read(before, "heapSize"), read(after, "heapSize"), rssBeforeKb,
+            procStatusKb("VmRSS"));
 }
 
 void writeHeapSnapshot(jsi::Runtime &runtime, double requestedAtMs) {

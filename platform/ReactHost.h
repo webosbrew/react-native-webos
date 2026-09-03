@@ -170,6 +170,13 @@ private:
     static bool openUrl(const std::string &url);
     // Subscribes to webOS' own notion of which app is in front.
     void watchApplicationState();
+    // Subscribes to the memory manager's threshold signal, on both buses, and collects when
+    // the set says it is running out. See the comment in ReactHost.cpp for what that signal
+    // is, which firmware carries it, and why "medium" is not acted on.
+    void watchMemoryPressure();
+    // The last level that signal reported, so a repeated delivery - the same transition
+    // arriving on both buses on a unified hub - collects once rather than twice.
+    std::string memoryPressureLevel_{"normal"};
     // Registers for SAM's native lifecycle, so returning to the app reuses this process.
     void registerWithLifeCycle();
     // One attempt at the lifecycle subscription, called again with false when the version 2
