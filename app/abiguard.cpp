@@ -30,8 +30,12 @@
 #include <stdlib.h>
 
 // Only for the refusal below, and it obeys this file's rule about headers: it includes
-// <dlfcn.h> and libc and nothing else.
-#include "pmlog.h"
+// <dlfcn.h> and libc and nothing else. Deliberately not glog, which is the logging API
+// everywhere else in this port: glog is not initialised until app/main.cpp is several
+// statements in, and this runs before Qt, before QGuiApplication and before that. A refusal
+// routed through an uninitialised glog goes to stderr, which under SAM is /dev/null, which
+// is the silent death this whole file exists to replace.
+#include "PmLog.h"
 
 // What this binary was compiled against, as a type rather than as a word about a type.
 // qt5/CMakeLists.txt reads `float` or `double` off the floor firmware's dump at configure
@@ -99,8 +103,8 @@ extern "C" void rn_webos_check_qt_abi() {
     //   ares-shell -d <tv> -r "grep qreal /var/log/legacy-log"
     //
     // PmLogLib is how every other webOS component logs and is what reaches
-    // /var/log/messages, so that is where this goes now - see app/pmlog.h for why it is
-    // reached by dlopen and why through the deprecated PmLogPrint_.
+    // /var/log/messages, so that is where this goes now - see platform/PmLog.h for why it
+    // is reached by dlopen and why NOT through the deprecated PmLogPrint_.
     //
     //   ares-shell -d <tv> -r "grep qreal /var/log/messages"
     //

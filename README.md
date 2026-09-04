@@ -409,7 +409,15 @@ ares-install -d <tv> dist/org.example.app_1.0.0_arm.ipk
 ares-do -d <tv> launch org.example.app
 ```
 
-The app's own output lands in `/tmp/rn-app.log` on the television.
+The app's own output goes to the television's system log, the same place every other
+webOS component logs, under the msgid of the source file that wrote it:
+
+```sh
+ares-shell -d <tv> -r "grep rn-app /var/log/messages"
+```
+
+Set `RN_WEBOS_LOG=<path>` if you would rather have the whole stream in a file to pull off
+the set; nothing is written to `/tmp` unless you ask for it.
 
 **What is not there yet.** A native module, or any third-party package with a native
 component, still needs this repository and the NDK - `react_codegen_rncore` is generated

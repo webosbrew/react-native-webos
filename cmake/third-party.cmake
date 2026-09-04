@@ -33,6 +33,13 @@ add_library(boost INTERFACE)
 
 add_library(webos_compat STATIC "${RN_WEBOS_COMPAT_DIR}/webos_compat.c")
 
+# And an include root for compat/ itself, which is not only webos_compat.h: glog_init.h
+# declares the one call app/main.cpp makes to start the log sink. cmake/flags.cmake already
+# force-includes webos_compat.h into every translation unit by absolute path, so this
+# directory is effectively global already - naming it here is what lets a second header in
+# it be reached by name rather than by a relative path out of app/.
+include_directories("${RN_WEBOS_COMPAT_DIR}")
+
 foreach (_dependency IN ITEMS fast_float fmt double-conversion glog folly)
     add_subdirectory("${RN_WEBOS_THIRD_PARTY_DIR}/${_dependency}"
             "third-party/${_dependency}")
