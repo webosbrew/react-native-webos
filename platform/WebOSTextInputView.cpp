@@ -750,6 +750,79 @@ void WebOSTextInputView::setFocused(bool focused) {
     }
 }
 
+// The half of focus that needs a scene, done once there is one.
+//
+// A mounting transaction creates a view, gives it its props and only THEN inserts it into
+// the tree - see the Insert case in MountingManager - and an autoFocus field is granted its
+// focus from that same transaction, by MountingManager::grantAutoFocus. So setFocused(true)
+// runs on an item whose window() and parentItem() are both null, and the parts of it that
+// need a scene have nowhere to land. Measured on the host with
+// examples/apps/basic/probe-oskfocus.js.
+//
+// What that actually costs is narrower than it looks, and worth writing down so that the
+// next reader does not come here to fix the wrong half:
+//
+//   forceActiveFocus() is NOT lost, which is the surprise. With no window it cannot make
+//   the item the window's active focus item, but QQuickItem::setFocus(true) records the
+//   wish on the item itself and Qt hands it to the window when the item is parented into a
+//   scene. Measured with the probe: through the whole of setFocused the field has
+//   hasFocus() true and hasActiveFocus() false, and by two milliseconds later it has active
+//   focus - it answers inputMethodQuery, which Qt asks of nothing but the focus object, and
+//   a typed 'Q' arrives at keyPressEvent. So an autoFocus field is NOT unreachable from a
+//   USB keyboard, whatever the shape of the bug suggests; do not go looking for that.
+//
+//   It is asked for again below all the same, and for one concrete reason: the replay
+//   happens AFTER this point, and the two calls that follow need it to have happened
+//   already. Measured - hasActiveFocus() is false on entry here and true immediately after
+//   the call, in the same stack. It is also what covers an item that leaves the scene and
+//   comes back, which is how Fabric expresses a reorder: Remove then Insert, carried out in
+//   MountingManager as setParentItem(nullptr) and setParentItem(parent), with FocusManager
+//   still holding the field as focused throughout because viewDetached deliberately treats
+//   a reparent as something other than a blur. forceActiveFocus() on an item that already
+//   has active focus is a no-op, so being sure costs nothing.
+//
+//   The two input-method calls ARE lost, and they are why this override exists. Both
+//   QInputMethod::show() and QInputMethod::update() act on the application's focus OBJECT,
+//   and an item that is in no window cannot be the focus object of one - so the panel is
+//   asked to appear for nobody, and the context is asked to re-read a field it was never
+//   pointed at. That is invisible on a desktop, where nothing answers either call, and it
+//   is the whole of text entry on a television: LG's on-screen keyboard is MaliitServer
+//   over wayland, and what it is never told it cannot use. A panel with no
+//   ImSurroundingText and no ImCursorPosition still appears to work, because it appends
+//   blindly - but predictive correction and any replacement range behind the caret are
+//   applied against a cursor it was never given, which is #30's commit-at-caret bug one
+//   layer up.
+//
+// Deliberately NOT the rest of setFocused(true). The caret seeding and the
+// clearTextOnFocus / selectTextOnFocus branches are what focus does to the VALUE, they
+// have already happened by now, and doing them again on a reparent would empty a field the
+// viewer has typed into or throw their cursor back to the end of it while they look at it.
+// This re-applies only what the missing window swallowed.
+void WebOSTextInputView::itemChange(ItemChange change, const ItemChangeData &value) {
+    WebOSView::itemChange(change, value);
+    // Both directions arrive here. Leaving a scene is somebody else's business: an unmount
+    // reaches setFocused(false) through FocusManager::viewUnmounted, which is what lowers
+    // the panel, and a reparent is followed by the Insert this is waiting for.
+    if (change != ItemSceneChange || value.window == nullptr) {
+        return;
+    }
+    // Only for a field that believes it is focused, so that arriving in a scene never
+    // raises the keyboard for a field the viewer is not in - every other <TextInput> on
+    // the screen enters the same scene in the same transaction. editable_ rather than
+    // canEdit(), to match exactly the guard setFocused uses: a readOnly field still takes
+    // focus and still shows a caret, and it is the same field here as it is there.
+    if (!isFocused() || !editable_) {
+        return;
+    }
+    forceActiveFocus();
+    // Before show(), not after: the panel is being raised for THIS field, and it should
+    // read the field it is being raised for rather than whatever it last held.
+    refreshInputMethod();
+    if (wantsSoftInput()) {
+        QGuiApplication::inputMethod()->show();
+    }
+}
+
 void WebOSTextInputView::inputMethodEvent(QInputMethodEvent *event) {
     // Two halves: preedit is what the keyboard is still composing and is drawn but not
     // committed; commitString is what it decided on. Both arrive here, sometimes together.

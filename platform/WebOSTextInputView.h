@@ -75,6 +75,10 @@ protected:
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
     void keyPressEvent(QKeyEvent *event) override;
     void geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry) override;
+    // Focus granted during the mounting transaction is granted to an item that is not in a
+    // scene yet, and the input-method half of what that focus means needs one. This is
+    // where that half is done, once there is a window. See the definition.
+    void itemChange(ItemChange change, const ItemChangeData &value) override;
 
 private:
     void setText(const QString &text, bool notify);

@@ -682,8 +682,10 @@ int main(int argc, char *argv[]) {
                 if (target == nullptr) {
                     fprintf(stderr, "[host] --commit: nothing holds input-method focus, so "
                                     "there is nobody to commit to. A field focused during the "
-                                    "mounting transaction never takes Qt's active focus; focus "
-                                    "it from an effect instead.\n");
+                                    "mounting transaction takes active focus a couple of "
+                                    "milliseconds later, when Qt replays the flag on being "
+                                    "parented - so if this fired early, give it longer with "
+                                    "--commit-after, or focus the field from an effect.\n");
                     return;
                 }
                 QInputMethodEvent event;

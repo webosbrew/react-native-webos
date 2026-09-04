@@ -37,11 +37,13 @@
  * FIRST paint is the one that scrolls, where a field focused later has already painted once
  * and had a texture put on its node.
  *
- * B is focused from an effect, which is what gives it Qt's active focus - and that is what
- * `--commit` and printable characters both need. A field focused during the mounting
- * transaction has no window yet, so forceActiveFocus() does nothing and neither reaches it.
- * That is a real gap of its own and not this issue's; it is why B exists rather than one
- * field doing both jobs.
+ * B is focused from an effect, so it holds Qt's active focus by the time the burst lands,
+ * which is what `--commit` needs: an input-method event goes to the window's active focus
+ * item. A field focused during the mounting transaction has no window at that moment, and
+ * while it does end up with active focus - Qt records the flag and replays it once the item
+ * is parented, measured at about 2 ms later - the timing is not something a burst on a fixed
+ * timer should have to race. B exists so the commit half of this suite is not sitting on
+ * that race.
  *
  * Run it the way the smoke job does:
  *
