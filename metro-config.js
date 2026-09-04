@@ -68,6 +68,15 @@ const PLATFORM_MODULES = {
     // app moves the highlight here, would fail with "undefined is not a function".
     'Libraries/Components/AccessibilityInfo/legacySendAccessibilityEvent': path.join(
         __dirname, 'js', 'legacySendAccessibilityEvent.webos.js'),
+    // And the module above it, which is issue #17 itself. AccessibilityInfo.js resolves
+    // fine and asks the wrong question: every one of its ten queries is if-android /
+    // else-the-iOS-module, so webos takes the else and rejects against a UIKit module that
+    // cannot exist here, while announceForAccessibility ends at an optional chain on null
+    // and returns as though it worked. The native module those calls should reach -
+    // NativeAccessibilityInfoCxxSpec in platform/CoreModules.h - has been registered and
+    // answering honestly since focus was written; nothing in JavaScript could reach it.
+    'Libraries/Components/AccessibilityInfo/AccessibilityInfo': path.join(
+        __dirname, 'js', 'AccessibilityInfo.webos.js'),
     // react-native-tvos keeps the remote's API at these two paths. Stock React Native has
     // neither, so an app ported from a TV fork resolves nothing and gets undefined; this
     // answers for both - and it answers for the named exports too, which an earlier version
