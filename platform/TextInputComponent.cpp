@@ -43,6 +43,41 @@ void WebOSTextInputEventEmitter::onSubmitEditing(const std::string &text) const 
     dispatchEvent("submitEditing", payloadWithText(text));
 }
 
+// The key as React Native names it: "Enter", "Backspace", or the character that was typed,
+// space included. Not a key CODE - an app matching on `e.nativeEvent.key === 'Enter'` is
+// the whole reason this event exists, and a number would break every one of them.
+void WebOSTextInputEventEmitter::onKeyPress(const std::string &key) const {
+    dispatchEvent("keyPress", [key](jsi::Runtime &runtime) {
+        auto payload = jsi::Object(runtime);
+        payload.setProperty(runtime, "key", jsi::String::createFromUtf8(runtime, key));
+        return jsi::Value(runtime, payload);
+    });
+}
+
+// A range even though a remote can only ever produce a caret, because that is the object
+// React Native's own inputs send and what an app destructures out of it. Where there is no
+// selection the two ends are equal - see the note on caret_ in WebOSTextInputView.h.
+void WebOSTextInputEventEmitter::onSelectionChange(int start, int end) const {
+    dispatchEvent("selectionChange", [start, end](jsi::Runtime &runtime) {
+        auto payload = jsi::Object(runtime);
+        auto selection = jsi::Object(runtime);
+        selection.setProperty(runtime, "start", start);
+        selection.setProperty(runtime, "end", end);
+        payload.setProperty(runtime, "selection", selection);
+        return jsi::Value(runtime, payload);
+    });
+}
+
+void WebOSTextInputEventEmitter::onContentSizeChange(double width, double height) const {
+    dispatchEvent("contentSizeChange", [width, height](jsi::Runtime &runtime) {
+        auto payload = jsi::Object(runtime);
+        auto size = jsi::Object(runtime);
+        size.setProperty(runtime, "width", width);
+        size.setProperty(runtime, "height", height);
+        payload.setProperty(runtime, "contentSize", size);
+        return jsi::Value(runtime, payload);
+    });
+}
 
 // How big an input wants to be when nothing has said otherwise.
 //

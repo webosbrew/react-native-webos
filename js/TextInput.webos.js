@@ -26,6 +26,22 @@ const WebOSTextInput = NativeComponentRegistry.get('WebOSTextInput', () => ({
         topChange: {registrationName: 'onChange'},
         topEndEditing: {registrationName: 'onEndEditing'},
         topSubmitEditing: {registrationName: 'onSubmitEditing'},
+
+        // Issue #30. Without these an app cannot observe a keystroke or the caret, and the
+        // auto-growing multiline box - which is how every message composer is built - cannot
+        // be built at all. onKeyPress carries what React Native's own platforms carry:
+        // 'Enter', 'Backspace', or the character typed. onSelectionChange is the one that
+        // earns its place on a television specifically, where the caret is moved by the
+        // remote's arrows rather than by a tap, so an app has no other way to follow it.
+        topKeyPress: {registrationName: 'onKeyPress'},
+        topSelectionChange: {registrationName: 'onSelectionChange'},
+
+        // topContentSizeChange is missing from this list deliberately, not by oversight.
+        // BaseViewConfig.webos.js:102 already declares it, and React Native composes the
+        // platform base config over every component's partial one
+        // (NativeComponent/ViewConfig.js:31-33), so it arrives here already. Declaring it
+        // again would be a second copy of one fact, and the two would eventually disagree.
+        // Only the C++ emit was ever missing.
     },
     validAttributes: {
         style: ReactNativeStyleAttributes,

@@ -37,6 +37,19 @@ public:
     void onChange(const std::string &text) const;
     void onEndEditing(const std::string &text) const;
     void onSubmitEditing(const std::string &text) const;
+
+    // And the three an app cannot do without and this platform had none of (#30). The
+    // auto-growing composer - a message box that gets taller as it fills - is built out of
+    // onContentSizeChange and nothing else, so without these a whole shape of input simply
+    // could not be written against this renderer.
+    //
+    // The payloads are React Native's, not this port's: {key} for a keystroke, a
+    // {selection:{start,end}} object for the caret, a {contentSize:{width,height}} object
+    // for the laid-out text. An app written for Android or iOS reads these callbacks
+    // without knowing which platform produced them, so the shape is not ours to simplify.
+    void onKeyPress(const std::string &key) const;
+    void onSelectionChange(int start, int end) const;
+    void onContentSizeChange(double width, double height) const;
 };
 
 // A shadow node rather than an alias, because a text input has to MEASURE ITSELF.
