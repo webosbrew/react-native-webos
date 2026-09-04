@@ -24,6 +24,10 @@
 
 #include "DevServer.h"
 #include "JsLog.h"
+// The system log, for the one message below that has nowhere else to go. Header-only on
+// purpose - a compat build compiles this file twice into two sealed halves; app/pmlog.h
+// says why that rules out a shared translation unit.
+#include "pmlog.h"
 #include "ReactHost.h"
 #include "Startup.h"
 #include "webos_shell.h"
@@ -270,13 +274,32 @@ RN_WEBOS_MAIN {
         }
         const QByteArray requested = qgetenv("RN_WEBOS_LOG");
         if (requested != "-") {
+            // Named after the APP, not after the binary, and that is the whole point.
+            //
+            // Every app packaged from the runtime has the same executable name - cmake's
+            // webos_add_runtime stages it as `rn-app` deliberately, so an app writing its
+            // own appinfo does not have to know which sample it came from - so a path built
+            // from basename(argv[0]) is the SAME path for every React Native app on the
+            // set. /tmp is shared, and SAM runs each app under its own jail user, so the
+            // first app to run owns /tmp/rn-app.log at mode 644 and every other app's
+            // freopen fails with EACCES. redirectStdioToFile returns false, nothing says
+            // so, and that app has no log at all for the rest of its life.
+            //
+            // Measured on uh6100: /tmp/rn-app.log owned by uid 6214 from one app, a second
+            // app running as 5505, stdout still on SAM's socket and stderr on /dev/null.
+            // Two apps installed is enough, and it made every failure on the television
+            // look like the app simply not starting.
+            const QByteArray appId = qgetenv("APPID");
             std::string logPath = requested.isEmpty()
                                   ? "/tmp/" +
-                                            ((argc > 0 && argv[0] != nullptr)
-                                                     ? QFileInfo(QString::fromUtf8(argv[0]))
-                                                               .fileName()
-                                                               .toStdString()
-                                                     : std::string("rn-app")) +
+                                            (!appId.isEmpty()
+                                                     ? appId.toStdString()
+                                                     : ((argc > 0 && argv[0] != nullptr)
+                                                                ? QFileInfo(QString::fromUtf8(
+                                                                            argv[0]))
+                                                                          .fileName()
+                                                                          .toStdString()
+                                                                : std::string("rn-app"))) +
                                             ".log"
                                   : requested.toStdString();
             // Through JsLog rather than a freopen here, because that file needs a CEILING
@@ -286,6 +309,25 @@ RN_WEBOS_MAIN {
             // back. platform/JsLog.h owns both of this port's log files and the one rule
             // they share; capRedirectedStdio below is what enforces it.
             redirected = facebook::react::webos::redirectStdioToFile(logPath);
+            if (!redirected) {
+                // Nowhere to say this except the system log: stdout is whatever SAM handed
+                // over and stderr is /dev/null, which is exactly the situation being
+                // reported. It goes through PmLog and so lands in /var/log/messages, the
+                // same place app/abiguard.cpp writes - this was a syslog(3) call, and
+                // syslog puts a jailed app's line in /var/log/legacy-log instead, measured
+                // on uh6100 (webOS 3.4.0). See app/pmlog.h.
+                //
+                //   ares-shell -d <tv> -r "grep '\[log\]' /var/log/messages"
+                //
+                // The helper's stderr copy is kept rather than suppressed: nothing else
+                // here prints this, and in the by-hand case under jailer stderr is real and
+                // is the only thing the operator is watching.
+                rn_webos_report(
+                        "RNLOGOPENFAIL",
+                        "[log] could not open %s for writing - this app will produce no log. "
+                        "Another app's jail user probably owns it; remove it and relaunch.",
+                        logPath.c_str());
+            }
         }
     }
 

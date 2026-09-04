@@ -26,9 +26,12 @@
  * rn-example and rn-official and on neither of the compat targets.
  */
 #include <dlfcn.h>
-#include <syslog.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+// Only for the refusal below, and it obeys this file's rule about headers: it includes
+// <dlfcn.h> and libc and nothing else.
+#include "pmlog.h"
 
 // What this binary was compiled against, as a type rather than as a word about a type.
 // qt5/CMakeLists.txt reads `float` or `double` off the floor firmware's dump at configure
@@ -84,18 +87,27 @@ extern "C" void rn_webos_check_qt_abi() {
     // black screen to anyone who launches the app normally - and not being invisible is the
     // whole point of this guard.
     //
-    // syslog does get out of the jail: /dev/log is bound into it, and a SAM-launched app's
-    // message lands in **/var/log/legacy-log** - NOT /var/log/messages, which is where one
-    // would look first and where this does not appear. Measured on uh6100 (webOS 3.4.0),
-    // where a wrong-ABI launch leaves exactly this:
+    // PmLog is what gets out of the jail AND lands somewhere anyone looks. This used to be
+    // a syslog(3) call, which also escapes - /dev/log is bound into the jail - but which
+    // puts a SAM-launched app's message in **/var/log/legacy-log**, NOT in
+    // /var/log/messages. Measured on uh6100 (webOS 3.4.0): a wrong-ABI launch left exactly
+    // this, and left nothing at all in the file one greps first.
     //
     //   user.err rn-app[805] [abi] refusing to start: built for qreal=float, this
     //   television's Qt is qreal=double. ...
     //
     //   ares-shell -d <tv> -r "grep qreal /var/log/legacy-log"
     //
-    // stderr stays for the by-hand case - `jailer -t native_devmode`, which is how one runs
-    // an app to watch it start - where it is what one actually sees.
+    // PmLogLib is how every other webOS component logs and is what reaches
+    // /var/log/messages, so that is where this goes now - see app/pmlog.h for why it is
+    // reached by dlopen and why through the deprecated PmLogPrint_.
+    //
+    //   ares-shell -d <tv> -r "grep qreal /var/log/messages"
+    //
+    // The _quiet form, because the long-form wording above has already gone to stderr and
+    // the helper would otherwise print a second, shorter copy of the same news. stderr
+    // matters for the by-hand case - `jailer -t native_devmode`, which is how one runs an
+    // app to watch it start - where it is what one actually sees.
     fprintf(stderr,
             "[abi] refusing to start: this binary was built for a Qt with qreal=%s, and "
             "this television's Qt has qreal=%s.\n"
@@ -107,11 +119,10 @@ extern "C" void rn_webos_check_qt_abi() {
             "(-DRN_WEBOS_COMPAT=ON, build/runtime-compat/), which carries both halves and "
             "runs on either.\n",
             qrealName(kBuiltForDouble), qrealName(haveDouble));
-    openlog("rn-app", LOG_PID, LOG_USER);
-    syslog(LOG_ERR,
-           "[abi] refusing to start: built for qreal=%s, this television's Qt is qreal=%s. "
-           "Install the runtime built for this set, or the compat runtime which carries both.",
-           qrealName(kBuiltForDouble), qrealName(haveDouble));
-    closelog();
+    rn_webos_report_quiet(
+            "RNABIMISMATCH",
+            "[abi] refusing to start: built for qreal=%s, this television's Qt is qreal=%s. "
+            "Install the runtime built for this set, or the compat runtime which carries both.",
+            qrealName(kBuiltForDouble), qrealName(haveDouble));
     exit(EXIT_FAILURE);
 }
