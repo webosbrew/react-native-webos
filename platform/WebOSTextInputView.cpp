@@ -816,6 +816,19 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
             revealCaret(caret.y(), caret.y() + metrics.height(), contentHeight);
             if (!qFuzzyCompare(previousOffset, scrollOffset_)) {
                 painter.end();
+                // Hand the texture over before leaving, even though this image was drawn
+                // against an origin that has just been superseded - the repaint scheduled
+                // on the next line draws it again properly.
+                //
+                // Returning without it is a SIGSEGV, not a missing frame: the node is
+                // already in the scene graph, and a node whose texture was never set is one
+                // the render thread dereferences through a null pointer
+                // (QSGTexture::setFiltering, address 0x8). Nothing reaches this on a FIRST
+                // paint while the caret begins at 0, because position 0 is on the first line
+                // and a first line is never scrolled out of view - which is the only reason
+                // this has never been seen.
+                textureNode_->replaceTexture(window()->createTextureFromImage(image));
+                textureNode_->setRect(boundingRect());
                 textDirty_ = true;
                 update();
                 return root;
