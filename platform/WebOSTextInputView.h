@@ -17,6 +17,10 @@
 
 #include "TextInputComponent.h"
 
+#include <utility>
+
+#include <QtCore/QMarginsF>
+#include <QtCore/QSizeF>
 #include <QtCore/QString>
 #include <QtGui/QTextLayout>
 #include <QtQuick/QSGSimpleTextureNode>
@@ -103,9 +107,34 @@ private:
     // autoCapitalize, applied to text about to be appended.
     QString capitalized(const QString &incoming) const;
     // Builds the layout the way the paint pass does, so that caret arithmetic outside
-    // updatePaintNode agrees with what is on screen.
-    void buildLayout(QTextLayout &layout, qreal contentWidth) const;
+    // updatePaintNode agrees with what is on screen. Returns the size the text laid out to,
+    // which is what onContentSizeChange reports.
+    QSizeF buildLayout(QTextLayout &layout, qreal contentWidth) const;
+    // contentInsets(), with Sandstone's horizontal padding filled in where the app set
+    // none. The paint pass and every measurement outside it have to agree on where the
+    // content box is, and they did not while this arithmetic lived inline in
+    // updatePaintNode - a field with no padding of its own wrapped its text at one width
+    // and computed its caret at another.
+    QMarginsF effectiveContentInsets() const;
     int caretLineDelta(int delta) const;
+    // Sends onSelectionChange if the caret has actually moved since the last one. caret_ is
+    // written from thirteen places and most of those writes are a step in something larger,
+    // so this is called liberally at the end of whatever consumed the key rather than next
+    // to each assignment; the comparison below is what keeps that from being noisy.
+    // {start, end} as onSelectionChange reports it, from whatever the caret is doing now.
+    std::pair<int, int> currentSelection() const;
+    // Record the current selection as already-reported, without reporting it. Focus uses
+    // this; see the definition for why that moment in particular must stay silent.
+    void rememberSelection();
+    void emitSelectionIfChanged();
+    // Sends onContentSizeChange if the laid-out text is a different size than last time.
+    //
+    // GUI THREAD ONLY. The paint pass computes this same size and throws it away, and
+    // reaching for it there is the tempting version of this - but updatePaintNode runs on
+    // the RENDER thread, and dispatching a JavaScript event from there is the same class of
+    // bug as #52, where scene-graph textures were freed with no barrier between the two
+    // threads. So it is laid out a second time, here, where an event is allowed to go out.
+    void updateContentSize();
     bool canEdit() const { return editable_ && !readOnly_; }
 
     QString text_;
@@ -179,6 +208,12 @@ private:
     // resolves cursorColor first and a caret colour is a poor highlight.
     QColor selectionColor_;
     bool textDirty_{true};
+    // What was last sent to JavaScript, so that nothing is sent twice. The impossible
+    // starting values matter: they are what makes the first real selection and the first
+    // real content size differ from "nothing yet" and go out.
+    int lastSelectionStart_{-1};
+    int lastSelectionEnd_{-1};
+    QSizeF lastContentSize_{-1, -1};
     OwningTextureNode *textureNode_{nullptr};
 };
 

@@ -130,6 +130,11 @@ void WebOSTextInputView::applyTextInputProps(const WebOSTextInputProps &props) {
     // Qt's own forceActiveFocus() sets a flag nothing on this platform reads. MountingManager
     // grants it after the transaction, which is also the only moment the view is certainly
     // mounted and laid out.
+
+    // Last, because almost everything above can change how the text lays out - the font, the
+    // padding, multiline, the number of lines, the mask a secure field draws instead of the
+    // value - and the size reported has to be the one that comes out of all of them together.
+    updateContentSize();
 }
 
 // The keyboard a field asks for, as the one thing the protocol between here and LG's
@@ -320,7 +325,7 @@ QString WebOSTextInputView::capitalized(const QString &incoming) const {
 // Where the caret sits within the laid-out text. Asking the layout rather than measuring a
 // substring is what makes this correct on a wrapped line: the caret after the last
 // character of a wrapped word belongs at the end of that line, not the start of the next.
-void WebOSTextInputView::buildLayout(QTextLayout &layout, qreal contentWidth) const {
+QSizeF WebOSTextInputView::buildLayout(QTextLayout &layout, qreal contentWidth) const {
     QTextOption option = layout.textOption();
     option.setWrapMode(multiline_ ? QTextOption::WrapAtWordBoundaryOrAnywhere
                                   : QTextOption::NoWrap);
@@ -338,16 +343,37 @@ void WebOSTextInputView::buildLayout(QTextLayout &layout, qreal contentWidth) co
     // bug this shape exists to prevent: alignment measured against 1.0e7 puts a
     // right-aligned value ten million pixels to the right of a field that then renders
     // blank - not misaligned, empty - which is issue #10.
-    layoutText(layout, multiline_ ? contentWidth : 1.0e7, multiline_ ? maximumNumberOfLines_ : 1,
-               textAttributes_.alignment.value_or(TextAlignment::Natural),
-               std::numeric_limits<Float>::quiet_NaN(), EllipsizeMode::Clip, FontFit(),
-               contentWidth);
+    // The size comes back rather than being dropped on the floor, because it is the one
+    // thing onContentSizeChange needs and laying the text out twice to get it would be two
+    // layouts that can disagree.
+    return layoutText(layout, multiline_ ? contentWidth : 1.0e7,
+                      multiline_ ? maximumNumberOfLines_ : 1,
+                      textAttributes_.alignment.value_or(TextAlignment::Natural),
+                      std::numeric_limits<Float>::quiet_NaN(), EllipsizeMode::Clip, FontFit(),
+                      contentWidth);
+}
+
+// Sandstone's InputField carries .625rem either side, and an app that sets its own padding
+// gets that instead; this only fills the gap where there is none, so the text does not sit
+// against the border of the box drawn behind it.
+//
+// It lived inline in the paint pass, which meant the paint pass was the only thing that knew
+// where the content box was: caretLineDelta wrapped its text at the full width of a field
+// with no padding while updatePaintNode wrapped it ten pixels narrower, and on a multiline
+// box the two picked different line breaks. One function, so they cannot.
+QMarginsF WebOSTextInputView::effectiveContentInsets() const {
+    QMarginsF insets = contentInsets();
+    if (insets.left() <= 0 && insets.right() <= 0) {
+        insets.setLeft(defaults::kInputPaddingX);
+        insets.setRight(defaults::kInputPaddingX);
+    }
+    return insets;
 }
 
 // Where the caret lands one line up or down, keeping its horizontal position - the way a
 // caret behaves in every text box, rather than jumping to the start of the next line.
 int WebOSTextInputView::caretLineDelta(int delta) const {
-    const QMarginsF &insets = contentInsets();
+    const QMarginsF insets = effectiveContentInsets();
     const qreal contentWidth = std::max(qreal(0), width() - insets.left() - insets.right());
     QTextLayout layout(displayText(), fontFor(textAttributes_, defaults::kInputFontSize));
     buildLayout(layout, contentWidth);
@@ -378,9 +404,19 @@ bool WebOSTextInputView::handleFocusKey(const std::string &key) {
         if (!canEdit()) {
             return false;
         }
+        // Before the submit, so that an app sees onKeyPress ahead of whatever the Enter
+        // went on to do - the order every other platform reports these in.
+        if (const auto *events = emitter()) {
+            events->onKeyPress("Enter");
+        }
         applySubmit();
+        emitSelectionIfChanged();
         return true;
     }
+    // No onKeyPress for the arrow keys, deliberately. React Native documents the event as
+    // carrying "Enter", "Backspace" or the typed character, and an arrow does not type
+    // anything; where the caret went is onSelectionChange's business, which is emitted from
+    // every path below. Adding them here would send apps keys their handlers do not expect.
     // Moving the caret collapses a select-all rather than moving within it, which is what
     // an arrow key does to a selection everywhere else. Left collapses to the start and right
     // to the end, and neither leaves the field - the whole value was highlighted, so there is
@@ -390,6 +426,7 @@ bool WebOSTextInputView::handleFocusKey(const std::string &key) {
         caret_ = key == "ArrowLeft" ? 0 : length;
         textDirty_ = true;
         update();
+        emitSelectionIfChanged();
         return true;
     }
 
@@ -414,6 +451,7 @@ bool WebOSTextInputView::handleFocusKey(const std::string &key) {
     }
     textDirty_ = true;
     update();
+    emitSelectionIfChanged();
     return true;
 }
 
@@ -445,6 +483,106 @@ void WebOSTextInputView::revealCaret(qreal caretTop, qreal caretBottom,
 
 const WebOSTextInputEventEmitter *WebOSTextInputView::emitter() const {
     return dynamic_cast<const WebOSTextInputEventEmitter *>(eventEmitter().get());
+}
+
+// Where the caret is right now, in the shape onSelectionChange reports it.
+std::pair<int, int> WebOSTextInputView::currentSelection() const {
+    // A position, not a range - see the note on caret_ in the header. The whole-field
+    // highlight selectTextOnFocus makes is the one exception, and is the only time these
+    // two ends differ.
+    return {selectAll_ ? 0 : caret_, selectAll_ ? text_.length() : caret_};
+}
+
+// Take note of where the caret is WITHOUT telling JavaScript about it, so that the next real
+// move is what gets reported.
+//
+// This exists for one moment: focus arriving. Seeding the caret to the end of the text is not
+// a change a viewer made, it is the state the field starts in - and on a television, where
+// the remote sweeps focus across every field on a screen, announcing a caret for each one as
+// it passes would be noise an app has to filter.
+//
+// It is also what keeps the event off the mounting transaction. Automatic focus placement
+// runs inside the first transaction, BEFORE React has registered this component's own view
+// config - registration is deferred until the component first renders, and only the base
+// config's events (js/BaseViewConfig.webos.js) are in place before that. An event dispatched
+// in that window is fatal: React throws `Unsupported top level event type
+// "topSelectionChange" dispatched`, which took the behaviour suite from 116 mounted items to
+// 41 and killed two checks that had nothing to do with text. onChange and onEndEditing never
+// found this because neither can fire before a viewer has typed; a selection can, because
+// focus alone produces one.
+void WebOSTextInputView::rememberSelection() {
+    const auto selection = currentSelection();
+    lastSelectionStart_ = selection.first;
+    lastSelectionEnd_ = selection.second;
+}
+
+// onSelectionChange, from wherever the caret settled.
+//
+// Called at the end of everything that consumes a key rather than beside each of the
+// thirteen writes to caret_, because most of those writes are one step of a larger edit -
+// appendTyped clears a select-all, moves the caret to 0 and then inserts - and reporting
+// each of them would send JavaScript positions the caret never visibly occupied. Over-
+// calling is free: nothing goes out unless the pair actually differs from the last one.
+//
+// Unfocused fields say nothing at all. An unfocused caret is not a caret anyone can see, and
+// this is also what stops every field on a screen announcing {0, 0} as it mounts, since
+// applyTextInputProps seeds the value through setText before focus has been anywhere near it.
+void WebOSTextInputView::emitSelectionIfChanged() {
+    if (!isFocused()) {
+        return;
+    }
+    const auto [start, end] = currentSelection();
+    if (start == lastSelectionStart_ && end == lastSelectionEnd_) {
+        return;
+    }
+    const auto *events = emitter();
+    if (events == nullptr) {
+        return;
+    }
+    // Recorded only once it has actually gone out. A view whose emitter has not been
+    // attached yet would otherwise remember a selection nobody was told about, and never
+    // send it once there was somebody to tell.
+    lastSelectionStart_ = start;
+    lastSelectionEnd_ = end;
+    events->onSelectionChange(start, end);
+}
+
+// onContentSizeChange: how big the text laid out, padding included.
+//
+// The layout is built here rather than taken from the paint pass because the paint pass runs
+// on the render thread; see the note on the declaration. It costs one extra QTextLayout per
+// edit, which is the price of not dispatching into the JavaScript runtime from a thread that
+// has no business being there.
+//
+// Not gated on focus, unlike the selection: an auto-growing box has to report its height
+// whether or not anyone is editing it, since the app sizing itself around that number is
+// laying out a screen rather than following a caret.
+void WebOSTextInputView::updateContentSize() {
+    // Nothing useful to say before the item has been laid out. A multiline box measured
+    // against a zero content width wraps every character onto its own line and would report
+    // a height of the whole text; geometryChanged calls back here the moment there is a real
+    // width to measure against.
+    if (width() <= 0) {
+        return;
+    }
+    const QMarginsF insets = effectiveContentInsets();
+    const qreal contentWidth = std::max(qreal(0), width() - insets.left() - insets.right());
+    QTextLayout layout(displayText(), fontFor(textAttributes_, defaults::kInputFontSize));
+    const QSizeF laid = buildLayout(layout, contentWidth);
+    // React Native's contentSize for a TextInput is the padding box, not the text box - an
+    // app that sets the height it is handed straight back onto the field would otherwise
+    // lose its own padding on every keystroke and shrink until the text was clipped.
+    const QSizeF size(laid.width() + insets.left() + insets.right(),
+                      laid.height() + insets.top() + insets.bottom());
+    if (size == lastContentSize_) {
+        return;
+    }
+    const auto *events = emitter();
+    if (events == nullptr) {
+        return;
+    }
+    lastContentSize_ = size;
+    events->onContentSizeChange(size.width(), size.height());
 }
 
 QString WebOSTextInputView::displayText() const {
@@ -526,12 +664,14 @@ void WebOSTextInputView::appendTyped(const QString &incoming) {
         next.insert(caret_, piece.left(room));
         caret_ += room;
         setText(next, true);
+        emitSelectionIfChanged();
         return;
     }
     QString next = text_;
     next.insert(caret_, piece);
     caret_ += piece.length();
     setText(next, true);
+    emitSelectionIfChanged();
 }
 
 void WebOSTextInputView::setText(const QString &text, bool notify) {
@@ -552,6 +692,14 @@ void WebOSTextInputView::setText(const QString &text, bool notify) {
             events->onChange(text_.toStdString());
         }
     }
+    // Both of these regardless of `notify`: a value pushed in from JavaScript moves the
+    // caret and changes how tall the text lays out just as surely as a keystroke does, and
+    // an app that grows a box around its own controlled value has to hear about it. The
+    // selection one gates itself on focus, which is what keeps a mounting field - where
+    // applyTextInputProps calls this with notify false - from announcing a caret nobody put
+    // anywhere.
+    emitSelectionIfChanged();
+    updateContentSize();
 }
 
 void WebOSTextInputView::setFocused(bool focused) {
@@ -562,6 +710,15 @@ void WebOSTextInputView::setFocused(bool focused) {
 
     if (focused) {
         forceActiveFocus();
+        // The caret goes to the END of whatever is already there. This is what every other
+        // platform does when a field takes focus, and not doing it was #30's second half:
+        // caret_ kept the 0 it was constructed with, so a field with defaultValue="plain
+        // default" turned the first two keystrokes into "XYplain default" - a prefilled edit
+        // form or a search box holding the last query had its value corrupted by the first
+        // thing the viewer typed. Seeded BEFORE the two props below, which are the cases
+        // where focus means something other than "carry on from the end" and still override
+        // it exactly as they did.
+        caret_ = text_.length();
         // What focus does to the value it found. clearTextOnFocus empties the field and says
         // so, because JavaScript owns the value and a controlled input would put it straight
         // back otherwise. selectTextOnFocus highlights the whole of it instead, so the next
@@ -581,6 +738,9 @@ void WebOSTextInputView::setFocused(bool focused) {
         if (wantsSoftInput()) {
             QGuiApplication::inputMethod()->show();
         }
+        // Remembered rather than emitted - see rememberSelection for why focus is the one
+        // moment this event must NOT go out.
+        rememberSelection();
     } else {
         selectAll_ = false;
         if (const auto *events = emitter()) {
@@ -594,6 +754,18 @@ void WebOSTextInputView::inputMethodEvent(QInputMethodEvent *event) {
     // Two halves: preedit is what the keyboard is still composing and is drawn but not
     // committed; commitString is what it decided on. Both arrive here, sometimes together.
     if (!event->commitString().isEmpty() || event->replacementLength() > 0) {
+        // One onKeyPress per character of the commit, before the text moves - React Native's
+        // contract is that onKeyPress precedes onChange. On a television the on-screen
+        // keyboard is the primary input and a commit is normally one character, so this is
+        // normally one event; a multi-character IME conversion has no single "key" that was
+        // pressed, and one event per character is the closest honest reading of "the
+        // character that was typed in".
+        if (const auto *events = emitter()) {
+            const QString commit = event->commitString();
+            for (int i = 0; i < commit.length(); ++i) {
+                events->onKeyPress(QString(commit.at(i)).toStdString());
+            }
+        }
         QString updated = text_;
         if (event->replacementLength() > 0) {
             const int start = std::max(0, updated.length() + event->replacementStart());
@@ -608,7 +780,12 @@ void WebOSTextInputView::inputMethodEvent(QInputMethodEvent *event) {
         preedit_ = event->preeditString();
         textDirty_ = true;
         update();
+        // A composition in progress is drawn, so it is part of the content size even though
+        // it is not yet part of the value - a multiline box being dictated into has to grow
+        // as the candidate string does, not once it is committed.
+        updateContentSize();
     }
+    emitSelectionIfChanged();
     event->accept();
 }
 
@@ -652,12 +829,20 @@ void WebOSTextInputView::keyPressEvent(QKeyEvent *event) {
 
     switch (event->key()) {
         case Qt::Key_Backspace:
+            // Unconditionally, and before anything is deleted. The field consumed the key
+            // even when the caret is at 0 and there is nothing behind it to remove, and an
+            // app watching for Backspace on an empty field - the chip-input pattern, where
+            // it deletes the previous token - needs to hear about exactly that keystroke.
+            if (const auto *events = emitter()) {
+                events->onKeyPress("Backspace");
+            }
             // Backspace over a select-all takes the whole value, not one character - the
             // other half of what selecting it meant.
             if (selectAll_) {
                 selectAll_ = false;
                 caret_ = 0;
                 setText(QString(), true);
+                emitSelectionIfChanged();
                 event->accept();
                 return;
             }
@@ -669,11 +854,16 @@ void WebOSTextInputView::keyPressEvent(QKeyEvent *event) {
                 --caret_;
                 setText(next, true);
             }
+            emitSelectionIfChanged();
             event->accept();
             return;
         case Qt::Key_Return:
         case Qt::Key_Enter:
+            if (const auto *events = emitter()) {
+                events->onKeyPress("Enter");
+            }
             applySubmit();
+            emitSelectionIfChanged();
             event->accept();
             return;
         default:
@@ -682,7 +872,14 @@ void WebOSTextInputView::keyPressEvent(QKeyEvent *event) {
 
     // A physical keyboard, or the parts of the on-screen one that arrive as plain keys.
     if (!event->text().isEmpty() && event->text().at(0).isPrint()) {
+        // The character itself, which for the space bar is " " - React Native reports the
+        // typed character rather than a name for it, and an app matching on ' ' is how a
+        // tag field commits a tag.
+        if (const auto *events = emitter()) {
+            events->onKeyPress(event->text().toStdString());
+        }
         appendTyped(event->text());
+        emitSelectionIfChanged();
         event->accept();
         return;
     }
@@ -694,6 +891,9 @@ void WebOSTextInputView::geometryChanged(const QRectF &newGeometry, const QRectF
     if (newGeometry.size() != oldGeometry.size()) {
         textDirty_ = true;
         update();
+        // A narrower box wraps the same text into more lines, so the content is a different
+        // size even though not a character of it changed.
+        updateContentSize();
     }
 }
 
@@ -737,14 +937,10 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
         // centred in the whole frame, so a field with any horizontal padding had its text
         // against the border and a field with uneven vertical padding had it off centre -
         // which is what RNTester's search box looked like.
-        // Sandstone's InputField carries .625rem either side. An app that sets its own
-        // padding gets that instead; this only fills the gap where there is none, so the
-        // text does not sit against the border of the box drawn behind it.
-        QMarginsF insets = contentInsets();
-        if (insets.left() <= 0 && insets.right() <= 0) {
-            insets.setLeft(defaults::kInputPaddingX);
-            insets.setRight(defaults::kInputPaddingX);
-        }
+        // The gap-filling is in effectiveContentInsets() rather than here, so that the box
+        // this pass paints into is the same box updateContentSize measures and caretLineDelta
+        // wraps against.
+        const QMarginsF insets = effectiveContentInsets();
         const qreal contentLeft = insets.left();
         const qreal contentTop = insets.top();
         const qreal contentWidth = std::max(qreal(0), width() - insets.left() - insets.right());
@@ -823,10 +1019,11 @@ QSGNode *WebOSTextInputView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeDa
                 // Returning without it is a SIGSEGV, not a missing frame: the node is
                 // already in the scene graph, and a node whose texture was never set is one
                 // the render thread dereferences through a null pointer
-                // (QSGTexture::setFiltering, address 0x8). Nothing reaches this on a FIRST
-                // paint while the caret begins at 0, because position 0 is on the first line
-                // and a first line is never scrolled out of view - which is the only reason
-                // this has never been seen.
+                // (QSGTexture::setFiltering, address 0x8). Nothing reached this on a FIRST
+                // paint while the caret began at 0, because position 0 is on the first line
+                // and a first line is never scrolled out of view. Seeding the caret to the
+                // end of the text when focus arrives (#30) made a prefilled multiline box
+                // scroll on the very first paint, and it crashed every time.
                 textureNode_->replaceTexture(window()->createTextureFromImage(image));
                 textureNode_->setRect(boundingRect());
                 textDirty_ = true;
