@@ -766,12 +766,51 @@ void WebOSTextInputView::inputMethodEvent(QInputMethodEvent *event) {
                 events->onKeyPress(QString(commit.at(i)).toStdString());
             }
         }
-        QString updated = text_;
-        if (event->replacementLength() > 0) {
-            const int start = std::max(0, updated.length() + event->replacementStart());
-            updated.remove(start, event->replacementLength());
+        // A commit over a whole-field highlight replaces it, the way a typed character does.
+        // appendTyped collapses a select-all the same way and for the same reason: the
+        // highlight is what selectTextOnFocus put there, and typing over it is what it is for.
+        if (selectAll_) {
+            selectAll_ = false;
+            caret_ = 0;
+            setText(QString(), false);
         }
-        updated += event->commitString();
+
+        // Both halves of this are measured against the CARET, which is what
+        // QInputMethodEvent means by them and what this did not do.
+        //
+        // setCommitString(commit, replaceFrom, replaceLength) documents replaceFrom as an
+        // offset relative to the cursor - the start of the preedit - and the commit itself as
+        // text to insert there. This appended to the end of the value instead, and resolved
+        // the replacement range from the end of the value as well
+        // (`updated.length() + replacementStart()`). The two agree with the contract in
+        // exactly one case: the caret already at the end of the text.
+        //
+        // Which is why it survived. Before the caret was seeded on focus (#30) it was always
+        // 0, so honouring it would have inserted every keystroke at the START; ignoring it
+        // and appending was right for the only thing a viewer could do, and the two faults
+        // hid each other. Measured on uh6100 (webOS 3.4.0): a field holding "hello", caret
+        // drawn at 0, "xy" typed on the on-screen keyboard, value "helloxy".
+        //
+        // The replacement half is the one that corrupts rather than misplaces. inputMethodQuery
+        // hands Maliit ImSurroundingText and ImCursorPosition, so it computes a range against a
+        // cursor we advertise; applying that range from the end of the string deletes different
+        // characters than the ones it named. A predictive keyboard correcting a word behind the
+        // caret is exactly that case.
+        QString updated = text_;
+        int caret = std::clamp(caret_, 0, updated.length());
+        if (event->replacementLength() > 0) {
+            const int from = std::clamp(caret + event->replacementStart(), 0, updated.length());
+            const int length = std::min(event->replacementLength(), updated.length() - from);
+            updated.remove(from, length);
+            // Text removed from before the caret drags it back by however much of the removal
+            // was actually behind it.
+            if (caret > from) {
+                caret = std::max(from, caret - length);
+            }
+        }
+        const QString commit = event->commitString();
+        updated.insert(caret, commit);
+        caret_ = caret + commit.length();
         preedit_.clear();
         setText(updated, true);
     }
