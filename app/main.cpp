@@ -123,15 +123,30 @@ namespace {
 // it. app/compat.cpp is what then holds main() and chooses. The explicit visibility is
 // because the halves compile with -fvisibility=hidden and this is the one symbol that
 // must survive the sealing pass; see cmake/seal.cmake.
+//
+// The same seam decides who checks the Qt ABI. A half was chosen by app/compat.cpp before
+// it was called, having asked the installed libQt5Quick which qreal it uses; a single-ABI
+// build was never asked anything, and app/abiguard.cpp is that question for it. The guard
+// is linked into rn-example and rn-official only, so the macro that is not the compat one
+// is also the macro that has a guard to call - the two cannot get out of step, and a
+// compat half cannot second-guess the choice already made above it.
 #if defined(RN_WEBOS_ENTRY)
 #define RN_WEBOS_MAIN \
     extern "C" __attribute__((visibility("default"))) int RN_WEBOS_ENTRY(int argc, char *argv[])
+#define RN_WEBOS_CHECK_QT_ABI() ((void) 0)
 #else
+extern "C" void rn_webos_check_qt_abi();
 #define RN_WEBOS_MAIN int main(int argc, char *argv[])
+#define RN_WEBOS_CHECK_QT_ABI() rn_webos_check_qt_abi()
 #endif
 
 RN_WEBOS_MAIN {
-    // First statement: the clock everything below is reported against.
+    // Before the clock, because it may not return: a binary built for the other qreal is
+    // not going to render anything worth timing. It costs a dlopen of a library the
+    // executable's own DT_NEEDED has already mapped.
+    RN_WEBOS_CHECK_QT_ABI();
+
+    // First statement of the run proper: the clock everything below is reported against.
     facebook::react::webos::processStart();
 
     facebook::react::webos::installCrashHandler();
