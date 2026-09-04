@@ -228,6 +228,27 @@ void WebOSView::applyLayoutMetrics(const LayoutMetrics &layoutMetrics) {
     setHeight(frame.size.height);
     setVisible(layoutMetrics.displayType != DisplayType::None);
 
+    // WHICH WAY THIS VIEW READS, kept because nothing else will remember it.
+    //
+    // Yoga has already resolved `direction` down the whole tree (yoga/node/Node.cpp
+    // resolveDirection), so this is RightToLeft for every view inside an rtl container
+    // whether or not that container is itself a mounted item - and view flattening means
+    // it frequently is not: a <View style={{direction:'rtl', flexDirection:'row'}}> forms
+    // no stacking context, so its children arrive as SIBLINGS of everything else under the
+    // root and there is no rtl ancestor left to ask. Storing the resolved value per view is
+    // what makes the answer survive that. It is also the ONLY honest source of a reading
+    // direction in this port today: ReactHost.cpp:2325 pins the surface's own
+    // LayoutConstraints to LeftToRight, and no I18nManager module is registered, so
+    // I18nManager.isRTL is a constant false in JavaScript (issue #41).
+    //
+    // Undefined is dropped rather than stored. Yoga's conversion produces only the two real
+    // directions, so this guards the metrics that never went through Yoga at all - the
+    // empty ones a view carries before it has been laid out - which mean "not laid out",
+    // not "reads left to right".
+    if (layoutMetrics.layoutDirection != LayoutDirection::Undefined) {
+        layoutDirection_ = layoutMetrics.layoutDirection;
+    }
+
     // Padding and border, already resolved by Yoga. Children are laid out inside them
     // without anyone here doing anything - but a view that paints its own content, a text
     // input above all, has to inset that content itself or the text sits on the border.

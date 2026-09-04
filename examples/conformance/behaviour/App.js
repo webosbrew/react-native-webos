@@ -42,6 +42,10 @@
  *   a deleted focused row    viewUnmounted forgot where the focused view was, so the next
  *                            settle took reading order and deleting the fifth row of a list
  *                            returned the viewer to the first (issue #21)
+ *   rtl initial focus        firstInReadingOrder hard-coded topmost-then-LEFTMOST, so a row
+ *                            of one/two/three under `direction: 'rtl'` opened with the
+ *                            highlight on `three` - where that row ENDS for the reader it
+ *                            was written for (issue #34)
  *   Latin-1 response bodies  no BlobModule was registered, so whatwg-fetch's `new Blob()`
  *                            feature detection failed, fetch fell back to an arraybuffer
  *                            response, and its text decoder is String.fromCharCode per
@@ -133,6 +137,9 @@ export default function App() {
   // raises afterwards. Both are state rather than props so that the checks below can drive
   // them, which is what makes their ordering a fact rather than a hope.
   const [rows, setRows] = React.useState(['rowA', 'rowB', 'rowC']);
+  // The right-to-left row, mounted late so that it takes focus at a moment the chain below
+  // chooses rather than competing with everything else for it on mount.
+  const [rtlRow, setRtlRow] = React.useState(false);
   const [overlay, setOverlay] = React.useState(false);
 
   useTVEventHandler(event => {
@@ -245,10 +252,43 @@ export default function App() {
 
     check('deleting the focused view re-targets its neighbour', () => unmounted);
 
+    // WHICH END OF AN RTL ROW FOCUS STARTS AT, which is issue #34 and was measured before
+    // it was fixed: a row of one/two/three under `direction: 'rtl'` opened on `three`.
+    //
+    // Asked through autoFocus rather than by ref, and that is the whole point of the
+    // fixture. requestTVFocus moves focus to a view that is already focusable, so it can
+    // never exercise the question; autoFocus names a CONTAINER and leaves the choice of
+    // what inside it to focus to findFirstFocusable -> firstInReadingOrder(branch), which
+    // is the function the issue is about. Nothing else in this suite reaches that call with
+    // more than one candidate to choose between.
+    //
+    // The row is absolutely positioned so that mounting it moves nothing else: every other
+    // assertion here depends on the flow layout - the pointer check is aimed at a control
+    // by NUMBER - and a fixture that shifted the page would break them for a reason that
+    // has nothing to do with what it tests. It is also mounted only once the unmount check
+    // has resolved, so it does not exist while findNearest is looking for rowB's
+    // neighbour and cannot be mistaken for one.
+    //
+    // Asserting the NAME is what tells the fix from the bug: both answers are a focusable
+    // view inside the row, and "something in the row took focus" passes either way.
+    // `rtlOne` is the item Yoga lays out at the RIGHT end, because that is where a
+    // right-to-left reader starts.
+    const rtl = unmounted
+      .catch(() => {})
+      .then(() => {
+        setRtlRow(true);
+        return eventually(() => String(lastFocus()).startsWith('rtl'), {
+          what: 'the rtl row to take focus',
+        });
+      })
+      .then(() => is(lastFocus(), 'rtlOne', 'where focus starts inside a direction:rtl row'));
+
+    check('focus starts at the reading-order end of an rtl row', () => rtl);
+
     // Raising the covering screen is the LAST thing that chain does, whether it passed or
     // failed, so the three checks below always get their turn and always get it after
     // every focus assertion above has been made. A timer here would be a race with them.
-    unmounted.then(
+    rtl.then(
       () => setOverlay(true),
       () => setOverlay(true),
     );
@@ -567,6 +607,34 @@ export default function App() {
           <Text style={{color: '#ffffff'}}>{name}</Text>
         </Pressable>
       ))}
+
+      {/* The rtl row. `direction` is a per-node style and Yoga resolves it down the subtree
+          on its own, so this works even though the surface itself is pinned left-to-right
+          (platform/ReactHost.cpp) - which is also why it needs no I18nManager, a module
+          this port does not register at all (issue #41). At 920,80 on the television, clear
+          of the pointer check's target below and of everything in the flow. */}
+      {rtlRow ? (
+        <View
+          autoFocus
+          style={{
+            position: 'absolute',
+            left: 900,
+            top: 60,
+            width: 300,
+            height: 40,
+            flexDirection: 'row',
+            direction: 'rtl',
+          }}>
+          {['rtlOne', 'rtlTwo', 'rtlThree'].map(name => (
+            <Pressable
+              key={name}
+              onFocus={noteFocus(name)}
+              style={{width: 90, height: 40, backgroundColor: '#222222'}}>
+              <Text style={{color: '#ffffff'}}>{name}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
 
       {/* The pointer check's target, absolutely positioned so that --click can be aimed at
           it by number. Yoga positions an absolute child against its parent's PADDING box,

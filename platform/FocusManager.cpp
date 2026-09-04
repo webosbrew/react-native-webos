@@ -54,6 +54,67 @@ bool siblingPaintsBefore(const QQuickItem *parent, const QQuickItem *a, const QQ
            children.indexOf(const_cast<QQuickItem *>(b));
 }
 
+// Reading order between two candidates: topmost, then whichever of them a reader of THIS
+// app comes to first - leftmost normally, rightmost under `direction: 'rtl'` - and, only
+// when two views stand on the very same edge, by tag.
+//
+// ONE function rather than the four copies of `y < y || (y == y && x < x)` this file had
+// grown: firstInReadingOrder, findFirstFocusable's hasTVPreferredFocus claimant scan,
+// findNearest's tie-break, and - as of #34 - findInDirection, which is the one that had
+// never been written at all. Three spellings of a rule are three chances for it to drift,
+// and the fourth site is the evidence that it does: every place that had to choose between
+// two equal candidates arrived at the same idea independently, and the one place that did
+// not simply took whatever the hash table offered. It is also what makes the rtl half below
+// arrive everywhere at once instead of in whichever of the four somebody remembered.
+//
+// THE VERTICAL HALF DOES NOT DEPEND ON THE LANGUAGE, and the horizontal half does. rtl
+// reverses the line, not the page: the top of the screen is the start of it for every
+// reader. That asymmetry is the whole of #34's first half - firstInReadingOrder hard-coded
+// topmost-then-LEFTMOST, so a row of one/two/three under `direction: 'rtl'` opened with the
+// highlight on `three`, which is where that row ENDS.
+//
+// The reversal needs BOTH views to resolve right-to-left, and that is a deliberate choice
+// rather than caution. The textbook rule orders two elements by the direction of their
+// nearest common ancestor, and this cannot use it: Fabric flattens a view that forms no
+// stacking context, so the rtl row is very often not a mounted item at all and its children
+// arrive as siblings under an LTR root - the same reason paintedBehind cannot use tree
+// containment either. What each view resolved for itself survives flattening; the ancestor
+// does not. Requiring both to agree then means an app that is entirely rtl reads entirely
+// right-to-left, an app that is entirely ltr is untouched to the pixel, and the only case
+// that falls back to ltr is a comparison ACROSS the boundary between two differently
+// directed subtrees - where the document direction is ltr anyway, because ReactHost.cpp:2325
+// pins the surface to it.
+//
+// The tag is the last resort and it is deliberately not called a reading order, because it
+// is not one: it is Fabric's creation counter, handed out two at a time as views are created
+// (node_modules/react-native/Libraries/Renderer/implementations/ReactFabric-prod.js:7097,
+// `nextReactTag += 2`), so of two views standing on the same edge the one React created
+// first wins. That is nothing an app reasons about. But two superimposed rectangles have no
+// reading order left to appeal to, and the alternative is not a better answer - it is
+// unordered_map's iteration, which is a function of the hash and the allocator rather than
+// of anything in the app. A wrong answer that is the SAME wrong answer every time is one a
+// viewer can describe and a developer can reproduce; that is the whole of what this buys.
+bool precedesInReadingOrder(const QRectF &aRect, const WebOSView *a,
+                            const QRectF &bRect, const WebOSView *b) {
+    if (aRect.top() != bRect.top()) {
+        return aRect.top() < bRect.top();
+    }
+    const bool rightToLeft = a->layoutDirection() == LayoutDirection::RightToLeft &&
+                             b->layoutDirection() == LayoutDirection::RightToLeft;
+    // The far EDGE rather than the origin, because that is what "first" means on each side:
+    // for two boxes of different widths sharing a line, the rtl reader meets the one whose
+    // right edge is furthest right. For ltr the two are the same number, so nothing about
+    // the existing behaviour moves.
+    if (rightToLeft) {
+        if (aRect.right() != bRect.right()) {
+            return aRect.right() > bRect.right();
+        }
+    } else if (aRect.left() != bRect.left()) {
+        return aRect.left() < bRect.left();
+    }
+    return a->tag() < b->tag();
+}
+
 // Root-first chain of ancestors, ending with the item itself.
 std::vector<const QQuickItem *> ancestry(const QQuickItem *item) {
     std::vector<const QQuickItem *> chain;
@@ -516,12 +577,15 @@ QRectF FocusManager::absoluteRect(const WebOSView *view) const {
     return QRectF(x, y, view->width(), view->height());
 }
 
-// The topmost-leftmost focusable view under `branch`, or under everything when branch is
-// null. Reading order, which is the answer when nothing has said anything better.
+// The first focusable view in reading order under `branch`, or under everything when branch
+// is null - topmost, then the leading edge, which is the left one for an ltr app and the
+// right one under `direction: 'rtl'` (#34). The answer when nothing has said anything
+// better.
 Tag FocusManager::firstInReadingOrder(const QQuickItem *branch, bool textFieldsEligible) const {
     const QQuickItem *screen = frontmostScreen();
     Tag best = 0;
-    QPointF bestOrigin;
+    QRectF bestRect;
+    WebOSView *bestView = nullptr;
     for (const auto &[tag, view] : views_) {
         if (!view->isFocusable()) {
             continue;
@@ -548,10 +612,10 @@ Tag FocusManager::firstInReadingOrder(const QQuickItem *branch, bool textFieldsE
             continue;
         }
         const QRectF rect = absoluteRect(view);
-        if (best == 0 || rect.y() < bestOrigin.y() ||
-            (rect.y() == bestOrigin.y() && rect.x() < bestOrigin.x())) {
+        if (best == 0 || precedesInReadingOrder(rect, view, bestRect, bestView)) {
             best = tag;
-            bestOrigin = rect.topLeft();
+            bestRect = rect;
+            bestView = view;
         }
     }
     return best;
@@ -578,7 +642,7 @@ Tag FocusManager::findFirstFocusable(const QQuickItem *branch, bool textFieldsEl
     // case focus goes to the first focusable thing inside, in reading order, which is what
     // wrapping something in a preferred container means.
     WebOSView *preferredView = nullptr;
-    QPointF preferredOrigin;
+    QRectF preferredRect;
     for (const auto &[tag, view] : views_) {
         if (!view->hasTVPreferredFocus()) {
             continue;
@@ -593,10 +657,10 @@ Tag FocusManager::findFirstFocusable(const QQuickItem *branch, bool textFieldsEl
             continue;
         }
         const QRectF rect = absoluteRect(view);
-        if (preferredView == nullptr || rect.y() < preferredOrigin.y() ||
-            (rect.y() == preferredOrigin.y() && rect.x() < preferredOrigin.x())) {
+        if (preferredView == nullptr ||
+            precedesInReadingOrder(rect, view, preferredRect, preferredView)) {
             preferredView = view;
-            preferredOrigin = rect.topLeft();
+            preferredRect = rect;
         }
     }
     if (preferredView != nullptr) {
@@ -627,7 +691,8 @@ Tag FocusManager::findNearest(const QRectF &origin) const {
 
     Tag best = 0;
     qreal bestScore = std::numeric_limits<qreal>::max();
-    QPointF bestOrigin;
+    QRectF bestRect;
+    WebOSView *bestView = nullptr;
     for (const auto &[tag, view] : views_) {
         if (!view->isFocusable()) {
             continue;
@@ -643,7 +708,8 @@ Tag FocusManager::findNearest(const QRectF &origin) const {
         if (dynamic_cast<const WebOSTextInputView *>(view) != nullptr) {
             continue;
         }
-        const QPointF center = absoluteRect(view).center();
+        const QRectF rect = absoluteRect(view);
+        const QPointF center = rect.center();
         const qreal dx = center.x() - from.x();
         const qreal dy = center.y() - from.y();
         // Plain distance between centres, and NOT findInDirection's along/across metric,
@@ -657,15 +723,15 @@ Tag FocusManager::findNearest(const QRectF &origin) const {
         // wins outright - which is what makes this Android's behaviour rather than an
         // approximation of it.
         const qreal score = dx * dx + dy * dy;
-        const QPointF corner = absoluteRect(view).topLeft();
         // Reading order breaks a tie, so that deleting a row between two equidistant
         // neighbours is deterministic rather than dependent on unordered_map's iteration.
         if (score < bestScore ||
-            (score == bestScore && (corner.y() < bestOrigin.y() ||
-                                    (corner.y() == bestOrigin.y() && corner.x() < bestOrigin.x())))) {
+            (score == bestScore && bestView != nullptr &&
+             precedesInReadingOrder(rect, view, bestRect, bestView))) {
             bestScore = score;
             best = tag;
-            bestOrigin = corner;
+            bestRect = rect;
+            bestView = view;
         }
     }
     return best;
@@ -700,6 +766,8 @@ Tag FocusManager::findInDirection(const std::string &key) const {
 
     Tag best = 0;
     qreal bestScore = std::numeric_limits<qreal>::max();
+    QRectF bestRect;
+    WebOSView *bestView = nullptr;
     for (const auto &[tag, view] : views_) {
         if (tag == focusedTag_ || !view->isFocusable()) {
             continue;
@@ -738,9 +806,49 @@ Tag FocusManager::findInDirection(const std::string &key) const {
         }
 
         const qreal score = along + across * kCrossAxisPenalty;
-        if (score < bestScore) {
+        // A TIE GOES TO READING ORDER, and this is #34's second half.
+        //
+        // Two candidates can score identically, and not only in a contrived layout: `along`
+        // is equal for anything on the same row, and `across` is an ABSOLUTE offset, so two
+        // controls placed symmetrically about the focused one - one as far to the left as
+        // the other is to the right, which is what a pair of buttons under a centred title
+        // is - come out at exactly the same number. Superimposed rectangles do too. This
+        // loop keeps only what STRICTLY improves on the best, so before this the winner of
+        // such a pair was whichever of them views_ happened to hand back first, and views_
+        // is an unordered_map: that order is a function of the hash and of the allocator,
+        // not of anything the app wrote.
+        //
+        // WHAT WAS AND WAS NOT SEEN, because the two are easy to run together. #34 filed
+        // this without a reproduction: six identical runs of the symmetric case all chose
+        // the same view, so run to run it was stable, and it is stable for a reason -
+        // libstdc++'s unordered_map iterates a list whose order is fixed by the tags and
+        // the insertion sequence, both of which are the same on every run of the same
+        // bundle. That remains true and this comment does not claim otherwise.
+        //
+        // What the fixture DID show, once it was built for the fix, is the half that
+        // matters to an app: the winner is decided by the order the two views were
+        // created, not by where they are. Swapping which of `west` and `east` is written
+        // first in the JSX - identical geometry, identical scores, measured at
+        // 300,300 200x80 and 780,300 200x80 about a focused box centred at 640,140 -
+        // flipped the answer from west to east on rn-host, four runs each way. After the
+        // tie-break it is west both ways. So an app that reorders two siblings for a
+        // reason that has nothing to do with layout would have found the highlight going
+        // somewhere else, with nothing on screen to explain it. findFirstFocusable had
+        // already been through this reasoning for its own hasTVPreferredFocus tie (see the
+        // comment there); this is the same argument, now with a measurement behind it.
+        //
+        // Reading order does not make the answer RIGHT. Two controls at an equal score are
+        // an ambiguity the app created, and nothing here can resolve it in the app's
+        // favour - the leftmost of the two is not more correct, it is merely nameable. It
+        // makes the answer STABLE, which is what turns "sometimes it goes the wrong way"
+        // into something a viewer can describe and a developer can put in a bug report.
+        if (score < bestScore ||
+            (score == bestScore && bestView != nullptr &&
+             precedesInReadingOrder(rect, view, bestRect, bestView))) {
             bestScore = score;
             best = tag;
+            bestRect = rect;
+            bestView = view;
         }
     }
     return best;

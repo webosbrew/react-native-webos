@@ -78,6 +78,15 @@ public:
     // content should stay inside this rather than inside the frame.
     const QMarginsF &contentInsets() const { return contentInsets_; }
 
+    // Which way this view READS, as Yoga resolved it rather than as the app wrote it.
+    // `direction` inherits, so the children of a `direction: 'rtl'` row each carry
+    // RightToLeft without any of them having said a word, and only the resolved value
+    // knows that. Read by FocusManager to decide which end of a row initial focus starts
+    // at (#34); nothing about painting or hit-testing consults it, because directional
+    // movement on a television is geometric - Left goes left whatever the writing
+    // direction - and only READING ORDER has a side that depends on the language.
+    LayoutDirection layoutDirection() const { return layoutDirection_; }
+
 
     void setTag(Tag tag) { tag_ = tag; }
     Tag tag() const { return tag_; }
@@ -355,6 +364,9 @@ private:
     SharedViewEventEmitter eventEmitter_;
     Tag tag_{};
     QMarginsF contentInsets_;
+    // Left-to-right until a layout says otherwise, which is also what the root is pinned to
+    // (ReactHost.cpp:2325) - so this defaults to the same answer the surface would give.
+    LayoutDirection layoutDirection_{LayoutDirection::LeftToRight};
     // hitSlop widens the area that counts as a press without changing the layout, which is
     // how a small control stays easy to hit.
     QMarginsF hitSlop_;
