@@ -135,6 +135,23 @@ void FocusManager::viewUnmounted(Tag tag) {
     if (activationTag_ == tag) {
         cancelActivation();
     }
+    // A FOCUSED view that goes away has to be told it lost focus, and this is the last
+    // moment anything can tell it: views_ is about to forget the pointer and the Delete
+    // that follows in MountingManager destroys the object. It matters because
+    // WebOSTextInputView::setFocused(false) is what lowers LG's on-screen keyboard - so a
+    // screen that replaces a focused field, which is every "search" button that navigates
+    // away, used to leave the panel standing over whatever came next with nothing focused
+    // underneath it. Ordered before the erase for the obvious reason: after it there is no
+    // view to ask.
+    //
+    // No onBlur beside it, unlike releaseFocus. The view is being unmounted, React is not
+    // listening for events on a component it is removing, and the one thing that must still
+    // happen is the native side letting go of the keyboard.
+    if (focusedTag_ == tag) {
+        if (auto *view = viewForTag(tag)) {
+            view->setFocused(false);
+        }
+    }
     views_.erase(tag);
     if (focusedTag_ == tag) {
         focusedTag_ = 0;
