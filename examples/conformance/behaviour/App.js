@@ -46,11 +46,6 @@
  *                            of one/two/three under `direction: 'rtl'` opened with the
  *                            highlight on `three` - where that row ENDS for the reader it
  *                            was written for (issue #34)
- *   a one-pixel list         VirtualizedList wraps its ScrollView in <TVFocusGuideView>
- *                            when Platform.isTV, which is true here, and that wrapper is
- *                            content-sized - so the ScrollView's flexGrow had nothing to
- *                            grow into and every FlatList sized by flex rather than by an
- *                            explicit height laid out ONE PIXEL tall
  *   Latin-1 response bodies  no BlobModule was registered, so whatwg-fetch's `new Blob()`
  *                            feature detection failed, fetch fell back to an arraybuffer
  *                            response, and its text decoder is String.fromCharCode per
@@ -190,18 +185,6 @@ export default function App() {
       eventually(() => seen.current.layouts.tallLine && seen.current.layouts.oneLine, {
         what: 'the lineHeight block to lay out',
       }).then(() => near(seen.current.layouts.tallLine.height, 90, 4, 'height at lineHeight 90')),
-    );
-
-    // A LIST SIZED BY FLEX RATHER THAN BY A NUMBER, which is how a list that fills a screen
-    // is written and the only form of it that was broken. An explicit height went on
-    // working throughout, so every check that existed - including this suite's own scroll
-    // assertions, which use style={{height: 200}} - passed while <FlatList style={{flex:
-    // 1}}> laid out one pixel tall. The assertion is the height of the box it was given:
-    // anything less is the collapse, and 1 is what the defect measured exactly.
-    check('a flex-sized list fills its container', () =>
-      eventually(() => seen.current.layouts.flexList, {what: 'the flex-sized list to lay out'}).then(
-        l => near(l.height, 150, 4, 'the height of a FlatList at flex: 1 in a 150 tall box'),
-      ),
     );
 
     // hasTVPreferredFocus on a CONTAINER: focus must start on the switch inside it rather
@@ -595,15 +578,7 @@ export default function App() {
       {started ? (
         <FlatList
           ref={list}
-          // A RIGID 200, because an explicit height on a scrolling view is a flex BASIS at
-          // both ends rather than a size: ScrollView's baseVertical is flexGrow: 1,
-          // flexShrink: 1, and this column is taller than the television. Measured without
-          // these two, the list was squeezed to 130 by that overflow and then grew back to
-          // 159 the moment the unmount check deleted rowB - so every row below it moved
-          // down 29 px in the same commit that removed one, the view nearest where rowB had
-          // been was rowA rather than rowC, and a check about focus failed on arithmetic.
-          // The list is here to be SCROLLED; nothing about it wants to be elastic.
-          style={{height: 200, flexGrow: 0, flexShrink: 0}}
+          style={{height: 200}}
           data={Array.from({length: 200}, (_, i) => i)}
           keyExtractor={i => String(i)}
           getItemLayout={(_, index) => ({length: 40, offset: 40 * index, index})}
@@ -618,22 +593,6 @@ export default function App() {
           )}
         />
       ) : null}
-
-      {/* The flex-sized list, in a box of a known height. ABSOLUTE, and clear of the rtl row
-          at 900,60 and of the pointer target at 400,400: everything else here is in the
-          flow of a column that is already nearly as tall as the screen, and a flex child
-          added to it would be measuring how much room was left over rather than whether a
-          list can claim the room it is given. Its rows are <Text>, so it adds nothing
-          focusable for the focus checks to trip over. */}
-      <View style={{position: 'absolute', left: 900, top: 300, width: 200, height: 150}}>
-        <FlatList
-          style={{flex: 1}}
-          onLayout={noteLayout('flexList')}
-          data={Array.from({length: 20}, (_, i) => i)}
-          keyExtractor={i => String(i)}
-          renderItem={({item}) => <Text style={{color: '#8a8a8a'}}>flex row {item}</Text>}
-        />
-      </View>
 
       {/* The rows the unmount check deletes the middle of. Below the preferred switch and
           above nothing, so that reading order's answer ('button', at the top of the

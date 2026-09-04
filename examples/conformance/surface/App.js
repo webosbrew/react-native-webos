@@ -193,15 +193,6 @@ const API_CHECKS = [
 
 // Components, checked by rendering. An import that resolves proves nothing: the view behind
 // it may not exist, and Fabric says so only when something tries to mount.
-//
-// 8x8 IS ALL THIS ASKS FOR, and the lists below are where that limit has already cost
-// something. Every one of them mounted happily at that size while <FlatList style={{flex:
-// 1}}> laid out ONE PIXEL tall on this platform - VirtualizedList wraps its ScrollView in a
-// content-sized <TVFocusGuideView> when Platform.isTV, so the ScrollView's flexGrow had
-// nothing to grow into, and an explicit size was the one form of list that still worked.
-// A component that mounts is not a component that lays out, and the flex-sized case is the
-// one apps write; it is asserted in examples/conformance/behaviour, which measures rather
-// than mounts.
 const COMPONENT_CHECKS = [
     ['View', <View style={{width: 8, height: 8}} />],
     ['Text', <Text>x</Text>],
