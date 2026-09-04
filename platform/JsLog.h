@@ -7,17 +7,23 @@
  * in the output of the run that produced it, in front of whoever started it. This is the
  * second copy, for the one machine where that stream has no reader.
  *
- * That machine is the television. SAM sends a native app's stdout and stderr nowhere at
- * all, and on at least some firmware they do not reach /var/log/messages either, so an app
- * that fails at startup fails silently. The [js error] line explaining why an app went
- * black is written, correctly, into nothing. A file the app opens itself is the only sink
- * that survives that, and it is the reason this exists at all; on a desktop it is a
- * convenience, and rn-host leaves it off unless --log-file asks.
+ * That machine is the television. SAM sends a native app's stdout and stderr nowhere at all
+ * - stdout is whatever the launcher handed over, stderr is /dev/null - so an app that fails
+ * at startup fails silently, and the [js error] line explaining why it went black is
+ * written, correctly, into nothing.
  *
- * It also owns the OTHER log - the one stdout and stderr are redirected into on a
- * television - because both are files this port opens on tmpfs and both need the same
- * ceiling, and one place that knows how to roll a log over is better than two that
- * disagree. See redirectStdioToFile below.
+ * This file used to claim to be the only sink that survives that. It is not, and has not
+ * been since compat/glog_init.cpp started forwarding glog into PmLog: PmLogLib is what
+ * webOS itself logs through, it reaches /var/log/messages, and it is where a line goes now
+ * when nobody has asked for a file. What is left here is the file, for the times somebody
+ * wants one - rn-host's --log-file, and the RN_WEBOS_LOG=<path> redirect below, neither of
+ * which happens unless it is asked for. Writing a log on tmpfs at every launch on the
+ * chance that someone might read it was the previous default, and it was the wrong one.
+ *
+ * It also owns the OTHER log - the one stdout and stderr are redirected into when
+ * RN_WEBOS_LOG names a path - because both are files this port opens, usually on tmpfs, and
+ * both need the same ceiling; one place that knows how to roll a log over is better than
+ * two that disagree. See redirectStdioToFile below.
  *
  * Its own translation unit, and deliberately Qt-free, because of who has to reach it:
  * ExceptionsManager lives in react_webos_platform, which cmake/platform.cmake keeps clear
@@ -49,10 +55,15 @@ bool openJsLogFile(const std::string &path);
 // over the file finds the errors and nothing that merely belongs to one.
 void writeJsLog(const char *level, const std::string &text);
 
-// The other log this port writes, and the one that actually got large: on a television
-// app/main.cpp sends stdout and stderr - the app's own fprintfs, React Native's glog, every
-// [js error] - to /tmp/<exe>.log, because SAM gives a native app no console at all. This
-// opens that file and, unlike the plain freopen it replaces, holds it to a ceiling.
+// The other log this port writes, and the one that actually got large: everything the
+// process prints - the app's own fprintfs, React Native's glog, every [js error] - into one
+// file, by pointing stdout and stderr at it. This opens that file and, unlike the plain
+// freopen it replaces, holds it to a ceiling.
+//
+// OPT-IN now, and only ever from RN_WEBOS_LOG=<path>. app/main.cpp did this on every
+// television launch, to /tmp/<appid>.log, because SAM gives a native app no console at all;
+// PmLog answers that instead, and this is what someone reaches for when they want the whole
+// stream in one file they can pull off the set. app/main.cpp's block says the rest.
 //
 // The ceiling matters because /tmp on webOS is tmpfs, which is RAM. A log with no cap on a
 // filesystem with no disk is an app slowly eating the memory it is meant to be rendering
@@ -65,8 +76,11 @@ bool redirectStdioToFile(const std::string &path);
 // Roll that file over if it has passed the ceiling. Nothing here sees the writes - they are
 // ordinary fprintf calls straight down a descriptor - so the size has to be looked at
 // rather than counted, which is one fstat and is why this is cheap enough to call on a
-// timer. app/main.cpp does exactly that; the ceiling is therefore approximate to within one
-// interval's worth of output, which is the trade for not intercepting every write.
+// timer. app/main.cpp does exactly that, and only when redirectStdioToFile actually opened
+// something: no RN_WEBOS_LOG, no timer, no fstat every ten seconds for the rest of the run.
+// A call with nothing redirected returns immediately in any case. The ceiling is therefore
+// approximate to within one interval's worth of output, which is the trade for not
+// intercepting every write.
 void capRedirectedStdio();
 
 }  // namespace facebook::react::webos

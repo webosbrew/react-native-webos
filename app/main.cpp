@@ -23,11 +23,15 @@
 #include <QtQuick/QQuickWindow>
 
 #include "DevServer.h"
+// glog is this port's logging API, and compat/glog_init.cpp is what points it at the
+// television's own log. Started from here because nothing else does: React Native calls
+// gloginit::initialize from Android's JNI onload, which does not exist on webOS.
+#include "glog_init.h"
 #include "JsLog.h"
-// The system log, for the one message below that has nowhere else to go. Header-only on
-// purpose - a compat build compiles this file twice into two sealed halves; app/pmlog.h
+// The system log, for the one message below that goes out before glog is up. Header-only on
+// purpose - a compat build compiles this file twice into two sealed halves; platform/PmLog.h
 // says why that rules out a shared translation unit.
-#include "pmlog.h"
+#include "PmLog.h"
 #include "ReactHost.h"
 #include "Startup.h"
 #include "webos_shell.h"
@@ -155,19 +159,29 @@ RN_WEBOS_MAIN {
 
     facebook::react::webos::installCrashHandler();
     // SAM gives a native app no console: stdout and stderr go nowhere, and an app that
-    // fails at startup does so silently. Everything printed - React Native's own glog
-    // output included - goes to a file instead, which is the only way to see why.
-    // SAM gives a native app no console: stdout and stderr go nowhere, and an app that
-    // fails at startup does so silently. Everything printed - React Native's own glog
-    // output included - goes to a file instead, named after the binary so that two React
-    // Native apps installed at once do not truncate each other's.
+    // fails at startup does so silently. This used to be answered by redirecting both into
+    // /tmp/<appid>.log at every launch, and that is no longer the default - PmLog is. Every
+    // glog line, React Native's own included, goes to the television's log through the sink
+    // compat/glog_init.cpp installs a few statements below, which is where webOS itself logs
+    // and what reaches /var/log/messages:
     //
-    // RN_WEBOS_LOG=- keeps the console, which is what you want when running the binary
-    // yourself rather than through SAM:
+    //   ares-shell -d <tv> -r "grep rn-app /var/log/messages"
     //
-    //   jailer -t native_devmode -i <appid> -p <appdir> <appdir>/<binary>
+    // What the /tmp file cost was the reason to stop: /tmp on webOS is tmpfs, so it was RAM
+    // the app was meant to be rendering with, and it was a log nobody outside that app's
+    // jail could reach. Writing one on every launch, whether or not anyone would ever read
+    // it, is not a decision a binary should be making for its user.
     //
-    // and RN_WEBOS_LOG=<path> sends it somewhere else.
+    // RN_WEBOS_LOG=<path> still asks for one explicitly, because somebody debugging a set
+    // by hand may well want the whole stream in a file they can pull off with ares-get:
+    //
+    //   ares-launch -d <tv> <appid>          nothing is redirected; the log is PmLog
+    //   RN_WEBOS_LOG=/tmp/rn.log             stdout and stderr into that file, capped
+    //   RN_WEBOS_LOG=-                       the same as unset
+    //
+    // The dash is kept only so that an invocation carrying it from when the redirect was
+    // the default does not now create a file called "-" in the working directory. It means
+    // what it always meant - leave the console alone - which is now what nothing means too.
     //
     // Whether stdout ended up in a file, which decides whether anything below needs to keep
     // an eye on how big that file has become.
@@ -273,35 +287,8 @@ RN_WEBOS_MAIN {
             }
         }
         const QByteArray requested = qgetenv("RN_WEBOS_LOG");
-        if (requested != "-") {
-            // Named after the APP, not after the binary, and that is the whole point.
-            //
-            // Every app packaged from the runtime has the same executable name - cmake's
-            // webos_add_runtime stages it as `rn-app` deliberately, so an app writing its
-            // own appinfo does not have to know which sample it came from - so a path built
-            // from basename(argv[0]) is the SAME path for every React Native app on the
-            // set. /tmp is shared, and SAM runs each app under its own jail user, so the
-            // first app to run owns /tmp/rn-app.log at mode 644 and every other app's
-            // freopen fails with EACCES. redirectStdioToFile returns false, nothing says
-            // so, and that app has no log at all for the rest of its life.
-            //
-            // Measured on uh6100: /tmp/rn-app.log owned by uid 6214 from one app, a second
-            // app running as 5505, stdout still on SAM's socket and stderr on /dev/null.
-            // Two apps installed is enough, and it made every failure on the television
-            // look like the app simply not starting.
-            const QByteArray appId = qgetenv("APPID");
-            std::string logPath = requested.isEmpty()
-                                  ? "/tmp/" +
-                                            (!appId.isEmpty()
-                                                     ? appId.toStdString()
-                                                     : ((argc > 0 && argv[0] != nullptr)
-                                                                ? QFileInfo(QString::fromUtf8(
-                                                                            argv[0]))
-                                                                          .fileName()
-                                                                          .toStdString()
-                                                                : std::string("rn-app"))) +
-                                            ".log"
-                                  : requested.toStdString();
+        if (!requested.isEmpty() && requested != "-") {
+            const std::string logPath = requested.toStdString();
             // Through JsLog rather than a freopen here, because that file needs a CEILING
             // and this is not the place to grow one. /tmp on webOS is tmpfs - RAM - and the
             // redirect used to be a plain freopen with no rotation and no cap, so an app
@@ -315,7 +302,12 @@ RN_WEBOS_MAIN {
                 // reported. It goes through PmLog and so lands in /var/log/messages, the
                 // same place app/abiguard.cpp writes - this was a syslog(3) call, and
                 // syslog puts a jailed app's line in /var/log/legacy-log instead, measured
-                // on uh6100 (webOS 3.4.0). See app/pmlog.h.
+                // on uh6100 (webOS 3.4.0). See platform/PmLog.h.
+                //
+                // Direct rather than through glog, for the same two reasons abiguard's
+                // refusal is: it happens before gloginit::initialize below, and it has a
+                // msgid of its own that somebody greps for by name - the sink would file it
+                // under MAIN, along with everything else this file ever says.
                 //
                 //   ares-shell -d <tv> -r "grep '\[log\]' /var/log/messages"
                 //
@@ -333,6 +325,20 @@ RN_WEBOS_MAIN {
 
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
+
+    // The log, opened. Everything above this line that had something to say said it through
+    // platform/PmLog.h directly, because there was nothing else yet; everything below it,
+    // and every LOG() in ReactCommon, goes through glog and comes out in /var/log/messages
+    // under the msgid of the file that wrote it. compat/glog_init.cpp is the sink and the
+    // reasoning.
+    //
+    // After the redirect above rather than before, so that the RN_WEBOS_LOG file - when one
+    // was asked for - already owns stderr by the time glog starts writing its copy there.
+    // In a compat build this file is compiled twice into two sealed halves and only the
+    // half matching the television's Qt ABI runs, so this is called once; glog itself is a
+    // single archive linked into the executable after the halves, so there is one sink list
+    // between them either way.
+    facebook::react::gloginit::initialize(argc > 0 ? argv[0] : nullptr);
 
     // LG ships its QPA plugin as libwebos-wayland-egl.so, registered under both names.
     // Without this Qt looks for a plugin the TV does not have and exits.

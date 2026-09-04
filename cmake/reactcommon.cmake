@@ -51,6 +51,12 @@ add_react_common_subdir(yoga)
 # unconditionally. These are the two genuine off-Android gaps in RN's build files.
 add_library(yoga ALIAS yogacore)
 add_library(glog_init STATIC "${RN_WEBOS_COMPAT_DIR}/glog_init.cpp")
+# Not the empty stub it was. It installs the google::LogSink that carries every glog line -
+# React Native's own included - into PmLog, so it needs glog's headers to name LogSink and
+# platform/PmLog.h to reach the television's log. Neither comes free: this target is created
+# here rather than by ReactCommon's own build files, so it has no link interface of its own.
+target_link_libraries(glog_init PRIVATE glog)
+target_include_directories(glog_init PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../platform")
 
 add_react_common_subdir(runtimeexecutor)
 add_react_common_subdir(react/timing)
