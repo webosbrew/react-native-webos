@@ -51,6 +51,13 @@ const WebOSTextInput = NativeComponentRegistry.get('WebOSTextInput', () => ({
     validAttributes: {
         style: ReactNativeStyleAttributes,
         text: true,
+        // The other half of `text`, and useless without it. Native stamps every change it
+        // originates with a count and sends it out beside the text; this is that count
+        // coming back, and WebOSTextInputView::applyTextInputProps refuses a `text` whose
+        // count is behind what the field has already accepted. Absent from this list it
+        // would be dropped before it reached C++ - see the note further down - and the
+        // guard would read 0 forever, which would refuse every value an app ever set.
+        mostRecentEventCount: true,
         placeholder: true,
         placeholderTextColor: {process: processColor},
         editable: true,
@@ -128,9 +135,23 @@ const TextInput = React.forwardRef((props, forwardedRef) => {
     const {onChangeText, onChange, onSubmitEditing, onEndEditing, value, defaultValue, ...rest} =
         props;
 
+    // How much of this field's history this render has seen. Native counts the changes it
+    // originates - a keystroke, a Backspace, a commit from the on-screen keyboard - and
+    // stamps each onChange with the running total; what is kept here is the last one that
+    // arrived, and it goes straight back down as `mostRecentEventCount` so that C++ can
+    // date the `text` we send it. React Native keeps exactly this state for exactly this
+    // reason (TextInput.js:398).
+    const [mostRecentEventCount, setMostRecentEventCount] = React.useState(0);
+
     const handleChange = React.useCallback(
         event => {
             const text = event.nativeEvent.text;
+            // Read HERE, in the same synchronous breath as the text, and for the same
+            // reason: React pools synthetic events, so `event.nativeEvent` is null by the
+            // time anything deferred looks at it. Reading it from a timeout or a promise
+            // is a render-phase throw, which on this platform is a black screen rather
+            // than a red box.
+            setMostRecentEventCount(event.nativeEvent.eventCount);
             if (onChange) {
                 onChange(event);
             }
@@ -240,6 +261,30 @@ const TextInput = React.forwardRef((props, forwardedRef) => {
             focusable={props.focusable !== false}
             accessible={props.accessible !== false}
             text={value != null ? value : defaultValue}
+            // Sent as the real count only for a CONTROLLED field, and this is the one place
+            // where following React Native literally would break something here.
+            //
+            // The prop says "the text beside me was computed from a state that had seen
+            // this many of your changes". A controlled field can say that: `value` is
+            // rendered from state the app updates out of onChange. An uncontrolled one
+            // cannot - `text` is its defaultValue and nothing has recomputed it since the
+            // first render - so it has no claim to make and sends 0, which is behind the
+            // field the moment anything is typed and is refused for exactly the right
+            // reason. React Native has no need of this distinction because it pushes text
+            // through a view COMMAND guarded by `typeof props.value === 'string'`
+            // (TextInput.js:204); this port has no commands and `text` is an ordinary prop,
+            // so the guard has to be here.
+            //
+            // Without it an uncontrolled field would be reset by its own keystrokes: the
+            // state above re-renders the shim on every change, that render carries
+            // text=defaultValue with a count that is exactly current, and the guard - quite
+            // correctly, on what it was told - would put defaultValue back. The state is
+            // still kept for an uncontrolled field, because one that later becomes
+            // controlled must not start out pretending it has seen nothing.
+            //
+            // Zero rather than undefined so the prop's type never changes under React's
+            // diff, which turns an absent prop into a null and leaves C++ parsing one.
+            mostRecentEventCount={value != null ? mostRecentEventCount : 0}
             onChange={handleChange}
             onEndEditing={onEndEditing}
             onSubmitEditing={onSubmitEditing}

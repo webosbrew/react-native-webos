@@ -142,6 +142,20 @@ private:
     bool canEdit() const { return editable_ && !readOnly_; }
 
     QString text_;
+    // How many changes this view has ORIGINATED - a typed character, a Backspace, an input
+    // method commit, a clearTextOnFocus - which is to say how many times it has sent
+    // onChange. Every one of those goes through setText(…, notify=true), so that is the one
+    // place it is incremented and the count and the events cannot drift apart.
+    //
+    // It exists to date the `text` prop coming the other way. JavaScript echoes the last
+    // count it saw back as `mostRecentEventCount`, and a value prop arriving with a count
+    // behind this one was rendered from a state that predates a change already accepted
+    // here. See applyTextInputProps, which is the only reader.
+    //
+    // Never reset. A view is constructed per mounted node (MountingManager.cpp:111 - there
+    // is no view recycling on this platform), so the count belongs to one field's whole
+    // life, and monotonicity is the only property the comparison needs.
+    int eventCount_{0};
     QString preedit_;
     QString placeholder_;
     QColor textColor_{QColor(QStringLiteral("#ffffff"))};

@@ -18,9 +18,9 @@ extern const char WebOSTextInputComponentName[] = "WebOSTextInput";
 
 namespace {
 
-// Every one of these events carries the text and nothing else. React Native's own inputs
-// also send an event count, used to discard native updates that raced a JavaScript one;
-// this platform edits on the native side only, so there is no race to resolve yet.
+// endEditing and submitEditing carry the text and nothing else; change carries a count
+// beside it (below), which is what lets a controlled field's stale `text` prop be told
+// apart from a deliberate one.
 ValueFactory payloadWithText(const std::string &text) {
     return [text](jsi::Runtime &runtime) {
         auto payload = jsi::Object(runtime);
@@ -31,8 +31,17 @@ ValueFactory payloadWithText(const std::string &text) {
 
 }  // namespace
 
-void WebOSTextInputEventEmitter::onChange(const std::string &text) const {
-    dispatchEvent("change", payloadWithText(text));
+// The one event that carries the count. `eventCount` is the number of changes this view has
+// originated, this one included, and JavaScript's only job with it is to hand it straight
+// back as `mostRecentEventCount` - see js/TextInput.webos.js and the guard in
+// WebOSTextInputView::applyTextInputProps that reads it.
+void WebOSTextInputEventEmitter::onChange(const std::string &text, int eventCount) const {
+    dispatchEvent("change", [text, eventCount](jsi::Runtime &runtime) {
+        auto payload = jsi::Object(runtime);
+        payload.setProperty(runtime, "text", jsi::String::createFromUtf8(runtime, text));
+        payload.setProperty(runtime, "eventCount", eventCount);
+        return jsi::Value(runtime, payload);
+    });
 }
 
 void WebOSTextInputEventEmitter::onEndEditing(const std::string &text) const {

@@ -26,6 +26,14 @@
  *                                 where Qt defines both relative to the cursor. Measured on
  *                                 uh6100: a field holding "hello" with the caret drawn at 0,
  *                                 "xy" typed on the on-screen keyboard, value "helloxy".
+ *   a keystroke survives an       `defaultValue` is sent to C++ as `text` on EVERY render, so
+ *   unrelated prop change         any prop changing at all - field B's background below, at
+ *                                 4.5 s - re-ran applyTextInputProps with the original value
+ *                                 while the field held what had been typed into it, and that
+ *                                 push won. Measured here before the fix: "hello" pushed back
+ *                                 over "helloZ\n", and the commit that followed read "helloXY"
+ *                                 with the Z gone. mostRecentEventCount is what dates the two
+ *                                 against each other now.
  *
  * TWO FIELDS, and each carries something the other cannot.
  *
@@ -72,11 +80,23 @@ const box = {
 export default function App() {
   const field = React.useRef(null);
   const seen = React.useRef({keys: [], selections: [], sizes: [], values: []});
+  // Nothing to do with the text, which is the entire point: it is a prop on field B that
+  // changes long after the field has been typed into, so that a whole props update reaches
+  // WebOSTextInputView::applyTextInputProps carrying a `text` - defaultValue - that is no
+  // longer what the field holds.
+  const [tint, setTint] = React.useState('#1b1b22');
 
   React.useEffect(() => {
     // From an effect, so the item is in the scene and takes Qt's active focus with it. Well
     // before --type-after; nothing below waits on this timer.
     const timer = setTimeout(() => field.current && field.current.focus(), 800);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Between the two bursts on purpose: after --type-after 3000 has put a character and a
+  // newline into field B, and before --commit-after 5500 asks the field what it is holding.
+  React.useEffect(() => {
+    const timer = setTimeout(() => setTint('#22222c'), 4500);
     return () => clearTimeout(timer);
   }, []);
 
@@ -166,6 +186,32 @@ export default function App() {
     );
 
     // Android emits one onKeyPress per soft key, and a commit is normally one character.
+    // The staleness guard, read through the commit because that is the only way to ask the
+    // field what it is holding. It shares its evidence with the caret check above and
+    // asserts something weaker and different: not WHERE the commit landed, but that the Z
+    // typed before the prop change is still there at all. Without mostRecentEventCount the
+    // background changing at 4.5 s pushes "hello" back over "helloZ\n", and the value here
+    // reads "helloXY" - a field that silently undoes what the viewer typed whenever the app
+    // re-renders it for any reason whatever.
+    // Waited on by COUNT rather than by value, unlike everything else here: `committed`
+    // resolves on the exact final string, so hanging this off it would report a timeout
+    // where what is wanted is the wrong value itself. Three changes reach the field - Z,
+    // the newline, then the commit - and the third is the one to look at whatever it says.
+    check('an unrelated prop change does not put a stale value back into a field', () =>
+      eventually(() => seen.current.values.length >= 3, {
+        timeout: 16000,
+        what: 'the commit that reads the field back',
+      }).then(() => {
+        const value = seen.current.values[seen.current.values.length - 1];
+        if (value.indexOf('Z') < 0) {
+          throw new Error(
+            `the character typed before the prop change is gone: ${JSON.stringify(value)}`,
+          );
+        }
+        return `value after a prop change and a commit = ${JSON.stringify(value)}`;
+      }),
+    );
+
     check('an input method commit reports its characters as keys', () =>
       committed
         .then(() =>
@@ -197,7 +243,10 @@ export default function App() {
         // default would make these assertions depend on a second behaviour.
         autoCapitalize="none"
         defaultValue={PREFILL}
-        style={box}
+        // The array, and the state in it, is the whole of the prop-change check: a
+        // background colour is the least text-like prop there is, and it still brings the
+        // field's `text` down with it on the update it causes.
+        style={[box, {backgroundColor: tint}]}
         onChangeText={text => seen.current.values.push(text)}
         onKeyPress={event => seen.current.keys.push(event.nativeEvent.key)}
         onSelectionChange={event => seen.current.selections.push(event.nativeEvent.selection)}

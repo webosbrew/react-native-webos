@@ -112,9 +112,43 @@ void WebOSTextInputView::applyTextInputProps(const WebOSTextInputProps &props) {
 
     // The text prop is what JavaScript believes the value is. It only wins when it differs
     // from what is here - an app that re-renders on every keystroke would otherwise fight
-    // the keyboard for the caret.
+    // the keyboard for the caret - and, now, only when JavaScript's belief is not out of
+    // date.
+    //
+    // `mostRecentEventCount` is how it says so. Every change this view originates is
+    // stamped with eventCount_ and sent to JavaScript with the onChange it produced;
+    // js/TextInput.webos.js records the last one it saw and hands it straight back as this
+    // prop. So `props.mostRecentEventCount == eventCount_` reads as "the render that
+    // produced this value had already seen every change I have made", and anything less
+    // means the render happened before a change that is already in text_ - the value was
+    // computed from a state this field has since moved past, and applying it would undo
+    // what the viewer typed. That is the classic controlled-input defect: hold a key down
+    // and the characters go in and come back out again.
+    //
+    // Two cases the rule has to get right, and it is worth writing out WHY it does, because
+    // they look alike from here - both are a `text` that differs from text_:
+    //
+    //   the first render          both counts are 0. Nothing has been typed, so JavaScript
+    //                             has trivially seen everything, and value/defaultValue
+    //                             lands exactly as it did before this guard existed.
+    //   a deliberate change       an app clearing its own field with value="" renders from
+    //                             a state that already accounts for every onChange it was
+    //                             sent, so it arrives with the count CURRENT and is
+    //                             applied. What makes it distinguishable from a stale
+    //                             value is not the text - "" is a perfectly ordinary stale
+    //                             value too - but the count that came with it. That is the
+    //                             whole reason the count exists rather than some
+    //                             comparison of the strings, and it is React Native's own
+    //                             rule: RCTBaseTextInputView applies a new attributed text
+    //                             only at eventLag == 0.
+    //
+    // >= rather than ==, though they cannot differ: eventCount_ only ever goes up and
+    // JavaScript only ever echoes a value it was given, so a count AHEAD of this one is not
+    // a state that exists. Written as the inequality anyway, because "JavaScript is not
+    // behind" is the condition being expressed, and an == here would silently start
+    // refusing everything if that invariant were ever broken.
     const QString incoming = QString::fromStdString(props.text);
-    if (incoming != text_) {
+    if (incoming != text_ && props.mostRecentEventCount >= eventCount_) {
         setText(incoming, false);
     }
 
@@ -688,8 +722,23 @@ void WebOSTextInputView::setText(const QString &text, bool notify) {
     textDirty_ = true;
     update();
     if (notify) {
+        // Incremented BEFORE the event goes out, and only for a change this view
+        // originated: the count JavaScript receives has to include the change it is being
+        // told about, or echoing it back would always leave the view one ahead of the
+        // JavaScript that has, in fact, seen everything.
+        //
+        // A change pushed IN from JavaScript arrives with notify false and does not count.
+        // That is the whole distinction the counter encodes - it measures what this end
+        // knows that the other end might not - and counting a value JavaScript itself sent
+        // would make the field permanently ahead of a JavaScript that could never catch up,
+        // which is the guard in applyTextInputProps refusing every prop from then on.
+        //
+        // Inside the emitter check for that same reason: a count raised for an event that
+        // was never dispatched is a count JavaScript can never reach, and this field would
+        // refuse every value prop for the rest of its life.
         if (const auto *events = emitter()) {
-            events->onChange(text_.toStdString());
+            ++eventCount_;
+            events->onChange(text_.toStdString(), eventCount_);
         }
     }
     // Both of these regardless of `notify`: a value pushed in from JavaScript moves the

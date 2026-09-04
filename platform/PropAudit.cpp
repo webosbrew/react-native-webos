@@ -261,7 +261,17 @@ void auditTextInputProps(const char *component, const WebOSTextInputProps &props
     // so it never reaches C++ as itself.
     AUDIT(defaultValue, Status::Handled);
     AUDIT(maxLength, Status::Handled);
-    AUDIT(mostRecentEventCount, Status::Missing);
+    // Read by WebOSTextInputView::applyTextInputProps, which refuses an incoming `text`
+    // whose count is behind the changes the field has already emitted. Handled in the sense
+    // the enum above means it - the renderer acts on it - and specifically NOT a claim that
+    // a controlled field has been watched losing a race on a television. The one burst this
+    // desktop can produce (rn-host --type, delivered in a single synchronous loop) does not
+    // lose it: React batches all six keys into one render, and because every change event
+    // carries the whole value rather than a delta, the value that render sends back is
+    // already the final one. This is a guard against the shapes that DO race - an app
+    // re-rendering from a timer or a network reply while the viewer is typing - and it is
+    // honest to record it as untested under load rather than as a bug that was seen.
+    AUDIT(mostRecentEventCount, Status::Handled);
     AUDIT(readOnly, Status::Handled);
     AUDIT(selectionColor, Status::Handled);
     AUDIT(submitBehavior, Status::Handled);

@@ -34,7 +34,18 @@ public:
 
     // The three an app actually binds: every keystroke, the text at the moment focus
     // leaves, and the OK button on the on-screen keyboard.
-    void onChange(const std::string &text) const;
+    //
+    // onChange carries a count as well as the text, and the two names being different is
+    // React Native's, not this port's: the field in the EVENT is `eventCount` and the prop
+    // JavaScript echoes back is `mostRecentEventCount`. An app reading
+    // `e.nativeEvent.eventCount` is reading the same field it would read on Android or iOS,
+    // so the asymmetry is kept rather than tidied away. What it is for is in
+    // WebOSTextInputView::applyTextInputProps.
+    //
+    // The other two do not carry it. They cannot resolve anything - nothing pushes a value
+    // back in response to an endEditing - and the count means "how much of this field's
+    // history you have seen", which only the guard on `text` has any use for.
+    void onChange(const std::string &text, int eventCount) const;
     void onEndEditing(const std::string &text) const;
     void onSubmitEditing(const std::string &text) const;
 
