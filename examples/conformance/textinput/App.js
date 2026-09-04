@@ -34,8 +34,14 @@
  *                                 over "helloZ\n", and the commit that followed read "helloXY"
  *                                 with the Z gone. mostRecentEventCount is what dates the two
  *                                 against each other now.
+ *   a click positions the caret   A click focused a field and left the caret wherever focus
+ *                                 had dropped it, which is the end of the value - so
+ *                                 pointing at the third character of a word and typing put
+ *                                 the letter after the last one. The Magic Remote is a
+ *                                 pointer and is LG's flagship input, so this is not a
+ *                                 desktop-only path.
  *
- * TWO FIELDS, and each carries something the other cannot.
+ * THREE FIELDS, and each carries something the others cannot.
  *
  * A is autoFocus and asserts nothing. It is the regression guard for the SIGSEGV: a caret
  * seeded to the end of a prefill that wraps in a 60-pixel multiline box sits below the
@@ -53,10 +59,17 @@
  * timer should have to race. B exists so the commit half of this suite is not sitting on
  * that race.
  *
+ * C is never typed into and is positioned absolutely, at a rectangle this file and the CI
+ * invocation both know: `--click` aims at a window coordinate before the app has laid
+ * anything out, so the field it aims at cannot be one whose position depends on how tall the
+ * two above it turned out to be. It is also the only selectTextOnFocus field here, which is
+ * what makes the first click assert the collapse as well as the caret.
+ *
  * Run it the way the smoke job does:
  *
  *     rn-host --bundle textinput.js --smoke 20000 \
- *         --type "Z{enter}{left}{left}" --type-after 3000 --commit "XY" --commit-after 5500
+ *         --type "Z{enter}{left}{left}" --type-after 3000 --commit "XY" --commit-after 5500 \
+ *         --click 4,330 --click 580,330 --click-after 8000
  */
 import React from 'react';
 import {Text, TextInput, View} from 'react-native';
@@ -66,6 +79,10 @@ const PREFILL = 'hello';
 // What the value must be after the typed burst, and then after the commit. Written out
 // rather than assembled, because they are the whole point: 'Z' after "hello" and not before
 // it is the caret starting at the end, and "XY" in the middle is the commit honouring it.
+// What the clicked field holds. Six characters, and never typed into: the pointer checks
+// assert WHERE a click put the caret, so the value has to stay the length they are measured
+// against.
+const CLICKED = 'abcdef';
 const AFTER_TYPING = 'helloZ\n';
 const AFTER_COMMIT = 'helloXYZ\n';
 
@@ -79,7 +96,7 @@ const box = {
 
 export default function App() {
   const field = React.useRef(null);
-  const seen = React.useRef({keys: [], selections: [], sizes: [], values: []});
+  const seen = React.useRef({keys: [], selections: [], sizes: [], values: [], clicks: []});
   // Nothing to do with the text, which is the entire point: it is a prop on field B that
   // changes long after the field has been typed into, so that a whole props update reaches
   // WebOSTextInputView::applyTextInputProps carrying a `text` - defaultValue - that is no
@@ -220,6 +237,38 @@ export default function App() {
         .then(() => is(seen.current.keys.slice(2).join(','), 'X,Y', 'the keys the commit reported')),
     );
 
+    // The pointer half, and the only check here that nothing types into. Every check above
+    // is driven by keys, which is how a viewer reaches a field with the remote's arrows; LG's
+    // flagship remote is a POINTER, and a click used to focus a field and leave the caret
+    // wherever focus had dropped it - at the end of the value. Pointing at the third
+    // character of a word and typing put the letter after the last one instead.
+    //
+    // Two clicks on the field at the bottom, both delivered in one --click burst:
+    //
+    //   inside the left padding, before the first glyph, must report {0,0} - which is three
+    //   things at once. The field is UNFOCUSED when the press arrives, so ONE click has to
+    //   both focus it and place the caret. Focus alone seeds the caret to the end of the
+    //   text, so a 0 cannot be that seed. And the field is selectTextOnFocus, so the
+    //   highlight focus puts over the whole value has to be collapsed by the same press, or
+    //   this reads {0,6} instead.
+    //
+    //   far to the right of six characters must report {6,6}: a click past the end of a line
+    //   clamps to the end of it rather than to an index the value does not have.
+    check('a click puts the caret where it landed', () =>
+      eventually(() => seen.current.clicks.length >= 2, {
+        timeout: 16000,
+        what: 'a selection for each of the two clicks',
+      }).then(() => {
+        const [before, past] = seen.current.clicks;
+        is(`${before.start},${before.end}`, '0,0', 'the caret after a click before the text');
+        return is(
+          `${past.start},${past.end}`,
+          `${CLICKED.length},${CLICKED.length}`,
+          'the caret after a click past the end of the text',
+        );
+      }),
+    );
+
     report();
   }, []);
 
@@ -251,6 +300,34 @@ export default function App() {
         onKeyPress={event => seen.current.keys.push(event.nativeEvent.key)}
         onSelectionChange={event => seen.current.selections.push(event.nativeEvent.selection)}
         onContentSizeChange={event => seen.current.sizes.push(event.nativeEvent.contentSize)}
+      />
+
+      {/* The pointer's field, and the only one here nothing types into.
+          Positioned absolutely because a click has to be aimed from the command line before
+          the app has laid anything out, and `--click x,y` cannot be told "wherever the third
+          field ended up". left/top/width/height in one place, on one child of a root that
+          fills the window, is a rectangle this file and the CI invocation can both know.
+          Wide enough that a click far to the right of six characters is still inside it,
+          which is what the clamp assertion needs.
+          selectTextOnFocus for the third thing the check asserts: the press that lands the
+          caret is the same press that focused the field, so the whole-field highlight exists
+          for the instant between the two and has to be gone by the time the caret is
+          reported. */}
+      <TextInput
+        selectTextOnFocus
+        autoCapitalize="none"
+        defaultValue={CLICKED}
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 300,
+          width: 600,
+          height: 60,
+          color: '#ffffff',
+          borderWidth: 1,
+          borderColor: '#555555',
+        }}
+        onSelectionChange={event => seen.current.clicks.push(event.nativeEvent.selection)}
       />
     </View>
   );

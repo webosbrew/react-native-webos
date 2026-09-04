@@ -20,6 +20,7 @@
 #include <utility>
 
 #include <QtCore/QMarginsF>
+#include <QtCore/QPointF>
 #include <QtCore/QSizeF>
 #include <QtCore/QString>
 #include <QtGui/QTextLayout>
@@ -74,6 +75,9 @@ protected:
     void inputMethodEvent(QInputMethodEvent *event) override;
     QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
     void keyPressEvent(QKeyEvent *event) override;
+    // A click - or a tap, or the Magic Remote's pointer - puts the caret where it landed
+    // rather than at the end of the text. See the definition for why the base runs first.
+    void mousePressEvent(QMouseEvent *event) override;
     void geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     // Focus granted during the mounting transaction is granted to an item that is not in a
     // scene yet, and the input-method half of what that focus means needs one. This is
@@ -121,10 +125,16 @@ private:
     // and computed its caret at another.
     QMarginsF effectiveContentInsets() const;
     int caretLineDelta(int delta) const;
+    // Which character a point inside this field is nearest, as an index into text_. The
+    // inverse of what the paint pass does with caret_, and built from the same layout so
+    // that it cannot describe a different one.
+    int caretForPoint(const QPointF &point) const;
     // Sends onSelectionChange if the caret has actually moved since the last one. caret_ is
-    // written from thirteen places and most of those writes are a step in something larger,
-    // so this is called liberally at the end of whatever consumed the key rather than next
-    // to each assignment; the comparison below is what keeps that from being noisy.
+    // written from every path that edits the value or moves through it - a count this
+    // comment used to state and that has grown past it twice - and most of those writes are
+    // a step in something larger, so this is called liberally at the end of whatever
+    // consumed the key or the press rather than next to each assignment; the comparison
+    // below is what keeps that from being noisy.
     // {start, end} as onSelectionChange reports it, from whatever the caret is doing now.
     std::pair<int, int> currentSelection() const;
     // Record the current selection as already-reported, without reporting it. Focus uses

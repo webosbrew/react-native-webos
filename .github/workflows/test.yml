@@ -267,6 +267,13 @@ jobs:
       # All seven checks were confirmed to FAIL against the platform as it stood before this
       # work, and the suite's first field crashes the process outright without the
       # updatePaintNode fix, so a regression there is a dead run rather than a red check.
+      #
+      # The clicks are a FOURTH burst, last so that nothing above has to work around a field
+      # that has taken the focus away. They land on the suite's third field, which is
+      # absolutely positioned at 0,300 600x60 for exactly this reason: --click aims at a
+      # window coordinate, and it cannot be told "wherever the field ended up". 4,330 is
+      # inside that field and left of its first glyph; 580,330 is inside it and far right of
+      # its last.
       - name: A text field reports its keys, its caret and its size
         run: |
           npx react-native bundle --platform webos \
@@ -274,7 +281,8 @@ jobs:
             --dev false --bundle-output /tmp/textinput.js > /dev/null
           xvfb-run -a ./build-host/host/rn-host --bundle /tmp/textinput.js \
             --size 1280x720 --smoke 20000 --type "Z{enter}{left}{left}" \
-            --type-after 3000 --commit "XY" --commit-after 5500
+            --type-after 3000 --commit "XY" --commit-after 5500 \
+            --click 4,330 --click 580,330 --click-after 8000
 
       # More than one, because they fail differently. basic is the smallest thing that mounts
       # anything at all; navigation drives the JavaScript native-stack, which is where a

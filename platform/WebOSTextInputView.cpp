@@ -11,6 +11,7 @@
 #include <QtGui/QInputMethod>
 #include <QtGui/QInputMethodEvent>
 #include <QtGui/QKeyEvent>
+#include <QtGui/QMouseEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QTextLayout>
 #include <QtQuick/QQuickWindow>
@@ -426,6 +427,72 @@ int WebOSTextInputView::caretLineDelta(int delta) const {
     return layout.lineAt(target).xToCursor(x);
 }
 
+// Which character a point inside the field is nearest, as an index into text_ - the inverse
+// of what the paint pass does with caret_, and the whole of clicking into a field.
+//
+// Two things have to agree with updatePaintNode or the caret lands where the text is not.
+// The LAYOUT, which is buildLayout's job and the reason that function exists: a click on the
+// second visual line of a wrapped paragraph is only the second line if this wraps the text at
+// the same width the painter did. And the ORIGIN, which is the block below - a single line is
+// centred in the content box, a multiline box starts at its top and is scrolled by
+// scrollOffset_, and both of those move every glyph on screen.
+//
+// scrollOffset_ is a VERTICAL offset and multiline-only: revealCaret zeroes it for a single
+// line, which has no scrolling of its own - a value too long for its field simply runs past
+// the edge and the caret is clamped into the box by the paint pass. So there is nothing to
+// add back on x, and a click beyond the visible end of a long single-line value finds the
+// character under the pointer rather than the one the viewer meant. That is the same
+// limitation the field already has for drawing, not a new one introduced here.
+int WebOSTextInputView::caretForPoint(const QPointF &point) const {
+    // A field showing its placeholder has no characters to land between, and displayText()
+    // hands back the placeholder itself - hit-testing that would map the click into an index
+    // in a string the value does not contain.
+    if ((text_ + preedit_).isEmpty()) {
+        return 0;
+    }
+    const QMarginsF insets = effectiveContentInsets();
+    const qreal contentWidth = std::max(qreal(0), width() - insets.left() - insets.right());
+    const qreal contentHeight = std::max(qreal(0), height() - insets.top() - insets.bottom());
+    QTextLayout layout(displayText(), fontFor(textAttributes_, defaults::kInputFontSize));
+    const QSizeF laid = buildLayout(layout, contentWidth);
+    if (layout.lineCount() == 0) {
+        return caret_;
+    }
+    const qreal originY = multiline_ ? insets.top() - scrollOffset_
+                                     : insets.top() + (contentHeight - laid.height()) / 2;
+    // Layout coordinates: x from the left of the content box, y from the top of the first
+    // line. cursorToX and xToCursor both work in this space with the line's own alignment
+    // offset folded in, which is what makes them exact inverses of each other - and of the
+    // caret the paint pass draws at contentLeft + cursorToX(caret_).
+    const qreal x = point.x() - insets.left();
+    const qreal y = point.y() - originY;
+
+    // The line the click is on, or the nearest one to it. xToCursor clamps along a line by
+    // itself; nothing clamps ACROSS them, and the two places a click lands outside every line
+    // are both ordinary - the padding above the first line, and the empty space below the
+    // last, which is most of a half-filled multiline box. So the first line takes everything
+    // above it and the last takes everything below.
+    //
+    // A line owns the strip from its own top down to the TOP OF THE NEXT one rather than down
+    // to its own height, because the two are not the same number once lineHeight is set: the
+    // line box is then taller than the glyphs and layoutLines centres the natural line inside
+    // it, leaving a band of leading between one line and the next that belongs to one of them
+    // rather than to neither.
+    QTextLine line = layout.lineAt(0);
+    for (int i = 0; i + 1 < layout.lineCount(); ++i) {
+        if (y < layout.lineAt(i + 1).y()) {
+            break;
+        }
+        line = layout.lineAt(i + 1);
+    }
+
+    // Back into the VALUE's indices. displayText() is text_ + preedit_, so a click that found
+    // its way into a composition still in progress belongs at the end of the value as far as
+    // the caret is concerned: a preedit is not text yet, and putting the caret inside one
+    // would hand the input context a cursor within a string it believes it owns.
+    return std::clamp(line.xToCursor(x), 0, text_.length());
+}
+
 bool WebOSTextInputView::handleFocusKey(const std::string &key) {
     if (!isFocused()) {
         return false;
@@ -552,8 +619,8 @@ void WebOSTextInputView::rememberSelection() {
 
 // onSelectionChange, from wherever the caret settled.
 //
-// Called at the end of everything that consumes a key rather than beside each of the
-// thirteen writes to caret_, because most of those writes are one step of a larger edit -
+// Called at the end of everything that consumes a key or a press rather than beside each of
+// the many writes to caret_, because most of those writes are one step of a larger edit -
 // appendTyped clears a select-all, moves the caret to 0 and then inserts - and reporting
 // each of them would send JavaScript positions the caret never visibly occupied. Over-
 // calling is free: nothing goes out unless the pair actually differs from the last one.
@@ -1045,6 +1112,49 @@ void WebOSTextInputView::keyPressEvent(QKeyEvent *event) {
         return;
     }
     QQuickItem::keyPressEvent(event);
+}
+
+// A click puts the caret where it landed, rather than leaving it wherever focus dropped it.
+//
+// The base implementation runs FIRST, and both halves of that matter. It is what moves the
+// highlight - FocusManager::pointerPressed, which is #23's rule that the pointer and the
+// remote agree about where focus is - and it is what sends React the touch the responder
+// system is waiting for; a text field has no business changing either, so it calls the base
+// rather than replicating it. And focus arriving through that call is what seeds caret_ to
+// the end of the text (see setFocused), so the hit test has to happen AFTER the seeding in
+// order to overwrite it. That single ordering is the whole of "one click focuses the field
+// AND positions the caret", instead of a first click that focuses and a second that places.
+void WebOSTextInputView::mousePressEvent(QMouseEvent *event) {
+    WebOSView::mousePressEvent(event);
+    // editable_ rather than canEdit(), which is the same guard setFocused and itemChange
+    // use: a readOnly field still takes focus, still draws a caret and still lets the arrow
+    // keys move it in handleFocusKey, so a click is entitled to move it too. Only
+    // editable={false} says this is not a place a caret goes.
+    //
+    // pointerEvents needs nothing here. "none" and "box-none" clear the accepted mouse
+    // buttons in WebOSView::applyProps, so a press on such a field never reaches this
+    // function at all - which is why there is no third check for it.
+    if (!editable_) {
+        return;
+    }
+    // The point the base just stored, mirror already undone.
+    caret_ = caretForPoint(lastTouchPoint());
+    // A click into a whole-field highlight replaces it with a caret, which is what pointing
+    // at one character of a selected value does everywhere else. selectTextOnFocus makes
+    // that the common case rather than a corner: the press being handled here is the same
+    // one that focused the field two lines ago and so highlighted the whole of it.
+    selectAll_ = false;
+    // Unconditionally repainted, even where the caret has not actually moved - a repeat
+    // click on the same character. The caret is drawn INTO the text image, so textDirty_ is
+    // what makes it appear at all, and a press that focused a field which then landed its
+    // caret exactly where it already was would otherwise show no cursor.
+    textDirty_ = true;
+    update();
+    // Through the same path everything else uses, which is what keeps the event off the
+    // mounting transaction and out of the noise: nothing goes out unless the pair differs
+    // from the last one reported. A press arrives long after mounting, so this is a moment
+    // where emitting is allowed - see rememberSelection for the moment where it is not.
+    emitSelectionIfChanged();
 }
 
 void WebOSTextInputView::geometryChanged(const QRectF &newGeometry, const QRectF &oldGeometry) {

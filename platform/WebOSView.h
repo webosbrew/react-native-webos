@@ -283,6 +283,16 @@ public:
     // scene graph's way of saying every node pointer held from last time is now dangling.
     bool nodeWasRebuilt() const { return nodeWasRebuilt_; }
 
+    // Where the press being handled landed, in this item's own coordinates and with any
+    // mirror in the chain already undone.
+    //
+    // For the subclass that has to know WHERE inside itself a press happened rather than
+    // only that one did - the text field hit-testing a caret. It reads what
+    // mousePressEvent stored, so it is meaningful only after the base implementation has
+    // run; mapping event->localPos() a second time in the subclass would be a second
+    // answer to a question that has one, and under a mirror the two answers differ.
+    const QPointF &lastTouchPoint() const { return lastTouchPoint_; }
+
 private:
     // Phase is one of the three below; the difference between them is which lists a touch
     // appears in, which React's own bookkeeping is strict about.
