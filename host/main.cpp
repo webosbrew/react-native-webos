@@ -29,6 +29,7 @@
 #include <QtGui/QImage>
 #include <QtCore/QFileInfo>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QInputMethodEvent>
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickWindow>
 
@@ -195,6 +196,29 @@ int main(int argc, char *argv[]) {
                                              "ms", QStringLiteral("1500"));
     parser.addOption(typeOption);
     parser.addOption(typeAfterOption);
+
+    // Committing text the way LG's on-screen keyboard does, which --type cannot reach.
+    //
+    // A television types through an input method, not through key events: Maliit sends a
+    // QInputMethodEvent and the field reads commitString() out of it. That is a different
+    // function from keyPressEvent and a different set of rules - the commit goes in at the
+    // cursor, and replacementStart/Length name a range relative to that cursor - so
+    // everything about it was unreachable from a desktop, and the bug where a commit was
+    // APPENDED rather than inserted survived because nothing here could produce one.
+    //
+    //   --commit "xy"                     type xy at the caret, as the keyboard would
+    //   --commit "s:-2:2"                 replace 2 characters starting 2 before the caret
+    //
+    // The second form is what a predictive keyboard does when it corrects a word behind the
+    // caret, and it is the case that deletes the wrong characters when the range is measured
+    // from the wrong end.
+    const QCommandLineOption commitOption(
+            "commit", "Commit text through the input method: \"<text>\" or "
+                      "\"<text>:<replaceFrom>:<replaceLength>\" (repeatable).", "spec");
+    const QCommandLineOption commitAfterOption("commit-after", "Milliseconds to wait first.",
+                                               "ms", QStringLiteral("1500"));
+    parser.addOption(commitOption);
+    parser.addOption(commitAfterOption);
 
     // HOLDING a key, which --type cannot do: it posts a press and a release back to back,
     // and a press with no duration is not a press anyone can make with a thumb. Everything
@@ -587,6 +611,64 @@ int main(int argc, char *argv[]) {
                 send(QKeySequence(character)[0], QString(character));
             }
         });
+    }
+
+    if (parser.isSet(commitOption)) {
+        // Sent to the focus OBJECT rather than to the window, because that is where Qt
+        // delivers an input-method event and the only thing that can answer
+        // inputMethodQuery. A field that never took Qt's active focus has none, and the
+        // commit goes nowhere - which is itself worth knowing when a test using this
+        // silently asserts nothing.
+        const QStringList specs = parser.values(commitOption);
+        int at = parser.value(commitAfterOption).toInt();
+        constexpr int gapBetweenCommits = 250;
+        for (const QString &spec : specs) {
+            QTimer::singleShot(at, &window, [spec, &window]() {
+                QString text = spec;
+                int replaceFrom = 0;
+                int replaceLength = 0;
+                // "<text>:<from>:<length>", parsed from the RIGHT so that text containing a
+                // colon still works - only the trailing two fields are the range.
+                const int lastColon = spec.lastIndexOf(QLatin1Char(':'));
+                if (lastColon > 0) {
+                    const int firstColon = spec.lastIndexOf(QLatin1Char(':'), lastColon - 1);
+                    if (firstColon > 0) {
+                        bool okFrom = false;
+                        bool okLength = false;
+                        const int from = spec.mid(firstColon + 1, lastColon - firstColon - 1)
+                                                 .toInt(&okFrom);
+                        const int length = spec.mid(lastColon + 1).toInt(&okLength);
+                        if (okFrom && okLength) {
+                            text = spec.left(firstColon);
+                            replaceFrom = from;
+                            replaceLength = length;
+                        }
+                    }
+                }
+                // The window's active focus item, not QGuiApplication::focusObject().
+                // They are the same thing on a television and differ here: focusObject() is
+                // the focus object of the application's focus WINDOW, and under xvfb there
+                // is no window manager to activate a window, so it stays null while the item
+                // inside genuinely holds active focus. Qt delivers an input-method event to
+                // the active focus item of the window it arrives at, so that is the honest
+                // target and the one that works in both places.
+                QObject *target = window.activeFocusItem();
+                if (target == nullptr) {
+                    target = QGuiApplication::focusObject();
+                }
+                if (target == nullptr) {
+                    fprintf(stderr, "[host] --commit: nothing holds input-method focus, so "
+                                    "there is nobody to commit to. A field focused during the "
+                                    "mounting transaction never takes Qt's active focus; focus "
+                                    "it from an effect instead.\n");
+                    return;
+                }
+                QInputMethodEvent event;
+                event.setCommitString(text, replaceFrom, replaceLength);
+                QCoreApplication::sendEvent(target, &event);
+            });
+            at += gapBetweenCommits;
+        }
     }
 
     if (parser.isSet(holdOption)) {
