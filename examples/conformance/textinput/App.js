@@ -1,142 +1,127 @@
 /**
- * What a text field tells the app about itself, and where its caret starts.
+ * What a text field tells the app about itself, where its caret starts, and what it does
+ * with text the on-screen keyboard commits.
  *
  * A third suite for the same mechanical reason `examples/conformance/dialog` is a second
  * one: rn-host delivers a whole `--type` burst in ONE synchronous loop
  * (host/main.cpp:574-588), so React never re-renders between two keys of it. The behaviour
  * suite has already spent its keys on the covered-screen checks and the dialog suite on
- * opening and dismissing a modal; a field being typed into needs a burst of its own,
- * arriving at a field that is already focused.
+ * opening and dismissing a modal; a field being typed into needs a burst of its own.
  *
- * What is asserted here, and the defect each stands for (all issue #30):
+ * What is asserted here, and the defect each stands for:
  *
- *   the caret starts at the end   `caret_` was seeded from the text length ONLY inside the
- *                                 selectTextOnFocus branch, so a plain focus on a prefilled
- *                                 field left it at 0 and the first keystroke inserted at the
- *                                 START - typing "XY" into a field holding "plain default"
- *                                 produced "XYplain default". Every edit form and every
- *                                 search box with the last query in it was corrupted by its
- *                                 first keystroke.
- *   onKeyPress                    the view config declared three direct events and no
+ *   the caret starts at the end   #30. `caret_` was seeded from the text length ONLY inside
+ *                                 the selectTextOnFocus branch, so a plain focus on a
+ *                                 prefilled field left it at 0 and the first keystroke
+ *                                 inserted at the START - typing into a field holding
+ *                                 "hello" produced "Zhello". Every edit form and every
+ *                                 search box carrying the last query was corrupted by the
+ *                                 first thing the viewer typed.
+ *   onKeyPress                    #30. The view config declared three direct events and no
  *   onSelectionChange             others, so even had the renderer emitted these React had
  *   onContentSizeChange           nowhere to route them. Without the third, the auto-growing
- *                                 multiline box - which is how every message composer is
- *                                 built - cannot be built on this platform at all.
+ *                                 multiline box cannot be built on this platform at all.
+ *   a commit goes in at the caret QInputMethodEvent's commit was APPENDED to the value and
+ *                                 its replacement range measured from the end of the string,
+ *                                 where Qt defines both relative to the cursor. Measured on
+ *                                 uh6100: a field holding "hello" with the caret drawn at 0,
+ *                                 "xy" typed on the on-screen keyboard, value "helloxy".
  *
- * ONLY NAMED KEYS ARE USED, and that is a limitation of the host rather than a preference.
- * A printable character from `--type` reaches KeyInput's filter, has no name
- * (platform/KeyInput.cpp:163), and correctly falls through to be delivered to whatever holds
- * Qt's active focus - and nothing does, so WebOSTextInputView::keyPressEvent never runs and
- * the character is dropped. That is a real gap and it is not this issue's: a television
- * types through LG's on-screen keyboard, which arrives as an input-method event on a
- * different path entirely. It does mean the character half of onKeyPress cannot be asserted
- * from here. `{enter}` can, because Enter is a named key and goes through FocusManager to
- * handleFocusKey, so that is what this suite presses.
+ * TWO FIELDS, and each carries something the other cannot.
  *
- * THE FIELD IS 60 PIXELS WIDE, which is not an arbitrary shape. A multiline box that narrow
- * wraps its prefill onto several lines, so the caret seeded to the end of the text is below
- * the viewport on the FIRST paint - which used to scroll, take updatePaintNode's early
- * return, and leave a node in the scene graph whose texture had never been set. The render
- * thread then dereferenced it and the process died in QSGTexture::setFiltering. Nothing
- * could reach that while the caret began at 0. Keep the width: this app is the regression
- * guard for that crash as much as it is for the events.
+ * A is autoFocus and asserts nothing. It is the regression guard for the SIGSEGV: a caret
+ * seeded to the end of a prefill that wraps in a 60-pixel multiline box sits below the
+ * viewport, so the very first paint scrolls - and updatePaintNode used to take its early
+ * return there without ever setting a texture, leaving the render thread a null pointer to
+ * dereference. Only autoFocus reaches it: focus during the mounting transaction means the
+ * FIRST paint is the one that scrolls, where a field focused later has already painted once
+ * and had a texture put on its node.
+ *
+ * B is focused from an effect, which is what gives it Qt's active focus - and that is what
+ * `--commit` and printable characters both need. A field focused during the mounting
+ * transaction has no window yet, so forceActiveFocus() does nothing and neither reaches it.
+ * That is a real gap of its own and not this issue's; it is why B exists rather than one
+ * field doing both jobs.
  *
  * Run it the way the smoke job does:
  *
- *     rn-host --bundle textinput.js --smoke 20000 --type "{left}{enter}{enter}{right}" \
- *         --type-after 3000
+ *     rn-host --bundle textinput.js --smoke 20000 \
+ *         --type "Z{enter}{left}{left}" --type-after 3000 --commit "XY" --commit-after 5500
  */
 import React from 'react';
 import {Text, TextInput, View} from 'react-native';
 import {check, eventually, is, report} from '../behaviour/harness';
 
-// What the field is prefilled with. Named rather than inlined because every check below
-// asserts against its length, and a burst that disagreed with it would fail them all for a
-// reason that has nothing to do with the caret.
 const PREFILL = 'hello';
+// What the value must be after the typed burst, and then after the commit. Written out
+// rather than assembled, because they are the whole point: 'Z' after "hello" and not before
+// it is the caret starting at the end, and "XY" in the middle is the commit honouring it.
+const AFTER_TYPING = 'helloZ\n';
+const AFTER_COMMIT = 'helloXYZ\n';
+
+const box = {
+  width: 60,
+  color: '#ffffff',
+  borderWidth: 1,
+  borderColor: '#555555',
+  marginBottom: 10,
+};
 
 export default function App() {
-  const seen = React.useRef({keys: [], selections: [], sizes: []});
-  // The value as the APP sees it, which is what the caret bug corrupts. The field is
-  // uncontrolled - `defaultValue`, so C++ owns the text - and onChangeText is how an app
-  // following its own field would learn what is in it.
-  const value = React.useRef(PREFILL);
+  const field = React.useRef(null);
+  const seen = React.useRef({keys: [], selections: [], sizes: [], values: []});
 
   React.useEffect(() => {
-    // Every check waits for the burst to have been delivered rather than for a clock. The
-    // signal is Enter having been seen, which is the middle key of three, so a platform that
-    // emits nothing fails by timing out here rather than by asserting against an empty list
-    // a millisecond before it would have filled.
-    const pressed = eventually(() => seen.current.keys.length > 0, {
-      timeout: 12000,
-      what: 'the burst to reach the field',
+    // From an effect, so the item is in the scene and takes Qt's active focus with it. Well
+    // before --type-after; nothing below waits on this timer.
+    const timer = setTimeout(() => field.current && field.current.focus(), 800);
+    return () => clearTimeout(timer);
+  }, []);
+
+  React.useEffect(() => {
+    const typed = eventually(() => seen.current.values.includes(AFTER_TYPING), {
+      timeout: 14000,
+      what: 'the typed burst to reach the field',
+    });
+    const committed = eventually(() => seen.current.values.includes(AFTER_COMMIT), {
+      timeout: 16000,
+      what: 'the input method commit to reach the field',
     });
 
-    // THE caret check, and it is worth being precise about why this proves it. The burst
-    // opens with {left}. A caret seeded to the end of "hello" is at 5, so one Left puts it
-    // at 4 and reports it. A caret left at 0 - the bug - cannot move left at all:
-    // handleFocusKey returns false without touching it, no event is emitted, and this check
-    // fails by timing out rather than by reporting the wrong number.
+    // Proven by WHERE the Z landed. A caret seeded to the end of "hello" puts it after the
+    // prefill; the caret left at 0 - the bug - puts it before, and this reads "Zhello".
     check('a focused field puts its caret at the end of the text it already has', () =>
-      pressed
+      typed.then(() => is(seen.current.values[0], 'helloZ', 'the value after one keystroke')),
+    );
+
+    check('<TextInput> emits onKeyPress for characters and for Enter', () =>
+      typed
         .then(() =>
-          eventually(() => seen.current.selections.length > 0, {
-            what: 'the field to report where its caret went',
-          }),
+          eventually(() => seen.current.keys.length >= 2, {what: 'both keys'}),
         )
         .then(() =>
-          is(
-            seen.current.selections[0].start,
-            PREFILL.length - 1,
-            'where one Left key put the caret',
-          ),
+          is(seen.current.keys.slice(0, 2).join(','), 'Z,Enter', 'the keys reported'),
         ),
     );
 
-    check('<TextInput> emits onKeyPress', () =>
-      pressed
-        .then(() =>
-          eventually(() => seen.current.keys.length >= 2, {what: 'both Enter presses'}),
-        )
-        .then(() => is(seen.current.keys.join(','), 'Enter,Enter', 'the keys reported')),
-    );
-
-    // Enter on a multiline field breaks the line rather than submitting, so the value gains
-    // a newline at the caret - which is both the edit and the thing that makes the box grow.
-    check('Enter breaks the line of a multiline field at the caret', () =>
-      pressed
-        .then(() =>
-          eventually(() => value.current !== PREFILL, {what: 'the value to change'}),
-        )
-        .then(() =>
-          eventually(() => value.current.split('\n').length >= 3, {
-            what: 'both newlines',
-          }),
-        )
-        .then(() => is(value.current, 'hell\n\no', 'the value after two Enters')),
-    );
-
-    // Four keys, four caret positions: 4 after {left}, then 5 and 6 as each Enter inserts a
-    // newline at the caret, then 7 after {right}. Asserted on the last one, and on start
-    // equalling end, because this platform has a caret POSITION and not a selection a viewer
-    // can make (WebOSTextInputView.h:130-134).
+    // Three keys move it: to 6 after Z, to 7 after the newline, then back to 6 and 5.
     check('<TextInput> emits onSelectionChange as the caret moves', () =>
-      pressed
+      typed
         .then(() =>
           eventually(() => seen.current.selections.length >= 4, {
-            what: 'a selection for each of the four keys',
+            what: 'a selection for each key',
           }),
         )
         .then(() => {
           const last = seen.current.selections[seen.current.selections.length - 1];
           is(last.end, last.start, 'the selection end against its start');
-          return is(last.start, PREFILL.length + 2, 'where the caret finished');
+          return is(last.start, PREFILL.length, 'where the caret finished');
         }),
     );
 
     check('<TextInput> emits onContentSizeChange', () =>
       eventually(() => seen.current.sizes.length > 0, {
-        timeout: 12000,
+        timeout: 14000,
         what: 'the field to report a content size',
       }).then(() => {
         const last = seen.current.sizes[seen.current.sizes.length - 1];
@@ -147,19 +132,12 @@ export default function App() {
       }),
     );
 
-    // The auto-growing box, which is the whole point of the third event.
-    //
-    // TWO Enters, not one, and that is a fact about this field rather than caution: "hello"
-    // already wraps onto two lines in a box this narrow, so a single newline inserted
-    // mid-word only moves where the break falls - "hell\no" is still two lines and still
-    // exactly as tall, and no event is emitted because nothing changed. Measured, not
-    // assumed. The second newline is the one that adds a line: 74 -> 110.
+    // The auto-growing box, which is the whole point of the third event: Enter puts a line
+    // into a box already too narrow to hold "hello" on one, so the height must go up.
     check('a multiline field grows when a line is added to it', () =>
-      pressed
+      typed
         .then(() =>
-          eventually(() => seen.current.sizes.length > 1, {
-            what: 'a second content size',
-          }),
+          eventually(() => seen.current.sizes.length > 1, {what: 'a second content size'}),
         )
         .then(() => {
           const sizes = seen.current.sizes;
@@ -172,6 +150,28 @@ export default function App() {
         }),
     );
 
+    // The on-screen keyboard's path, which is the only way anyone types on a television.
+    // The caret is at 5 by the time the commit arrives, so "XY" belongs in the middle; the
+    // bug appended it and this read "helloZ\nXY".
+    check('an input method commit goes in at the caret, not at the end', () =>
+      committed.then(() =>
+        is(
+          seen.current.values[seen.current.values.length - 1],
+          AFTER_COMMIT,
+          'the value after the commit',
+        ),
+      ),
+    );
+
+    // Android emits one onKeyPress per soft key, and a commit is normally one character.
+    check('an input method commit reports its characters as keys', () =>
+      committed
+        .then(() =>
+          eventually(() => seen.current.keys.length >= 4, {what: 'the commit to report keys'}),
+        )
+        .then(() => is(seen.current.keys.slice(2).join(','), 'X,Y', 'the keys the commit reported')),
+    );
+
     report();
   }, []);
 
@@ -179,30 +179,27 @@ export default function App() {
     <View style={{flex: 1, backgroundColor: '#111111', padding: 20}}>
       <Text style={{color: '#ffffff'}}>typing into a prefilled field</Text>
 
-      {/* autoFocus rather than a focus() from an effect: the burst arrives on a fixed timer
-          and the field has to be holding focus before it does, so the platform's own
-          automatic placement is what should put it there. */}
+      {/* The crash guard. Nothing is asserted about it and nothing needs to be: if the fix
+          in updatePaintNode is not there, the render thread dereferences a null texture and
+          the process dies before any check can report. */}
+      <TextInput autoFocus multiline numberOfLines={6} defaultValue={PREFILL} style={box} />
+
       <TextInput
-        autoFocus
+        ref={field}
         multiline
-        // Without a line count the layout caps how many lines it will lay out, and the box
-        // stops growing after two or three - the height simply stops changing and the growth
-        // check below fails against a field that is behaving as configured. An auto-growing
-        // composer sets a maximum anyway; this is that maximum.
+        // Without a line count the layout caps how many lines it will lay out and the box
+        // stops growing, which would fail the growth check against a field behaving as
+        // configured. An auto-growing composer sets a maximum anyway; this is that maximum.
         numberOfLines={6}
+        // Load-bearing: appendTyped passes every typed piece through capitalized(), so the
+        // default would make these assertions depend on a second behaviour.
         autoCapitalize="none"
         defaultValue={PREFILL}
-        onChangeText={text => {
-          value.current = text;
-        }}
+        style={box}
+        onChangeText={text => seen.current.values.push(text)}
         onKeyPress={event => seen.current.keys.push(event.nativeEvent.key)}
-        onSelectionChange={event =>
-          seen.current.selections.push(event.nativeEvent.selection)
-        }
-        onContentSizeChange={event =>
-          seen.current.sizes.push(event.nativeEvent.contentSize)
-        }
-        style={{width: 60, color: '#ffffff', borderWidth: 1, borderColor: '#555555'}}
+        onSelectionChange={event => seen.current.selections.push(event.nativeEvent.selection)}
+        onContentSizeChange={event => seen.current.sizes.push(event.nativeEvent.contentSize)}
       />
     </View>
   );

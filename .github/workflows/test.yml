@@ -256,25 +256,25 @@ jobs:
       # A THIRD burst, for the same reason there is a second one: a field being typed into has
       # to be focused before the keys arrive, and both suites above have spent their keys.
       #
-      # Every key here is a NAMED one, which is a limitation of the host and not a choice. A
-      # printable character from --type reaches KeyInput's filter, has no name, and correctly
-      # falls through to whatever holds Qt's active focus - and nothing does, so the character
-      # is dropped before WebOSTextInputView::keyPressEvent ever sees it. A television types
-      # through LG's on-screen keyboard, which arrives on the input-method path instead, so
-      # this costs the suite the character half of onKeyPress and nothing else. Enter is named,
-      # goes through FocusManager, and is what the burst presses.
+      # --commit is the half that matters most and the half a desktop cannot produce by
+      # accident. A television types through LG's on-screen keyboard, which arrives as a
+      # QInputMethodEvent and not as key events at all, so every rule about it - the commit
+      # going in at the cursor, the replacement range being relative to that cursor - was
+      # unreachable from here until rn-host learned to send one. The bug it now guards was
+      # measured on uh6100 before it was fixed: a field holding "hello", "xy" committed, value
+      # "helloxy" with the text appended rather than inserted.
       #
-      # All six checks were confirmed to FAIL against the platform as it stood before the work
-      # in this issue - 0/6, every one of them timing out, because none of the three events
-      # existed and the caret could not move left from 0.
+      # All seven checks were confirmed to FAIL against the platform as it stood before this
+      # work, and the suite's first field crashes the process outright without the
+      # updatePaintNode fix, so a regression there is a dead run rather than a red check.
       - name: A text field reports its keys, its caret and its size
         run: |
           npx react-native bundle --platform webos \
             --entry-file examples/conformance/textinput/index.js \
             --dev false --bundle-output /tmp/textinput.js > /dev/null
           xvfb-run -a ./build-host/host/rn-host --bundle /tmp/textinput.js \
-            --size 1280x720 --smoke 20000 --type "{left}{enter}{enter}{right}" \
-            --type-after 3000
+            --size 1280x720 --smoke 20000 --type "Z{enter}{left}{left}" \
+            --type-after 3000 --commit "XY" --commit-after 5500
 
       # More than one, because they fail differently. basic is the smallest thing that mounts
       # anything at all; navigation drives the JavaScript native-stack, which is where a
