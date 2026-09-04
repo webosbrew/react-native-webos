@@ -10,7 +10,21 @@
 
 include(seal)
 
-add_executable(rn-example main.cpp)
+# The Qt ABI check, on the two executables that contain one ABI and therefore have nothing
+# to select between. app/compat.cpp is the same question asked by the compat binary, which
+# uses the answer to pick a half; these can only use it to refuse, and refusing at the top
+# of main() is what replaces dying at the first paint on a set whose Qt this was not built
+# for. app/abiguard.cpp says what that looked like. The compat targets below deliberately
+# do not list this source: they have already chosen, and a second opinion could only agree
+# or contradict.
+#
+# The definition is the word qt5/CMakeLists.txt read off the floor firmware's dump - float
+# or double - handed to the one file that needs it rather than to everything compiled here,
+# and it is a type name because the guard asks sizeof about it rather than comparing text.
+set_source_files_properties(abiguard.cpp PROPERTIES
+        COMPILE_DEFINITIONS "RN_WEBOS_BUILT_QREAL=${qt5-abi-floor_QREAL}")
+
+add_executable(rn-example main.cpp abiguard.cpp)
 
 target_link_libraries(rn-example PRIVATE
         react_webos_qt
@@ -102,7 +116,7 @@ webos_add_runtime(
 # init` generates. It is a test of the platform rather than a sample: if the screen React
 # Native ships renders and can be driven with a remote, the port is honest about what it
 # supports. Its assets are a directory tree, because <Image> resolves them by path.
-add_executable(rn-official main.cpp)
+add_executable(rn-official main.cpp abiguard.cpp)
 
 target_link_libraries(rn-official PRIVATE
         react_webos_qt
@@ -163,8 +177,8 @@ endif()
 # What makes it one binary rather than two is that the Qt-facing layer is compiled twice -
 # once against webOS 1's qreal=float Qt, once against the qreal=double Qt of everything
 # since - and each copy sealed so the two cannot see each other's symbols. app/compat.cpp
-# holds main() and asks the installed libQt5Quick which it is. cmake/seal.cmake is the
-# mechanism and docs/PORTING.md is the reasoning.
+# holds main() and asks the installed libQt5Quick which it is; cmake/seal.cmake is the
+# mechanism, and app/compat.cpp's header comment is the reasoning.
 #
 # The cost is <Video>, and it is not a choice: one executable has one DT_NEEDED list, that
 # list is resolved before main(), and webOS 1 ships no libQt5Multimedia. Hence two products

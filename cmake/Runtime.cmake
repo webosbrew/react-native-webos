@@ -27,6 +27,25 @@ function(webos_add_runtime)
         set(RT_NAME rn-runtime)
     endif ()
 
+    # A webOS 1 runtime is not called runtime/, because it is not interchangeable with one.
+    #
+    # Both builds staged their output under the same name: a tree configured for webOS 1
+    # produced build-webos1/runtime/ and a tree configured for webOS 2.2.3 and up produced
+    # build/runtime/, and scripts/package-webos.js --runtime <path> accepts either without
+    # a word. That is how a webOS 1 binary reached a uh6100 on webOS 3.4.0, where it ran
+    # until the first paint and died on an undefined _ZN6QColor8fromRgbFEffff - the two
+    # differ by qreal, so the packaging step cannot tell them apart by looking inside
+    # either. Naming the directory after the ABI is what makes the mistake visible while
+    # the path is still being typed. app/abiguard.cpp catches the same mistake later, on
+    # the set; this is the half of it that happens before an install.
+    #
+    # Only the float side is renamed. build/runtime/ has to keep its name: package-webos.js
+    # resolves the alias `full` to build/runtime, and the published runtimes are named that
+    # way already.
+    if (qt5-abi-floor_QREAL STREQUAL "float")
+        set(RT_OUT "${RT_OUT}-webos1")
+    endif ()
+
     set(_cmds
             COMMAND "${CMAKE_COMMAND}" -E rm -rf "${RT_OUT}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${RT_OUT}/lib"
