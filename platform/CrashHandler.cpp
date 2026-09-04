@@ -4,6 +4,8 @@
 #include <QtGui/QOpenGLContext>
 #include "WebOSGL.h"
 
+#include <glog/logging.h>
+
 #include <dlfcn.h>
 #include <signal.h>
 #include <unwind.h>
@@ -11,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
+#include <iomanip>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -134,27 +137,27 @@ void reportOpenGLCapabilities() {
     }
     auto *context = QOpenGLContext::currentContext();
     if (context == nullptr) {
-        fprintf(stderr, "[gl] no current context\n");
+        LOG(INFO) << "[gl] no current context";
         return;
     }
     const gl::Functions *gl = gl::functions();
     if (gl == nullptr) {
-        fprintf(stderr, "[gl] no GL entry points\n");
+        LOG(INFO) << "[gl] no GL entry points";
         return;
     }
     auto str = [gl](GLenum name) {
         const auto *value = reinterpret_cast<const char *>(gl->GetString(name));
         return value != nullptr ? value : "?";
     };
-    fprintf(stderr, "[gl] vendor   %s\n", str(GL_VENDOR));
-    fprintf(stderr, "[gl] renderer %s\n", str(GL_RENDERER));
-    fprintf(stderr, "[gl] version  %s\n", str(GL_VERSION));
-    fprintf(stderr, "[gl] glsl     %s\n", str(GL_SHADING_LANGUAGE_VERSION));
+    LOG(INFO) << "[gl] vendor   " << str(GL_VENDOR);
+    LOG(INFO) << "[gl] renderer " << str(GL_RENDERER);
+    LOG(INFO) << "[gl] version  " << str(GL_VERSION);
+    LOG(INFO) << "[gl] glsl     " << str(GL_SHADING_LANGUAGE_VERSION);
 
     auto limit = [gl](GLenum name, const char *label) {
         GLint value = 0;
         gl->GetIntegerv(name, &value);
-        fprintf(stderr, "[gl] %-28s %d\n", label, value);
+        LOG(INFO) << "[gl] " << std::left << std::setw(28) << label << " " << value;
     };
     limit(GL_MAX_FRAGMENT_UNIFORM_VECTORS, "max fragment uniform vectors");
     limit(GL_MAX_VERTEX_UNIFORM_VECTORS, "max vertex uniform vectors");
@@ -183,10 +186,10 @@ void reportOpenGLCapabilities() {
             "GL_OES_packed_depth_stencil",
     };
     for (const char *name : wanted) {
-        fprintf(stderr, "[gl] %-42s %s\n", name,
-                context->hasExtension(QByteArray(name)) ? "yes" : "NO");
+        LOG(INFO) << "[gl] " << std::left << std::setw(42) << name << " "
+                  << (context->hasExtension(QByteArray(name)) ? "yes" : "NO");
     }
-    fprintf(stderr, "[gl] all extensions: %s\n", str(GL_EXTENSIONS));
+    LOG(INFO) << "[gl] all extensions: " << str(GL_EXTENSIONS);
     std::fflush(nullptr);
 }
 

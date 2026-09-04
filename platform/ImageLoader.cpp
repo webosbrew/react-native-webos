@@ -5,6 +5,8 @@
 
 #include "QtEventLoop.h"
 
+#include <glog/logging.h>
+
 #include <QtCore/QBuffer>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
@@ -80,8 +82,13 @@ public:
                 // that prompted this line answered image/png with an ICO in the body, and
                 // "could not decode" alone reads like a bug in the decoder.
                 const uchar *head = reinterpret_cast<const uchar *>(data_.constData());
-                fprintf(stderr, "[image] undecodable, %d bytes beginning %02x %02x %02x %02x\n",
-                        int(data_.size()), head[0], head[1], head[2], head[3]);
+                // Formatted first, because the four bytes are wanted in hex and two
+                // digits wide - which a stream would need four manipulators to say.
+                char bytes[16];
+                std::snprintf(bytes, sizeof(bytes), "%02x %02x %02x %02x", head[0], head[1],
+                              head[2], head[3]);
+                LOG(WARNING) << "[image] undecodable, " << int(data_.size())
+                             << " bytes beginning " << bytes;
             }
         } else {
             image.load(source_);
@@ -334,8 +341,8 @@ void ImageLoader::decodeInBackground(const QString &key, const QString &uri, QBy
                 QCoreApplication::postEvent(
                         this, new RunnableEvent([this, key, uri, image]() {
                             if (image.isNull()) {
-                                fprintf(stderr, "[image] could not decode %s\n",
-                                        qPrintable(uri));
+                                LOG(WARNING) << "[image] could not decode "
+                                             << qPrintable(uri);
                             }
                             finishFlight(key, image);
                         }));
@@ -471,7 +478,8 @@ void ImageLoader::startFetch(const QString &key, const QString &uri,
         const QByteArray data = reply->readAll();
         const bool ok = reply->error() == QNetworkReply::NoError;
         if (!ok) {
-            fprintf(stderr, "[image] %s: %s\n", qPrintable(uri), qPrintable(reply->errorString()));
+            LOG(WARNING) << "[image] " << qPrintable(uri) << ": "
+                         << qPrintable(reply->errorString());
         }
         reply->deleteLater();
 

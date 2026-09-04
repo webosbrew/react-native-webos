@@ -7,6 +7,8 @@
 #include <QtMultimedia/QVideoWindowControl>
 #include <QtQuick/QQuickWindow>
 
+#include <glog/logging.h>
+
 
 #include <QtCore/QtGlobal>
 #include <cstdio>
@@ -86,24 +88,22 @@ bool WebOSVideoView::ensurePlayer() {
     // is testable off-set.
     if (windowControl_ == nullptr) {
 #if RN_WEBOS_HOST_BUILD
-        fprintf(stderr,
-                "[video] host build: playback, events and commands work, the picture does "
-                "not.\n"
-                "        Qt's gstreamer backend does offer a QVideoWindowControl here, but it "
-                "paints into\n"
-                "        this app's own window and cannot position the picture without an Xv "
-                "port, so\n"
-                "        taking it covers the whole UI. RN_WEBOS_HOST_VIDEO_WINDOW=1 takes it "
-                "anyway.\n");
+        LOG(WARNING) << "[video] host build: playback, events and commands work, the "
+                        "picture does not.\n"
+                        "        Qt's gstreamer backend does offer a QVideoWindowControl "
+                        "here, but it paints into\n"
+                        "        this app's own window and cannot position the picture "
+                        "without an Xv port, so\n"
+                        "        taking it covers the whole UI. "
+                        "RN_WEBOS_HOST_VIDEO_WINDOW=1 takes it anyway.";
 #else
         // On a TELEVISION this means something is genuinely wrong: the webOS backend is the
         // only thing that provides this interface, and without it there is no picture on the
         // one device that has to show one.
-        fprintf(stderr,
-                "[video] no QVideoWindowControl: playback and events will work, the picture "
-                "will not.\n"
-                "        On a television it means the umedia mediaservice plugin is "
-                "missing.\n");
+        LOG(ERROR) << "[video] no QVideoWindowControl: playback and events will work, "
+                      "the picture will not.\n"
+                      "        On a television it means the umedia mediaservice plugin is "
+                      "missing.";
 #endif
     } else {
         // Which window the plane belongs to. The backend exports an element *from* a
@@ -178,7 +178,7 @@ bool WebOSVideoView::ensurePlayer() {
             player_,
             static_cast<void (QMediaPlayer::*)(QMediaPlayer::Error)>(&QMediaPlayer::error),
             this, [this](QMediaPlayer::Error) {
-                fprintf(stderr, "[video] %s\n", qPrintable(player_->errorString()));
+                LOG(ERROR) << "[video] " << qPrintable(player_->errorString());
                 if (const auto *events = emitter()) {
                     events->onError(player_->errorString().toStdString());
                 }
@@ -328,7 +328,7 @@ void WebOSVideoView::applyVideoProps(const WebOSVideoProps &props) {
         if (source_.isEmpty()) {
             player_->stop();
         } else {
-            fprintf(stderr, "[video] playing %s\n", qPrintable(source_));
+            LOG(INFO) << "[video] playing " << qPrintable(source_);
             player_->setMedia(QUrl(source_));
             applyPlaneGeometry();
         }
@@ -363,7 +363,7 @@ void WebOSVideoView::itemChange(ItemChange change, const ItemChangeData &value) 
     // A window at last. Anything the props asked for before this point was deferred, because
     // a video plane belongs to a window and there was none.
     if (player_ == nullptr && !source_.isEmpty() && ensurePlayer()) {
-        fprintf(stderr, "[video] playing %s\n", qPrintable(source_));
+        LOG(INFO) << "[video] playing " << qPrintable(source_);
         player_->setMedia(QUrl(source_));
         applyPlaneGeometry();
         if (!paused_) {

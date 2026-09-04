@@ -2,6 +2,8 @@
 
 #include <QtCore/QtGlobal>
 
+#include <glog/logging.h>
+
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -490,16 +492,21 @@ void reportPropAudit() {
         ++counts[finding.status];
     }
 
-    fprintf(stderr, "\n[props] %d set by the app and not implemented",
-            counts[Status::Missing]);
+    // Assembled and then logged once, rather than written in three or four pieces. It
+    // was one sentence built up by successive fprintfs, and glog gives every LOG() its own
+    // prefixed line - so the same code written the same way would arrive as four lines with
+    // three of them starting mid-sentence.
+    std::string summary = "[props] " + std::to_string(counts[Status::Missing]) +
+                          " set by the app and not implemented";
     if (counts[Status::Unreachable] > 0) {
-        fprintf(stderr, ", %d that cannot reach this platform", counts[Status::Unreachable]);
+        summary += ", " + std::to_string(counts[Status::Unreachable]) +
+                   " that cannot reach this platform";
     }
     if (counts[Status::NotApplicable] > 0) {
-        fprintf(stderr, ", %d not applicable to this platform",
-                counts[Status::NotApplicable]);
+        summary += ", " + std::to_string(counts[Status::NotApplicable]) +
+                   " not applicable to this platform";
     }
-    fprintf(stderr, "\n");
+    LOG(INFO) << summary;
 
     for (const Finding &finding : findings()) {
         const char *note = "";
@@ -513,8 +520,7 @@ void reportPropAudit() {
             default:
                 break;
         }
-        fprintf(stderr, "[props] %s: %s%s\n", finding.component.c_str(),
-                finding.prop.c_str(), note);
+        LOG(INFO) << "[props] " << finding.component << ": " << finding.prop << note;
     }
     fflush(stderr);
 }

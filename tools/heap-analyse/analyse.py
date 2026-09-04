@@ -75,6 +75,34 @@ import sys
 # as plain values; see is_sample_line().
 TOKEN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
+# glog's own line prefix, stripped before anything below looks at a line.
+#
+# Every [heap] line goes through glog now (VLOG(1), so a run that armed the instrument
+# armed the log with it), and glog puts its severity, timestamp, thread and source location
+# in front of the message:
+#
+#   I0904 12:00:00.123456  1234 HeapLog.cpp:660] [heap] ms=1000 seq=1 ...
+#
+# The message is unchanged, so removing the prefix is the whole of what this needs; a log
+# written before that change has no prefix and passes through untouched.
+GLOG_PREFIX_RE = re.compile(
+    r"^[IWEF]\d{4} \d{2}:\d{2}:\d{2}\.\d{6}\s+\d+ [^\]]*\] ")
+
+# ...and the SECOND prefix, which is the one a television actually produces.
+#
+# glog's own framing above is what stderr carries - a by-hand `jailer` run, or rn-host on a
+# desktop. On a set the line has been through PmLog into /var/log/messages, and pmlogd
+# writes its own framing in front of whatever glog handed it:
+#
+#   2026-09-04T07:47:10.421558Z [61989.009816] user.info rn-app [] <default> HEAPLOG {} [heap] ms=...
+#
+# Both prefixes have to go, and in that order, because a device line can carry both: pmlogd
+# in front, and glog's if the sink ever passes one through. Anchored on the `{} ` that closes
+# PmLog's key-value object rather than on the msgid, since the msgid is the source file and
+# changes with whoever logged.
+PMLOG_PREFIX_RE = re.compile(
+    r"^\S+Z \[[\d.]+\] \S+ \S+ \[[^\]]*\] \S+ [A-Z0-9_]* ?\{\} ")
+
 MISSING = -1  # Hermes and /proc both use -1 for "not reported".
 
 # Fields for which -1 is a real value rather than "missing".
@@ -188,7 +216,8 @@ def parse_files(paths):
             for line in handle:
                 line = line.rstrip("\n").rstrip("\r")
                 result.total_lines += 1
-                stripped = line.lstrip()
+                stripped = PMLOG_PREFIX_RE.sub("", line.lstrip())
+                stripped = GLOG_PREFIX_RE.sub("", stripped)
                 if stripped.startswith("[img]") or stripped.startswith("[txt]"):
                     kind, fields = parse_progress(stripped)
                     if kind:

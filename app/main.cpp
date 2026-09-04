@@ -27,6 +27,7 @@
 // television's own log. Started from here because nothing else does: React Native calls
 // gloginit::initialize from Android's JNI onload, which does not exist on webOS.
 #include "glog_init.h"
+#include <glog/logging.h>
 #include "JsLog.h"
 // The system log, for the one message below that goes out before glog is up. Header-only on
 // purpose - a compat build compiles this file twice into two sealed halves; platform/PmLog.h
@@ -476,10 +477,10 @@ RN_WEBOS_MAIN {
 
     if (served.empty() || !host.loadBundleFromServer(served)) {
         if (!served.empty()) {
-            fprintf(stderr, "[dev] falling back to the packaged bundle\n");
+            LOG(WARNING) << "[dev] falling back to the packaged bundle";
         }
         if (!host.loadBundle(bundle.toStdString())) {
-            fprintf(stderr, "cannot read %s\n", qPrintable(bundle));
+            LOG(ERROR) << "cannot read " << qPrintable(bundle);
             return 1;
         }
     }
@@ -520,7 +521,7 @@ RN_WEBOS_MAIN {
         auto *report = new QTimer(&window);
         report->setInterval(1000);
         QObject::connect(report, &QTimer::timeout, &window, [frames]() {
-            fprintf(stderr, "[fps] %d\n", *frames);
+            LOG(INFO) << "[fps] " << *frames;
             *frames = 0;
         });
         report->start();

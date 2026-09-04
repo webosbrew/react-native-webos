@@ -17,6 +17,8 @@
 
 #include <QtQuick/QQuickItem>
 
+#include <glog/logging.h>
+
 #include <cstring>
 
 #include <react/renderer/components/text/ParagraphState.h>
@@ -26,6 +28,7 @@
 #include <react/renderer/core/ConcreteState.h>
 
 #include <atomic>
+#include <iomanip>
 
 namespace facebook::react::webos {
 
@@ -113,8 +116,9 @@ WebOSView *MountingManager::makeView(const ShadowView &shadowView) {
     }
 #endif
     if (qEnvironmentVariableIsSet("RN_WEBOS_COMPONENTS")) {
-        fprintf(stderr, "[mount] plain view for <%s>\n",
-                shadowView.componentName != nullptr ? shadowView.componentName : "?");
+        LOG(INFO) << "[mount] plain view for <"
+                  << (shadowView.componentName != nullptr ? shadowView.componentName : "?")
+                  << ">";
     }
     return new WebOSView();
 }
@@ -224,8 +228,8 @@ void MountingManager::dispatchCommand(Tag tag, const std::string &name,
                                       const folly::dynamic &args) {
     WebOSView *view = viewForTag(tag);
     if (view == nullptr) {
-        fprintf(stderr, "[mount] command %s for tag %d, which is not mounted\n", name.c_str(),
-                static_cast<int>(tag));
+        LOG(WARNING) << "[mount] command " << name << " for tag " << static_cast<int>(tag)
+                     << ", which is not mounted";
         return;
     }
     // focus, blur and requestTVFocus are answered HERE rather than by the view, because
@@ -249,8 +253,8 @@ void MountingManager::dispatchCommand(Tag tag, const std::string &name,
         // one it was. scrollTo, focus and blur all arrive here and all still do nothing,
         // and this is what will say so the first time an app depends on one.
         ++unhandledCommands;
-        fprintf(stderr, "[mount] no handler for command %s on tag %d\n", name.c_str(),
-                static_cast<int>(tag));
+        LOG(WARNING) << "[mount] no handler for command " << name << " on tag "
+                     << static_cast<int>(tag);
     }
 }
 
@@ -343,8 +347,8 @@ void MountingManager::performTransaction(const MountingTransaction &transaction)
     // because every transaction after this one is a re-render rather than a start-up.
     if (!firstTransactionDone_) {
         firstTransactionDone_ = true;
-        fprintf(stderr, "[startup] first mount at %.0f ms, %zu views\n",
-                millisecondsSinceStart(), views_.size());
+        LOG(INFO) << "[startup] first mount at " << std::fixed << std::setprecision(0)
+                  << millisecondsSinceStart() << " ms, " << views_.size() << " views";
     }
 
     // After the whole transaction, not during it: a screen arrives as a batch of mutations,

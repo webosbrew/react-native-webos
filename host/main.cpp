@@ -39,6 +39,7 @@
 #include "ReactHost.h"
 
 #include <folly/json.h>
+#include <glog/logging.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -93,6 +94,22 @@ int keyFromSpec(const QString &spec) {
 }  // namespace
 
 int main(int argc, char *argv[]) {
+    // glog, started here rather than through compat/glog_init.cpp - and that is the whole
+    // point of doing it by hand.
+    //
+    // platform/ is shared with the television build and logs through glog now, so this has
+    // to happen before the first LOG(): glog prints `WARNING: Logging before
+    // InitGoogleLogging() is written to STDERR` otherwise, once, into the output the
+    // conformance suites read.
+    //
+    // What it must NOT do is install the PmLog sink gloginit::initialize() installs. There
+    // is no libPmLogLib.so.3 on a development desktop, so platform/PmLog.h would fall
+    // through to syslog(3) and this target would spray a developer's system log every time
+    // anyone ran it. A desktop has a real console; stderr is the right and only
+    // destination, which is exactly the half of that function this takes.
+    google::InitGoogleLogging(argv[0]);
+    FLAGS_logtostderr = true;
+
     // The same handler the television installs. A segfault on a desktop is no more
     // legible by default, and sharing it is the only way to know the unwinder works
     // without crashing a set on purpose.

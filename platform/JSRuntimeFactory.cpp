@@ -1,5 +1,6 @@
 #include "JSRuntimeFactory.h"
 
+#include <glog/logging.h>
 #include <hermes/hermes.h>
 
 #include <algorithm>
@@ -84,9 +85,9 @@ void seedPlatformMemory(const PlatformMemory &status) {
     if (gConfigurationTaken) {
         // The configuration is a cached static; there is nothing to update. Say so, because
         // the alternative is a run whose ceiling silently ignored the figure it printed.
-        fprintf(stderr, "[heap] platform memory arrived after the heap was configured; "
-                        "ignored (availableMb=%ld)\n",
-                status.availableMb);
+        VLOG(1) << "[heap] platform memory arrived after the heap was configured; "
+                   "ignored (availableMb="
+                << status.availableMb << ")";
         return;
     }
     gPlatformMemory = status;
@@ -235,11 +236,11 @@ const HeapConfiguration &heapConfiguration() {
                 (memTotal < 0 ||
                  gPlatformMemory.totalMb * 1024LL <= static_cast<long long>(memTotal) * 2LL);
         if (gPlatformMemory.availableMb >= 0 && !platformPlausible) {
-            fprintf(stderr,
-                    "[heap] memory manager reported availableMb=%ld totalMb=%ld against "
-                    "MemTotal %ld kB; not in megabytes, falling back to %s\n",
-                    gPlatformMemory.availableMb, gPlatformMemory.totalMb, memTotal,
-                    derived.meminfoPath.c_str());
+            VLOG(1) << "[heap] memory manager reported availableMb="
+                    << gPlatformMemory.availableMb
+                    << " totalMb=" << gPlatformMemory.totalMb << " against MemTotal "
+                    << memTotal << " kB; not in megabytes, falling back to "
+                    << derived.meminfoPath;
         }
         if (platformPlausible) {
             derived.availableKb = gPlatformMemory.availableMb * 1024L;
@@ -451,16 +452,25 @@ std::unique_ptr<JSRuntime> makeJSRuntime() {
     // from the same file. A heap sized by a rule nobody can see is worse than a heap sized
     // by a constant, because the constant at least appears in the source next to the
     // reasoning; the rule's inputs exist only at run time, on the machine that ran it.
-    fprintf(stderr,
-            "[heap] config maxMb=%u initMb=%u minMb=%u occupancy=%.2f release=%s "
-            "availableKb=%ld from=%s lowKb=%ld meminfoKb=%ld meminfoFrom=%s meminfo=%s "
-            "overrides=%s\n",
-            configuration.maxHeapBytes >> 20, configuration.initHeapBytes >> 20,
-            configuration.minHeapBytes >> 20, configuration.occupancyTarget,
-            releaseUnusedName(configuration.releaseUnused), configuration.availableKb,
-            configuration.availableField.c_str(), configuration.lowThresholdKb,
-            configuration.meminfoKb, configuration.meminfoField.c_str(),
-            configuration.meminfoPath.c_str(), configuration.overrides.c_str());
+    // snprintf and then log, for the reason performCollection gives: this is a key=value
+    // line meant to be read by a script and by eye alongside the samples, and occupancy to
+    // two places is part of what it says.
+    // 640, for the same reason the collect line's buffer is what it is: the fixed text and
+    // the numbers are under 400 bytes at their widest, and the rest is headroom for the two
+    // variable parts - the overrides list and the /proc/meminfo path, which a test can
+    // point somewhere else.
+    char config[640];
+    std::snprintf(config, sizeof(config),
+                  "[heap] config maxMb=%u initMb=%u minMb=%u occupancy=%.2f release=%s "
+                  "availableKb=%ld from=%s lowKb=%ld meminfoKb=%ld meminfoFrom=%s "
+                  "meminfo=%s overrides=%s",
+                  configuration.maxHeapBytes >> 20, configuration.initHeapBytes >> 20,
+                  configuration.minHeapBytes >> 20, configuration.occupancyTarget,
+                  releaseUnusedName(configuration.releaseUnused), configuration.availableKb,
+                  configuration.availableField.c_str(), configuration.lowThresholdKb,
+                  configuration.meminfoKb, configuration.meminfoField.c_str(),
+                  configuration.meminfoPath.c_str(), configuration.overrides.c_str());
+    VLOG(1) << config;
 
     auto gcBuilder = ::hermes::vm::GCConfig::Builder();
     gcBuilder.withMaxHeapSize(configuration.maxHeapBytes)

@@ -4,6 +4,8 @@
 #include <QtCore/QUrl>
 #include <QtNetwork/QSslSocket>
 
+#include <glog/logging.h>
+
 #include <cstdio>
 #include <cstring>
 
@@ -178,11 +180,11 @@ void WebSocketModule::connect(jsi::Runtime & /*runtime*/, const std::string &url
                          fail(id, socket->errorString().toStdString());
                      });
 
-    fprintf(stderr, "[ws] %d connecting to %s:%d%s (%s)\n", id,
-            qPrintable(target.host()), port, qPrintable(resource), secure ? "wss" : "ws");
+    LOG(INFO) << "[ws] " << id << " connecting to " << qPrintable(target.host()) << ":"
+              << port << qPrintable(resource) << " (" << (secure ? "wss" : "ws") << ")";
 
     auto sendHandshake = [socket, request, id]() {
-        fprintf(stderr, "[ws] %d connected, sending handshake\n", id);
+        LOG(INFO) << "[ws] " << id << " connected, sending handshake";
         socket->write(request);
     };
     if (secure) {
@@ -231,7 +233,7 @@ bool WebSocketModule::readHandshake(int id, Connection &connection) {
         return false;
     }
 
-    fprintf(stderr, "[ws] %d handshake accepted\n", id);
+    LOG(INFO) << "[ws] " << id << " handshake accepted";
     connection.handshakeDone = true;
     // Anything the caller sent while the handshake was in flight goes out now, before the
     // open event, so that message order matches the order they were sent in.
@@ -484,7 +486,7 @@ void WebSocketModule::close(jsi::Runtime & /*runtime*/, double code, const std::
 }
 
 void WebSocketModule::fail(int id, const std::string &message) {
-    fprintf(stderr, "[ws] %d failed: %s\n", id, message.c_str());
+    LOG(ERROR) << "[ws] " << id << " failed: " << message;
     sendEvent_("websocketFailed", folly::dynamic::object("id", id)("message", message));
     closeConnection(id, 1006, message, false);
 }

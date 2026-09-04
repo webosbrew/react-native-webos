@@ -186,6 +186,24 @@ void collectOnSignal(jsi::Runtime &runtime, const char *cause);
 // so tick() pays one predictable branch a frame for it.
 bool heapWatchEnabled();
 
+// One switch, not two.
+//
+// Every [heap] line this port writes is VLOG(1), which glog drops unless FLAGS_v >= 1. That
+// is what makes the instrument free on the runs nobody asked for it on - a VLOG that is off
+// does not even format its arguments - but on its own it would mean two things to turn on,
+// and somebody who set RN_WEBOS_HEAP and got a sampler running against a silent log would
+// have no reason to guess that GLOG_v was the other half.
+//
+// So this raises FLAGS_v to 1 if, and only if, the environment asked for the instrument at
+// all - the same read of RN_WEBOS_HEAP, RN_WEBOS_HEAP_SNAPSHOT and RN_WEBOS_HEAP_WATCH that
+// decides whether anything is sampled. Raised, never lowered: a run that asked for more
+// with GLOG_v keeps what it asked for.
+//
+// Called once, as early as there is anything to call it from - ReactHost's constructor,
+// which is before makeJSRuntime() writes the heap config line. Idempotent, so a second
+// caller is harmless.
+void heapLogArmVerbosity();
+
 // One line saying what the watcher was configured with, printed once at startup for the
 // same reason heapConfiguration() prints its working: a heap swept by a rule nobody can see
 // is worse than a heap swept by a constant.

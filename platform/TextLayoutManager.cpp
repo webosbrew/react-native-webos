@@ -17,6 +17,8 @@
 
 #include "TextMeasure.h"
 
+#include <glog/logging.h>
+
 #include <cstdio>
 #include <cstdlib>
 
@@ -48,7 +50,7 @@ TextMeasurement TextLayoutManager::measure(
     // so and stop - the alternative is every string on screen laying out at zero height,
     // which is the exact bug this file exists to fix and is far harder to recognise.
     if (facebook::react::webos::g_measure == nullptr) {
-        fprintf(stderr, "[text] no measurement installed - see platform/TextMeasure.h\n");
+        LOG(ERROR) << "[text] no measurement installed - see platform/TextMeasure.h";
         abort();
     }
     return facebook::react::webos::g_measure(attributedStringBox, paragraphAttributes,

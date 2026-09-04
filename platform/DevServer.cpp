@@ -11,6 +11,7 @@
 #include <QtNetwork/QNetworkRequest>
 
 #include <folly/json.h>
+#include <glog/logging.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -75,12 +76,13 @@ std::string devServerBundleUrl(const folly::dynamic &launchParameters) {
                 // would otherwise see the packaged bundle load and think Metro was
                 // unreachable. Costs nothing on a retail set, where no launch ever
                 // carries this parameter in the first place.
-                fprintf(stderr,
-                        "[dev] ignoring devServer=%s: %s is not a developer-mode install "
-                        "(%s). Install with ares-install, or set RN_WEBOS_DEV_SERVER.\n",
-                        value->getString().c_str(),
-                        installedIn.isEmpty() ? "(unknown)" : qPrintable(installedIn),
-                        kDeveloperInstallRoot);
+                LOG(WARNING) << "[dev] ignoring devServer=" << value->getString() << ": "
+                             << (installedIn.isEmpty() ? "(unknown)"
+                                                       : qPrintable(installedIn))
+                             << " is not a developer-mode install ("
+                             << kDeveloperInstallRoot
+                             << "). Install with ares-install, or set "
+                                "RN_WEBOS_DEV_SERVER.";
             }
         }
     }

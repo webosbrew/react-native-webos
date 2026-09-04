@@ -5,6 +5,8 @@
 #include <QtGui/QKeyEvent>
 #include <QtQuick/QQuickWindow>
 
+#include <glog/logging.h>
+
 namespace facebook::react::webos {
 
 KeyInput::KeyInput(QQuickWindow *window, Handler handler)
@@ -140,9 +142,11 @@ bool KeyInput::eventFilter(QObject *watched, QEvent *event) {
     // all, and the repeat filter above was dead for as long as this file has existed without
     // anything printing that could have said so.
     if (qEnvironmentVariableIsSet("RN_WEBOS_KEYS")) {
-        fprintf(stderr, "[key] qt 0x%X -> %s (%s%s)\n", keyEvent->key(),
-                keyName(keyEvent->key()).empty() ? "(unnamed)" : keyName(keyEvent->key()).c_str(),
-                pressed ? "down" : "up", repeat ? ", repeat" : "");
+        LOG(INFO) << "[key] qt 0x" << std::hex << std::uppercase << keyEvent->key()
+                  << std::dec << std::nouppercase << " -> "
+                  << (keyName(keyEvent->key()).empty() ? "(unnamed)"
+                                                       : keyName(keyEvent->key()).c_str())
+                  << " (" << (pressed ? "down" : "up") << (repeat ? ", repeat" : "") << ")";
     }
 
     // Held keys repeat, but only the directional ones.

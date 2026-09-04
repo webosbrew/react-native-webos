@@ -2,6 +2,8 @@
 
 #include "ImageLoader.h"
 
+#include <glog/logging.h>
+
 #include <QtGui/QClipboard>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
@@ -158,7 +160,7 @@ void AccessibilityInfoModule::announceForAccessibility(jsi::Runtime & /*runtime*
     // accessibilityLabel is a debugging aid here rather than speech. Printed under the
     // focus log so it is at least visible to whoever is looking.
     if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
-        fprintf(stderr, "[a11y] announce: %s\n", announcement.c_str());
+        LOG(INFO) << "[a11y] announce: " << announcement;
     }
 }
 
@@ -338,7 +340,7 @@ void DevSettings::reload(jsi::Runtime & /*runtime*/) {
 }
 
 void DevSettings::reloadWithReason(jsi::Runtime &runtime, const std::string &reason) {
-    fprintf(stderr, "[dev] reload: %s\n", reason.c_str());
+    LOG(INFO) << "[dev] reload: " << reason;
     reload(runtime);
 }
 
@@ -525,7 +527,7 @@ DevMenu::DevMenu(std::shared_ptr<CallInvoker> jsInvoker, Reloader reload)
 
 void DevMenu::show(jsi::Runtime & /*runtime*/) {
     // Nothing to show it on, and nothing to dismiss it with.
-    fprintf(stderr, "[dev] there is no developer menu on a television\n");
+    LOG(INFO) << "[dev] there is no developer menu on a television";
 }
 
 void DevMenu::reload(jsi::Runtime & /*runtime*/) {

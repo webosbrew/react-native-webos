@@ -5,6 +5,8 @@
 // meant to explain a run is missing the thing that ended it.
 #include "JsLog.h"
 
+#include <glog/logging.h>
+
 #include <cstdio>
 #include <string>
 
@@ -34,7 +36,7 @@ void printStack(jsi::Runtime &runtime, const jsi::Array &stack) {
         snprintf(frameLine, sizeof(frameLine), "    at %s (%s:%ld:%ld)",
                  text("methodName").c_str(), text("file").c_str(), number("lineNumber"),
                  number("column"));
-        fprintf(stderr, "%s\n", frameLine);
+        LOG(ERROR) << frameLine;
         // Same level as the line the frames belong to would be a lie - a frame is not an
         // error - so they are filed under "stack", which also makes the message lines
         // greppable on their own.
@@ -49,14 +51,14 @@ ExceptionsManager::ExceptionsManager(std::shared_ptr<CallInvoker> jsInvoker)
 
 void ExceptionsManager::reportFatalException(jsi::Runtime &runtime, const std::string &message,
                                              jsi::Array stack, double /*exceptionId*/) {
-    fprintf(stderr, "[js] fatal: %s\n", message.c_str());
+    LOG(ERROR) << "[js] fatal: " << message;
     writeJsLog("fatal", message);
     printStack(runtime, stack);
 }
 
 void ExceptionsManager::reportSoftException(jsi::Runtime &runtime, const std::string &message,
                                             jsi::Array stack, double /*exceptionId*/) {
-    fprintf(stderr, "[js] error: %s\n", message.c_str());
+    LOG(ERROR) << "[js] error: " << message;
     writeJsLog("error", message);
     printStack(runtime, stack);
 }
@@ -68,7 +70,7 @@ void ExceptionsManager::reportException(jsi::Runtime &runtime, jsi::Object data)
     const std::string message = messageValue.isString()
                                         ? messageValue.asString(runtime).utf8(runtime)
                                         : std::string("(no message)");
-    fprintf(stderr, "[js] %s: %s\n", level, message.c_str());
+    LOG(ERROR) << "[js] " << level << ": " << message;
     writeJsLog(level, message);
 
     // React adds this for errors thrown during render, and it is the most useful line in
@@ -76,7 +78,7 @@ void ExceptionsManager::reportException(jsi::Runtime &runtime, jsi::Object data)
     auto componentStack = data.getProperty(runtime, "componentStack");
     if (componentStack.isString()) {
         const std::string frames = componentStack.asString(runtime).utf8(runtime);
-        fprintf(stderr, "  component stack:%s\n", frames.c_str());
+        LOG(ERROR) << "  component stack:" << frames;
         writeJsLog("stack", "component stack:" + frames);
     }
 

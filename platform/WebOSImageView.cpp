@@ -4,6 +4,8 @@
 
 #include "ImageLoader.h"
 
+#include <glog/logging.h>
+
 #include <QtCore/QByteArray>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
@@ -489,11 +491,11 @@ void WebOSImageView::buildQuads(std::vector<ImageQuad> &quads) const {
             static bool warned = false;
             if (!warned) {
                 warned = true;
-                fprintf(stderr,
-                        "[image] resizeMode \"repeat\": %lldx%lld tiles of %gx%g is past the "
-                        "1024-tile cap, stretching instead\n",
-                        static_cast<long long>(columns), static_cast<long long>(rows),
-                        tileWidth, tileHeight);
+                LOG(WARNING) << "[image] resizeMode \"repeat\": "
+                             << static_cast<long long>(columns) << "x"
+                             << static_cast<long long>(rows) << " tiles of " << tileWidth
+                             << "x" << tileHeight
+                             << " is past the 1024-tile cap, stretching instead";
             }
         }
     }
