@@ -6,6 +6,8 @@
 
 #include "WebOSScrollView.h"
 
+#include <glog/logging.h>
+
 #include <QtCore/QtGlobal>
 
 #include <QtQuick/QQuickWindow>
@@ -699,12 +701,13 @@ void WebOSView::applyTransform(const ViewProps &props) {
         static bool warned = false;
         if (!warned) {
             warned = true;
-            fprintf(stderr,
-                    "[view] transform is not a rotation, mirror, uniform scale and "
-                    "translation; the nearest one is drawn instead (the matrix y axis is "
-                    "[%g %g], the decomposition gives [%g %g])\n",
-                    static_cast<double>(m[4]), static_cast<double>(m[5]),
-                    static_cast<double>(expectedM4), static_cast<double>(expectedM5));
+            LOG(WARNING) << "[view] transform is not a rotation, mirror, uniform scale "
+                            "and translation; the nearest one is drawn instead (the matrix "
+                            "y axis is ["
+                         << static_cast<double>(m[4]) << " " << static_cast<double>(m[5])
+                         << "], the decomposition gives ["
+                         << static_cast<double>(expectedM4) << " "
+                         << static_cast<double>(expectedM5) << "])";
         }
     }
 }

@@ -22,10 +22,12 @@
 #include "Startup.h"
 
 #include <atomic>
+#include <iomanip>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QByteArray>
 #include "WebOSEventBeat.h"
 
+#include <glog/logging.h>
 #include <NativeComponentRegistryBinding.h>
 #include <jsi/JSIDynamic.h>
 #include <cxxreact/JSBigString.h>
@@ -264,12 +266,12 @@ public:
                 // the way every other unhandled JavaScript error in this file is - counted
                 // so --smoke fails on it, and printed so it is visible as it happens.
                 ++jsErrors;
-                fprintf(stderr, "[js] unhandled in requestAnimationFrame: %s\n",
-                        error.getMessage().c_str());
+                LOG(ERROR) << "[js] unhandled in requestAnimationFrame: "
+                           << error.getMessage();
             } catch (const std::exception &failure) {
                 ++jsErrors;
-                fprintf(stderr, "[js] unhandled in requestAnimationFrame: %s\n",
-                        failure.what());
+                LOG(ERROR) << "[js] unhandled in requestAnimationFrame: "
+                           << failure.what();
             }
         }
         // Released here rather than at the top of the next frame: these hold jsi::Function
@@ -367,6 +369,14 @@ private:
 ReactHost::ReactHost(QQuickItem *rootItem)
     : messageQueueThread_(std::make_shared<QtMessageQueueThread>()),
       mountingManager_(std::make_unique<MountingManager>(rootItem)) {
+    // FIRST, because it decides whether anything below it is audible. Every [heap] line in
+    // this port is VLOG(1) and glog drops those unless FLAGS_v >= 1, so the environment
+    // variables that arm the heap instrument raise the verbosity too - see
+    // platform/HeapLog.h. Here rather than in startHeapDiagnostics() because the earliest
+    // [heap] line of a run is the config line JSRuntimeFactory writes while makeJSRuntime()
+    // is building the runtime, which is several statements below this one.
+    heapLogArmVerbosity();
+
     // Text measurement, which React reaches through a pointer rather than by linking - the
     // one call that runs from the neutral side into Qt, and so the one thing a compat
     // build's two halves cannot share. Installed here rather than in main() because it has
@@ -395,7 +405,7 @@ ReactHost::ReactHost(QQuickItem *rootItem)
             makeJSRuntime(), messageQueueThread_, timerManager_,
             [](jsi::Runtime & /*runtime*/, const JsErrorHandler::ProcessedError &error) {
                 ++jsErrors;
-                fprintf(stderr, "[js] unhandled: %s\n", error.message.c_str());
+                LOG(ERROR) << "[js] unhandled: " << error.message;
             });
     timerManager_->setRuntimeExecutor(instance_->getBufferedRuntimeExecutor());
 
@@ -467,7 +477,7 @@ ReactHost::ReactHost(QQuickItem *rootItem)
         // reaches the log, because the alternative is a silent fallback and a screen with
         // a hole in it that nothing explains.
         providerRegistry->setComponentDescriptorProviderRequest([](ComponentName name) {
-            fprintf(stderr, "[fabric] no component descriptor for <%s>\n", name);
+            LOG(WARNING) << "[fabric] no component descriptor for <" << name << ">";
         });
 
         auto registry = providerRegistry->createComponentDescriptorRegistry(
@@ -652,11 +662,20 @@ void ReactHost::installBindings() {
                                 ++jsWarnings;
                             }
                             const std::string text = args[0].getString(rt).utf8(rt);
-                            // stderr first and unconditionally. It is the sink that matters
-                            // here: whoever is running rn-host reads its output, and a
-                            // warning is only caught early if it appears in that stream as
-                            // it happens rather than in a file nobody opens.
-                            fprintf(stderr, "[js %s] %s\n", kNames[index], text.c_str());
+                            // Through glog, at the severity the JavaScript asked for -
+                            // console.error is an error in /var/log/messages and a warning
+                            // is a warning, so PmLogCtl and a level filter select the same
+                            // set a reader would. LOG_AT_LEVEL rather than four branches
+                            // because the severity is a value here and LOG()'s is a token.
+                            //
+                            // Still unconditional and still on stderr: FLAGS_logtostderr
+                            // means glog writes there too, and whoever is running rn-host
+                            // reads that stream as it happens.
+                            static const google::LogSeverity kSeverities[] = {
+                                    google::GLOG_INFO, google::GLOG_INFO, google::GLOG_WARNING,
+                                    google::GLOG_ERROR};
+                            LOG_AT_LEVEL(kSeverities[index])
+                                    << "[js " << kNames[index] << "] " << text;
                             // And into --log-file, for the television, where stderr goes
                             // nowhere at all - see platform/JsLog.h.
                             writeJsLog(kNames[index], text);
@@ -886,8 +905,8 @@ void ReactHost::beginShutdown(const char *reason) {
     // popen("pstree -p ...") being slow and belongs to no contract; a faster set would not
     // grant it, so it is not spent.
     static constexpr int kShutdownBudgetMs = 750;
-    fprintf(stderr, "[lifecycle] %s: closing, %d ms for webosClose listeners\n", reason,
-            kShutdownBudgetMs);
+    LOG(INFO) << "[lifecycle] " << reason << ": closing, " << kShutdownBudgetMs
+              << " ms for webosClose listeners";
     emitDeviceEvent("webosClose", folly::dynamic::object());
     SingleShot::call(kShutdownBudgetMs, messageQueueThread_.get(),
                      [] { QCoreApplication::quit(); });
@@ -913,10 +932,10 @@ void ReactHost::startHeapDiagnostics() {
     }
 
     if (intervalMs > 0) {
-        fprintf(stderr, "[heap] sampling every %d ms, %s\n", intervalMs,
-                heapLogCollectsFirst() ? "after a forced collection each time"
-                                       : "WITHOUT a forced collection - policy, not "
-                                         "retention; see platform/HeapLog.h");
+        VLOG(1) << "[heap] sampling every " << intervalMs << " ms, "
+                << (heapLogCollectsFirst() ? "after a forced collection each time"
+                                           : "WITHOUT a forced collection - policy, not "
+                                             "retention; see platform/HeapLog.h");
         // Parented to the message queue thread object, like the frame timer above: it is
         // the QObject that lives exactly as long as this host does, and a timer parented to
         // it dies with it.
@@ -1012,7 +1031,7 @@ void ReactHost::reload() {
     // Say so before going. A silent _exit is indistinguishable from a crash in the log,
     // and Fast Refresh reaches here whenever it cannot patch a module - so an unannounced
     // relaunch loop reads as "the app renders nothing" rather than as what it is.
-    fprintf(stderr, "[dev] reloading: restarting the process\n");
+    LOG(INFO) << "[dev] reloading: restarting the process";
     LunaService::callWithoutRuntime("luna://com.webos.applicationManager/launch",
                                     R"({"id":")" + appId_ + R"("})");
     std::fflush(nullptr);
@@ -1027,7 +1046,7 @@ void ReactHost::exitApp() {
     // SAM tells the rest of the system it is gone, and it answers by sending the `close`
     // lifecycle event that registerWithLifeCycle already handles - so the shutdown path is
     // the same one a viewer pressing Home takes, not a second one that only Back can reach.
-    fprintf(stderr, "[lifecycle] back with nothing to pop: asking SAM to close\n");
+    LOG(INFO) << "[lifecycle] back with nothing to pop: asking SAM to close";
     LunaService::callWithoutRuntime("luna://com.webos.applicationManager/closeByAppId",
                                     R"({"id":")" + appId_ + R"("})");
 }
@@ -1144,7 +1163,7 @@ void ReactHost::setLaunchArguments(const std::string &json) {
             publishLaunchParameters();
         }
     } catch (const std::exception &failure) {
-        fprintf(stderr, "[lifecycle] launch arguments not understood: %s\n", failure.what());
+        LOG(WARNING) << "[lifecycle] launch arguments not understood: " << failure.what();
     }
 }
 
@@ -1197,7 +1216,7 @@ void ReactHost::registerWithLifeCycle() {
             }
         }
     } catch (const std::exception &failure) {
-        fprintf(stderr, "[lifecycle] getAppInfo not understood: %s\n", failure.what());
+        LOG(WARNING) << "[lifecycle] getAppInfo not understood: " << failure.what();
     }
 
     // Absent means 1. An app that says nothing gets the old behaviour, which is the one
@@ -1236,8 +1255,8 @@ void ReactHost::subscribeToLifeCycle(bool version2) {
                             ? "luna://com.webos.applicationManager/registerApp"
                             : "luna://com.webos.applicationManager/registerNativeApp";
     lifeCycleVersion_ = version2 ? 2 : 1;
-    fprintf(stderr, "[lifecycle] interface version %d, registering with %s\n", lifeCycleVersion_,
-            version2 ? "registerApp" : "registerNativeApp");
+    LOG(INFO) << "[lifecycle] interface version " << lifeCycleVersion_
+              << ", registering with " << (version2 ? "registerApp" : "registerNativeApp");
 
     LunaService::subscribe(
             uri, R"({"id":")" + appId_ + R"("})", messageQueueThread_.get(),
@@ -1255,10 +1274,12 @@ void ReactHost::subscribeToLifeCycle(bool version2) {
                     if (const auto *ok = reply.get_ptr("returnValue");
                         ok != nullptr && ok->isBool() && !ok->getBool()) {
                         const auto *text = reply.get_ptr("errorText");
-                        fprintf(stderr, "[lifecycle] %s was refused: %s\n",
-                                version2 ? "registerApp" : "registerNativeApp",
-                                text != nullptr && text->isString() ? text->getString().c_str()
-                                                                    : json.c_str());
+                        LOG(WARNING)
+                                << "[lifecycle] "
+                                << (version2 ? "registerApp" : "registerNativeApp")
+                                << " was refused: "
+                                << (text != nullptr && text->isString() ? text->getString()
+                                                                        : json);
                         if (version2) {
                             // The refused subscription is left in place rather than
                             // cancelled: LunaService has no way to cancel one - "nothing
@@ -1267,12 +1288,13 @@ void ReactHost::subscribeToLifeCycle(bool version2) {
                             // invoked again, not a live subscription. One dead handle for
                             // the life of the process is a smaller price than a cancel API
                             // that exists for this one caller.
-                            fprintf(stderr, "[lifecycle] falling back to registerNativeApp; "
-                                            "this firmware has no version 2 interface\n");
+                            LOG(WARNING) << "[lifecycle] falling back to "
+                                            "registerNativeApp; this firmware has no "
+                                            "version 2 interface";
                             subscribeToLifeCycle(false);
                         } else {
-                            fprintf(stderr, "[lifecycle] no lifecycle events will arrive: "
-                                            "relaunch, pause and close are all unavailable\n");
+                            LOG(ERROR) << "[lifecycle] no lifecycle events will arrive: "
+                                          "relaunch, pause and close are all unavailable";
                         }
                         return;
                     }
@@ -1284,7 +1306,7 @@ void ReactHost::subscribeToLifeCycle(bool version2) {
                         return;
                     }
                     const std::string name = field->getString();
-                    fprintf(stderr, "[lifecycle] %s\n", name.c_str());
+                    LOG(INFO) << "[lifecycle] " << name;
 
                     if (name == "relaunch") {
                         // Under either version the app must raise its own window; under
@@ -1341,7 +1363,7 @@ void ReactHost::subscribeToLifeCycle(bool version2) {
                         beginShutdown("lifecycle close");
                     }
                 } catch (const std::exception &failure) {
-                    fprintf(stderr, "[lifecycle] reply not understood: %s\n", failure.what());
+                    LOG(WARNING) << "[lifecycle] reply not understood: " << failure.what();
                 }
             });
 }
@@ -1359,8 +1381,8 @@ void ReactHost::watchApplicationState() {
                     setApplicationActive(appId != nullptr && appId->isString() &&
                                          appId->getString() == appId_);
                 } catch (const std::exception &failure) {
-                    fprintf(stderr, "[luna] foreground reply not understood: %s\n",
-                            failure.what());
+                    LOG(WARNING) << "[luna] foreground reply not understood: "
+                                 << failure.what();
                 }
             });
 }
@@ -1481,33 +1503,32 @@ void ReactHost::probeMemoryStatus() {
         if (json.empty()) {
             // No reply at all: the bus is not there (the desktop host, or an app started
             // outside SAM), or the call timed out.
-            fprintf(stderr, "[heap] %s: no reply\n", what);
+            VLOG(1) << "[heap] " << what << ": no reply";
             return nullptr;
         }
         try {
             auto reply = folly::parseJson(json);
             if (!reply.isObject()) {
-                fprintf(stderr, "[heap] %s: reply was not an object\n", what);
+                VLOG(1) << "[heap] " << what << ": reply was not an object";
                 return nullptr;
             }
             const auto *ok = reply.get_ptr("returnValue");
             if (ok == nullptr || !ok->isBool() || !ok->getBool()) {
                 const auto *text = reply.get_ptr("errorText");
-                fprintf(stderr, "[heap] %s refused: %s\n", what,
-                        text != nullptr && text->isString() ? text->getString().c_str()
-                                                            : json.c_str());
+                VLOG(1) << "[heap] " << what << " refused: "
+                        << (text != nullptr && text->isString() ? text->getString() : json);
                 return nullptr;
             }
             return reply;
         } catch (const std::exception &failure) {
-            fprintf(stderr, "[heap] %s: reply not understood: %s\n", what, failure.what());
+            VLOG(1) << "[heap] " << what << ": reply not understood: " << failure.what();
             return nullptr;
         }
     };
 
     const char *const synthetic = syntheticMemoryStatus();
     if (synthetic != nullptr) {
-        fprintf(stderr, "[heap] SYNTHETIC getMemoryStatus from RN_WEBOS_MEMORY_STATUS\n");
+        VLOG(1) << "[heap] SYNTHETIC getMemoryStatus from RN_WEBOS_MEMORY_STATUS";
     }
     const folly::dynamic documented =
             read(synthetic != nullptr
@@ -1532,15 +1553,14 @@ void ReactHost::probeMemoryStatus() {
             if (level != nullptr && level->isString()) {
                 memoryPressureLevel_ = level->getString();
             }
-            fprintf(stderr,
-                    "[heap] getMemoryStatus: level=%s availableMb=%ld totalMb=%ld "
-                    "lowEnterMb=%ld\n",
-                    memoryPressureLevel_.c_str(), reported.availableMb, reported.totalMb,
-                    reported.lowEnterMb);
+            VLOG(1) << "[heap] getMemoryStatus: level=" << memoryPressureLevel_
+                    << " availableMb=" << reported.availableMb
+                    << " totalMb=" << reported.totalMb
+                    << " lowEnterMb=" << reported.lowEnterMb;
             seedPlatformMemory(reported);
             return;
         }
-        fprintf(stderr, "[heap] getMemoryStatus answered without a system object\n");
+        VLOG(1) << "[heap] getMemoryStatus answered without a system object";
     }
 
     // Starfish. The private bus, because that is the only one it is on. `currentLevel` is
@@ -1558,15 +1578,14 @@ void ReactHost::probeMemoryStatus() {
         }
         // Logged and then dropped, so that the disagreement between the two accountings is
         // on the record of every run rather than in a commit message nobody will find.
-        fprintf(stderr,
-                "[heap] getCurrentMemState: level=%s usableMb=%ld (not used to size the "
-                "heap; see JSRuntimeFactory.cpp)\n",
-                memoryPressureLevel_.c_str(), numberOr(starfish, "usable", -1));
+        VLOG(1) << "[heap] getCurrentMemState: level=" << memoryPressureLevel_
+                << " usableMb=" << numberOr(starfish, "usable", -1)
+                << " (not used to size the heap; see JSRuntimeFactory.cpp)";
         return;
     }
 
-    fprintf(stderr, "[heap] no memory manager answered; sizing from /proc/meminfo and "
-                    "watching the threshold signal\n");
+    VLOG(1) << "[heap] no memory manager answered; sizing from /proc/meminfo and "
+               "watching the threshold signal";
 }
 
 void ReactHost::onMemoryLevel(const std::string &level, const char *source) {
@@ -1575,7 +1594,7 @@ void ReactHost::onMemoryLevel(const std::string &level, const char *source) {
     }
     const std::string previous = memoryPressureLevel_;
     memoryPressureLevel_ = level;
-    fprintf(stderr, "[heap] pressure %s -> %s (%s)\n", previous.c_str(), level.c_str(), source);
+    VLOG(1) << "[heap] pressure " << previous << " -> " << level << " (" << source << ")";
 
     // "low" and "critical" only. "medium" is the level at which webOS starts
     // thinking about it, and collecting on every medium would mean collecting
@@ -1601,7 +1620,7 @@ void ReactHost::watchMemoryPressure() {
     // (LunaConnector.cpp's postMemoryStatus), so one subscription covers what the signal
     // covers and starts from a known state rather than from an assumption.
     if (memoryStatusApi_) {
-        fprintf(stderr, "[heap] watching pressure through getMemoryStatus\n");
+        VLOG(1) << "[heap] watching pressure through getMemoryStatus";
         LunaService::subscribe(
                 kMemoryStatusUri, R"({"subscribe":true})", messageQueueThread_.get(),
                 [this](const std::string &json) {
@@ -1616,11 +1635,10 @@ void ReactHost::watchMemoryPressure() {
                             // tried, because a set that publishes one and not the other is
                             // better served by the one it publishes.
                             const auto *text = reply.get_ptr("errorText");
-                            fprintf(stderr,
-                                    "[heap] getMemoryStatus subscription refused: %s\n",
-                                    text != nullptr && text->isString()
-                                            ? text->getString().c_str()
-                                            : json.c_str());
+                            VLOG(1) << "[heap] getMemoryStatus subscription refused: "
+                                    << (text != nullptr && text->isString()
+                                                ? text->getString()
+                                                : json);
                             memoryStatusApi_ = false;
                             watchMemoryPressureSignal();
                             return;
@@ -1634,8 +1652,8 @@ void ReactHost::watchMemoryPressure() {
                             onMemoryLevel(level->getString(), "getMemoryStatus");
                         }
                     } catch (const std::exception &failure) {
-                        fprintf(stderr, "[luna] memory status not understood: %s\n",
-                                failure.what());
+                        LOG(WARNING) << "[luna] memory status not understood: "
+                                     << failure.what();
                     }
                 });
         return;
@@ -1655,8 +1673,8 @@ void ReactHost::watchSyntheticMemoryLevel() {
     const size_t at = spec.find('@');
     const std::string level = spec.substr(0, at);
     const int delayMs = at == std::string::npos ? 2000 : std::atoi(spec.c_str() + at + 1);
-    fprintf(stderr, "[heap] SYNTHETIC level %s in %d ms from RN_WEBOS_MEMORY_LEVEL\n",
-            level.c_str(), delayMs);
+    VLOG(1) << "[heap] SYNTHETIC level " << level << " in " << delayMs
+            << " ms from RN_WEBOS_MEMORY_LEVEL";
     auto *timer = new QTimer(messageQueueThread_.get());
     timer->setSingleShot(true);
     timer->setInterval(delayMs);
@@ -1744,10 +1762,10 @@ void ReactHost::watchMemoryPressureSignal() {
             }
             onMemoryLevel(current->getString(), "thresholdChanged");
         } catch (const std::exception &failure) {
-            fprintf(stderr, "[luna] memory signal not understood: %s\n", failure.what());
+            LOG(WARNING) << "[luna] memory signal not understood: " << failure.what();
         }
     };
-    fprintf(stderr, "[heap] watching pressure through the thresholdChanged signal\n");
+    VLOG(1) << "[heap] watching pressure through the thresholdChanged signal";
     LunaService::subscribe(kAddMatch, kMatch, messageQueueThread_.get(), onSignal, true);
     LunaService::subscribe(kAddMatch, kMatch, messageQueueThread_.get(), onSignal, false);
 }
@@ -1757,7 +1775,7 @@ void ReactHost::setApplicationActive(bool active) {
         return;
     }
     AppState::setActive(active);
-    fprintf(stderr, "[appstate] %s\n", active ? "active" : "background");
+    LOG(INFO) << "[appstate] " << (active ? "active" : "background");
     emitDeviceEvent("appStateDidChange",
                     folly::dynamic::object("app_state", active ? "active" : "background"));
     emitDeviceEvent("appStateFocusChange", folly::dynamic(active));
@@ -1883,15 +1901,16 @@ bool ReactHost::loadBundle(const std::string &path) {
     *bundlePath_ = "file://" + path;
     const double readAt = millisecondsSinceStart();
     const size_t sizeKb = contents.str().size() / 1024;
-    fprintf(stderr, "[startup] bundle %zu KB read by %.0f ms\n", sizeKb, readAt);
+    LOG(INFO) << "[startup] bundle " << sizeKb << " KB read by " << std::fixed
+              << std::setprecision(0) << readAt << " ms";
 
     instance_->loadScript(std::make_unique<JSBigStdString>(contents.str()), path);
     // loadScript queues the evaluation rather than performing it, so timing the call
     // measures the queueing. This task runs on the same executor and therefore after the
     // bundle has been evaluated, which is the number worth having.
     runtimeExecutor_([sizeKb](jsi::Runtime & /*runtime*/) {
-        fprintf(stderr, "[startup] %zu KB evaluated by %.0f ms\n", sizeKb,
-                millisecondsSinceStart());
+        LOG(INFO) << "[startup] " << sizeKb << " KB evaluated by " << std::fixed
+                  << std::setprecision(0) << millisecondsSinceStart() << " ms";
     });
     return true;
 }
@@ -1900,14 +1919,14 @@ bool ReactHost::loadBundleFromServer(const std::string &url) {
     std::string error;
     std::string source = fetchBundle(url, error);
     if (source.empty()) {
-        fprintf(stderr, "[dev] %s: %s\n", url.c_str(), error.c_str());
+        LOG(WARNING) << "[dev] " << url << ": " << error;
         return false;
     }
 
     // The URL, not a path: getDevServer() matches scriptURL against ^https?:// and that one
     // test is what turns on Fast Refresh, the reload command and assets over the network.
     *bundlePath_ = url;
-    fprintf(stderr, "[dev] loaded %zu bytes from %s\n", source.size(), url.c_str());
+    LOG(INFO) << "[dev] loaded " << source.size() << " bytes from " << url;
     std::string host;
     int port = 8081;
     splitBundleUrl(url, host, port);
@@ -1991,8 +2010,8 @@ void ReactHost::enableFastRefresh() {
                                     folly::dynamic::array("webos", "index.bundle",
                                                           devServerHost_, devServerPort_, true,
                                                           "http"));
-    fprintf(stderr, "[dev] Fast Refresh enabled against %s:%d\n", devServerHost_.c_str(),
-            devServerPort_);
+    LOG(INFO) << "[dev] Fast Refresh enabled against " << devServerHost_ << ":"
+              << devServerPort_;
 }
 
 void ReactHost::stopSurface() {

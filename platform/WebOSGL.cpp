@@ -4,6 +4,8 @@
 
 #include <cstdio>
 
+#include <glog/logging.h>
+
 namespace facebook::react::webos::gl {
 
 namespace {
@@ -16,7 +18,7 @@ template <typename Fn>
 bool resolve(Fn &slot, const char *name) {
     slot = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, name));
     if (slot == nullptr) {
-        fprintf(stderr, "[gl] %s is not in this process - no direct GL\n", name);
+        LOG(WARNING) << "[gl] " << name << " is not in this process - no direct GL";
         return false;
     }
     return true;

@@ -4,6 +4,8 @@
 #include "JSRuntimeFactory.h"
 #include "Startup.h"
 
+#include <glog/logging.h>
+
 #include <jsi/instrumentation.h>
 #include <jsi/jsi.h>
 
@@ -34,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <iomanip>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -417,12 +420,20 @@ CollectionResult performCollection(jsi::Runtime &runtime, const char *cause, con
     result.heapAfter = heapField(after, "heapSize");
     result.collectMs = collectMs;
 
-    fprintf(stderr,
-            "[heap] collect ms=%.0f cause=%s collectMs=%.2f allocatedBytes=%lld->%lld "
-            "heapSize=%lld->%lld vmRssKb=%ld->%ld%s\n",
-            millisecondsSinceStart(), cause, collectMs, result.allocatedBefore,
-            result.allocatedAfter, result.heapBefore, result.heapAfter, rssBeforeKb,
-            procStatusKb("VmRSS"), extra);
+    // Assembled with snprintf and then logged, rather than streamed. This is a key=value
+    // line a script reads (tools/heap-analyse/analyse.py counts it), and every column's
+    // width is part of that contract - ms to the millisecond, collectMs to two places - so
+    // the format string stays the place those are stated.
+    // 512, sized rather than guessed: the fixed text and the numbers come to a little
+    // over 200 bytes at their widest, and `extra` is watchHeap's own 192-byte buffer.
+    char collected[512];
+    std::snprintf(collected, sizeof(collected),
+                  "[heap] collect ms=%.0f cause=%s collectMs=%.2f allocatedBytes=%lld->%lld "
+                  "heapSize=%lld->%lld vmRssKb=%ld->%ld%s",
+                  millisecondsSinceStart(), cause, collectMs, result.allocatedBefore,
+                  result.allocatedAfter, result.heapBefore, result.heapAfter, rssBeforeKb,
+                  procStatusKb("VmRSS"), extra);
+    VLOG(1) << collected;
     return result;
 }
 
@@ -753,12 +764,18 @@ void sampleHeap(jsi::Runtime &runtime, const char *cause) {
                   images.cacheEntries, images.cacheBytes, images.reqQueued);
     line += imageFields;
 
-    // One fwrite of one assembled line, rather than a dozen fprintfs. stderr is unbuffered
-    // in this process - app/main.cpp sets _IONBF - and on a television it is a file on
-    // tmpfs shared with glog and with every console.log the app makes, so a sample built up
-    // by parts could be interleaved with another writer's output and arrive as two half
-    // lines that no parser can put back together.
-    std::fwrite(line.data(), 1, line.size(), stderr);
+    // One log call for one assembled line, rather than a dozen. The line shares its
+    // destination with every console.log the app makes and with the rest of glog, so a
+    // sample built up by parts could be interleaved with another writer's output and arrive
+    // as two half lines that no parser can put back together; glog emits a message in a
+    // single write under its own lock, which is the property this needs.
+    //
+    // The trailing newline the last field carries is dropped: glog ends its own lines, and
+    // the sink in compat/glog_init.cpp is handed the message without one.
+    if (!line.empty() && line.back() == '\n') {
+        line.pop_back();
+    }
+    VLOG(1) << line;
 
     // And, occasionally, the document those four aggregates were read out of - after the
     // sample, so the sample line is still the first thing under a given seq.
@@ -771,6 +788,24 @@ void collectOnSignal(jsi::Runtime &runtime, const char *cause) {
     performCollection(runtime, cause, "");
 }
 
+void heapLogArmVerbosity() {
+    // Once, and only ever upwards. The three readers below are the cached ones every other
+    // caller goes through, so this asks the same question the instrument itself asks and
+    // cannot drift from it - and asking it here is also what fixes the environment before
+    // the first sample, since they cache on first use.
+    //
+    // The reasoning for raising FLAGS_v at all is in HeapLog.h.
+    static const bool armed = []() {
+        const bool wanted = heapLogIntervalMs() > 0 || !heapSnapshotTimesMs().empty() ||
+                            watchSettings().enabled;
+        if (wanted && FLAGS_v < 1) {
+            FLAGS_v = 1;
+        }
+        return wanted;
+    }();
+    (void)armed;
+}
+
 bool heapWatchEnabled() {
     return watchSettings().enabled;
 }
@@ -778,14 +813,13 @@ bool heapWatchEnabled() {
 void logHeapWatchConfiguration() {
     const WatchSettings &settings = watchSettings();
     if (!settings.enabled) {
-        fprintf(stderr, "[heap] watch off; nothing will collect but pressure and background\n");
+        VLOG(1) << "[heap] watch off; nothing will collect but pressure and background";
         return;
     }
-    fprintf(stderr,
-            "[heap] watch every %d ms, budget %lld B of a %u B ceiling, at most one "
-            "collection per %d ms%s\n",
-            settings.checkMs, settings.budgetBytes, heapConfiguration().maxHeapBytes,
-            settings.gapMs, settings.overridden ? " (overridden)" : "");
+    VLOG(1) << "[heap] watch every " << settings.checkMs << " ms, budget "
+            << settings.budgetBytes << " B of a " << heapConfiguration().maxHeapBytes
+            << " B ceiling, at most one collection per " << settings.gapMs << " ms"
+            << (settings.overridden ? " (overridden)" : "");
 }
 
 void watchHeap(jsi::Runtime &runtime) {
@@ -907,7 +941,7 @@ void writeHeapSnapshot(jsi::Runtime &runtime, double requestedAtMs) {
         // Saying so and carrying on is the whole contract: the run that asked for a
         // snapshot still produces its heapLog series, and the log says why there is no file
         // rather than leaving somebody to look for one.
-        fprintf(stderr, "[heap] snapshot %s NOT written: %s\n", path, failure.what());
+        VLOG(1) << "[heap] snapshot " << path << " NOT written: " << failure.what();
         return;
     }
 
@@ -917,8 +951,8 @@ void writeHeapSnapshot(jsi::Runtime &runtime, double requestedAtMs) {
     struct stat written {};
     const long long bytes = stat(path, &written) == 0 ? static_cast<long long>(written.st_size)
                                                       : -1;
-    fprintf(stderr, "[heap] snapshot ms=%.0f bytes=%lld path=%s\n", millisecondsSinceStart(),
-            bytes, path);
+    VLOG(1) << "[heap] snapshot ms=" << std::fixed << std::setprecision(0)
+            << millisecondsSinceStart() << " bytes=" << bytes << " path=" << path;
 }
 
 }  // namespace facebook::react::webos

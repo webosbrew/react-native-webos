@@ -6,6 +6,8 @@
 
 #include <webos-helpers/libhelpers.h>
 
+#include <glog/logging.h>
+
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -103,7 +105,7 @@ void LunaService::callWithoutRuntime(const std::string &uri, const std::string &
     call->context.multiple = 0;
     call->context.pub = 1;
     if (HLunaServiceCall(uri.c_str(), payload.c_str(), &call->context) < 0) {
-        fprintf(stderr, "[luna] call failed: %s\n", uri.c_str());
+        LOG(ERROR) << "[luna] call failed: " << uri;
         delete call;
     }
 }
@@ -190,8 +192,8 @@ void LunaService::subscribe(const std::string &uri, const std::string &payload, 
     subscription->context.pub = publicBus ? 1 : 0;
 
     if (HLunaServiceCall(uri.c_str(), payload.c_str(), &subscription->context) < 0) {
-        fprintf(stderr, "[luna] subscribe failed on the %s bus: %s\n",
-                publicBus ? "public" : "private", uri.c_str());
+        LOG(ERROR) << "[luna] subscribe failed on the " << (publicBus ? "public" : "private")
+                   << " bus: " << uri;
         delete subscription;
     }
 }

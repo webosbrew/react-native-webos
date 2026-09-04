@@ -16,6 +16,7 @@
 #include "QtEventLoop.h"
 
 #include <folly/dynamic.h>
+#include <glog/logging.h>
 #include <jsi/JSIDynamic.h>
 
 #include <cctype>
@@ -302,8 +303,8 @@ QByteArray encodeMultipart(jsi::Runtime &runtime, const jsi::Array &parts, int i
     for (size_t index = 0; index < count; ++index) {
         const auto value = parts.getValueAtIndex(runtime, index);
         if (!value.isObject()) {
-            fprintf(stderr, "[net] %d formData part %d is not an object, skipped\n", id,
-                    int(index));
+            LOG(WARNING) << "[net] " << id << " formData part " << int(index)
+                         << " is not an object, skipped";
             continue;
         }
         const auto part = value.asObject(runtime);
@@ -311,8 +312,9 @@ QByteArray encodeMultipart(jsi::Runtime &runtime, const jsi::Array &parts, int i
         QByteArray body;
         std::string why;
         if (bytesOfShape(runtime, part, body, why) != BodyResult::Encoded) {
-            fprintf(stderr, "[net] %d formData part \"%s\" dropped: %s\n", id,
-                    stringProperty(runtime, part, "fieldName").c_str(), why.c_str());
+            LOG(WARNING) << "[net] " << id << " formData part \""
+                         << stringProperty(runtime, part, "fieldName") << "\" dropped: "
+                         << why;
             continue;
         }
 
@@ -381,10 +383,9 @@ void applyMultipartContentType(QNetworkRequest &request, const QByteArray &bound
     }
     // Not multipart at all. The body is still multipart, so say so rather than send a
     // request no server can parse without a word about why.
-    fprintf(stderr,
-            "[net] %d FormData body sent with Content-Type: %s, which is not multipart - "
-            "the server will not find the boundary\n",
-            id, existing.constData());
+    LOG(WARNING) << "[net] " << id << " FormData body sent with Content-Type: "
+                 << existing.constData()
+                 << ", which is not multipart - the server will not find the boundary";
 }
 
 }  // namespace
@@ -532,8 +533,8 @@ void BlobModule::createFromParts(jsi::Runtime &runtime, jsi::Array parts, jsi::S
             if (blobDataFrom(runtime, data.asObject(runtime), blobId, offset, size)) {
                 joined += BlobStore::instance().slice(blobId, offset, size);
             } else {
-                fprintf(stderr, "[net] Blob part %s is not held by this process\n",
-                        blobId.c_str());
+                LOG(WARNING) << "[net] Blob part " << blobId
+                             << " is not held by this process";
             }
         }
     }
@@ -625,7 +626,7 @@ void Networking::sendRequest(jsi::Runtime &runtime, const std::string &method,
                              bool /*withCredentials*/) {
     const int id = static_cast<int>(requestId);
     if (tracing()) {
-        fprintf(stderr, "[net] %d %s %s\n", id, method.c_str(), url.c_str());
+        LOG(INFO) << "[net] " << id << " " << method << " " << url;
     }
 
     const size_t headerCount = headers.size(runtime);
@@ -672,8 +673,8 @@ void Networking::sendRequest(jsi::Runtime &runtime, const std::string &method,
                 // A body that could not be built is the failure the old comment claimed to
                 // report and did not. It is still sent - refusing would turn a wrong
                 // upload into a broken app - but it is never silent again.
-                fprintf(stderr, "[net] %d %s %s: body dropped, %s\n", id, method.c_str(),
-                        url.c_str(), why.c_str());
+                LOG(WARNING) << "[net] " << id << " " << method << " " << url
+                             << ": body dropped, " << why;
             }
             // A Blob body carries its own type, which is what a browser sends when a
             // request body is a Blob and no Content-Type was set.
@@ -779,15 +780,16 @@ void Networking::finish(int requestId, QNetworkReply *reply, bool incremental,
     // request. A successful transfer is traffic, not news - and a 404 is now a successful
     // transfer, which is the point of the change above.
     if (failed) {
-        fprintf(stderr, "[net] %d %s failed: %s\n", requestId,
-                qPrintable(reply->url().toString()), reply->errorString().toStdString().c_str());
+        LOG(ERROR) << "[net] " << requestId << " " << qPrintable(reply->url().toString())
+                   << " failed: " << reply->errorString().toStdString();
     } else if (tracing()) {
         // The blob count is here because it is the only place a leak would show: a
         // response blob is freed by Hermes finalizing the collector, not by any call, so
         // "does this number plateau" is the question, and it is asked once per request.
-        fprintf(stderr, "[net] %d <- %d, %d bytes (%d blob(s), %d KB held)\n", requestId,
-                status, int(payload.size()), int(BlobStore::instance().count()),
-                int(BlobStore::instance().bytes() / 1024));
+        LOG(INFO) << "[net] " << requestId << " <- " << status << ", "
+                  << int(payload.size()) << " bytes ("
+                  << int(BlobStore::instance().count()) << " blob(s), "
+                  << int(BlobStore::instance().bytes() / 1024) << " KB held)";
     }
 
     // 200 stands in only when nothing went wrong and no status was set, which is what a

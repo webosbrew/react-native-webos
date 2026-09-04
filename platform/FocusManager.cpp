@@ -12,6 +12,8 @@
 
 #include <QtQuick/QQuickWindow>
 
+#include <glog/logging.h>
+
 #include <react/renderer/components/view/TouchEventEmitter.h>
 
 #include <algorithm>
@@ -400,18 +402,24 @@ void FocusManager::settleFocusAfterTransaction() {
 
     auto *focused = viewForTag(focusedTag_);
     if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
-        fprintf(stderr,
-                "[focus] transaction: root children=%d screen=%d %gx%g branch=%d focused=%d\n",
-                rootItem_ != nullptr ? static_cast<int>(rootItem_->childItems().size()) : -1,
-                screen != nullptr ? static_cast<int>(static_cast<WebOSView *>(screen)->tag()) : 0,
-                screen != nullptr ? screen->width() : -1,
-                screen != nullptr ? screen->height() : -1,
-                branch != nullptr ? static_cast<int>(static_cast<WebOSView *>(branch)->tag()) : 0,
-                static_cast<int>(focusedTag_));
+        LOG(INFO) << "[focus] transaction: root children="
+                  << (rootItem_ != nullptr ? static_cast<int>(rootItem_->childItems().size())
+                                           : -1)
+                  << " screen="
+                  << (screen != nullptr
+                              ? static_cast<int>(static_cast<WebOSView *>(screen)->tag())
+                              : 0)
+                  << " " << (screen != nullptr ? screen->width() : -1) << "x"
+                  << (screen != nullptr ? screen->height() : -1) << " branch="
+                  << (branch != nullptr
+                              ? static_cast<int>(static_cast<WebOSView *>(branch)->tag())
+                              : 0)
+                  << " focused=" << static_cast<int>(focusedTag_);
         if (rootItem_ != nullptr) {
             for (auto *child : rootItem_->childItems()) {
-                fprintf(stderr, "[focus]   child %gx%g at %g,%g visible=%d\n", child->width(),
-                        child->height(), child->x(), child->y(), child->isVisible() ? 1 : 0);
+                LOG(INFO) << "[focus]   child " << child->width() << "x"
+                          << child->height() << " at " << child->x() << "," << child->y()
+                          << " visible=" << (child->isVisible() ? 1 : 0);
             }
         }
     }
@@ -433,8 +441,9 @@ void FocusManager::settleFocusAfterTransaction() {
         unmountedFocusRect_ = QRectF();
         if (const Tag near = findNearest(was); near != 0) {
             if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
-                fprintf(stderr, "[focus] unmounted at %g,%g %gx%g -> nearest %d\n", was.x(),
-                        was.y(), was.width(), was.height(), static_cast<int>(near));
+                LOG(INFO) << "[focus] unmounted at " << was.x() << "," << was.y() << " "
+                          << was.width() << "x" << was.height() << " -> nearest "
+                          << static_cast<int>(near);
             }
             focus(rememberedInsteadOf(near));
             return;
@@ -446,22 +455,25 @@ void FocusManager::settleFocusAfterTransaction() {
     // controls wearing a focus ring at once - the one behind a dialog, and the one in it.
     const Tag first = findFirstFocusable(branch);
     if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
-        fprintf(stderr, "[focus] root children=%d screen=%gx%g first=%d\n",
-                rootItem_ != nullptr ? static_cast<int>(rootItem_->childItems().size()) : -1,
-                screen != nullptr ? screen->width() : -1,
-                screen != nullptr ? screen->height() : -1, static_cast<int>(first));
+        LOG(INFO) << "[focus] root children="
+                  << (rootItem_ != nullptr ? static_cast<int>(rootItem_->childItems().size())
+                                           : -1)
+                  << " screen=" << (screen != nullptr ? screen->width() : -1) << "x"
+                  << (screen != nullptr ? screen->height() : -1)
+                  << " first=" << static_cast<int>(first);
         for (const auto &[tag, view] : views_) {
             if (view->isFocusable()) {
                 const QRectF r = absoluteRect(view);
                 const QString label = view->testId().isEmpty() ? view->accessibilityLabel()
                                                                : view->testId();
                 if (!label.isEmpty()) {
-                    fprintf(stderr, "[focus]   \"%s\"\n", qPrintable(label));
+                    LOG(INFO) << "[focus]   \"" << qPrintable(label) << "\"";
                 }
-                fprintf(stderr, "[focus]   focusable %d at %g,%g %gx%g covered=%d under=%d\n",
-                        static_cast<int>(tag), r.x(), r.y(), r.width(), r.height(),
-                        paintedBehind(view, screen) ? 1 : 0,
-                        branch == nullptr || isUnder(view, branch) ? 1 : 0);
+                LOG(INFO) << "[focus]   focusable " << static_cast<int>(tag) << " at "
+                          << r.x() << "," << r.y() << " " << r.width() << "x" << r.height()
+                          << " covered=" << (paintedBehind(view, screen) ? 1 : 0)
+                          << " under="
+                          << (branch == nullptr || isUnder(view, branch) ? 1 : 0);
             }
         }
     }
@@ -867,8 +879,8 @@ void FocusManager::focus(Tag tag) {
         const QString label = landed == nullptr ? QString()
                               : landed->testId().isEmpty() ? landed->accessibilityLabel()
                                                            : landed->testId();
-        fprintf(stderr, "[focus] -> %d%s%s\n", static_cast<int>(tag),
-                label.isEmpty() ? "" : " ", qPrintable(label));
+        LOG(INFO) << "[focus] -> " << static_cast<int>(tag)
+                  << (label.isEmpty() ? "" : " ") << qPrintable(label);
     }
 
     if (auto *next = viewForTag(tag)) {
@@ -930,8 +942,8 @@ void FocusManager::pointerPressed(Tag tag) {
         if (paintedBehind(candidate, screen) ||
             (branch != nullptr && !isUnder(candidate, branch))) {
             if (qEnvironmentVariableIsSet("RN_WEBOS_FOCUS")) {
-                fprintf(stderr, "[focus] pointer on %d refused: covered or outside a trap\n",
-                        static_cast<int>(candidate->tag()));
+                LOG(INFO) << "[focus] pointer on " << static_cast<int>(candidate->tag())
+                          << " refused: covered or outside a trap";
             }
             return;
         }

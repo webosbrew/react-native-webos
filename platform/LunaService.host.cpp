@@ -12,12 +12,14 @@
 
 #include <cstdio>
 
+#include <glog/logging.h>
+
 namespace facebook::react::webos {
 
 namespace {
 
 void report(const char *what, const std::string &uri, const std::string &payload) {
-    fprintf(stderr, "[luna:host] %s %s %s\n", what, uri.c_str(), payload.c_str());
+    LOG(INFO) << "[luna:host] " << what << " " << uri << " " << payload;
 }
 
 }  // namespace
