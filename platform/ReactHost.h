@@ -27,10 +27,47 @@
 #include <string>
 #include <vector>
 
+class QObject;
 class QQuickItem;
 class QQuickWindow;
 
 namespace facebook::react::webos {
+
+// WHERE LG'S ON-SCREEN KEYBOARD IS, FOR THE NATIVE VIEWS THAT HAVE TO GET OUT FROM UNDER IT.
+//
+// ReactHost::watchKeyboard() turns Qt's two input-method signals into React Native's
+// keyboardDidShow and keyboardDidHide (#28), and on the way it settles the one thing LG does
+// not report: where the TOP of the panel is. A set publishes `1920x324 at 0,0` for a panel
+// plainly drawn across the bottom of a 1080-tall screen, so the top edge has to be computed
+// from the bottom of the surface - the measurement, and the screenshot that forced it, are
+// written up in ReactHost.cpp.
+//
+// This is that same corrected rectangle, in WINDOW coordinates, for the C++ side of the
+// renderer. <ScrollView automaticallyAdjustKeyboardInsets> is a NATIVE behaviour with no
+// JavaScript behind it - React Native implements it in RCTScrollView and ScrollView.js only
+// forwards the prop - so WebOSScrollView needs the geometry itself and cannot pick it up
+// from the event that goes to the app.
+//
+// Empty while no panel is up, which is exactly what "nothing is covered" means to every
+// caller, so a hidden keyboard needs no special case at the far end.
+//
+// NOT QInputMethod::keyboardRectangle() read again at the point of use, deliberately. That
+// rectangle is the raw one with the origin nobody filled in, and a second reader applying
+// the same correction is a second place to be wrong on the day a firmware starts filling it
+// in. One place decides what the panel's rectangle is; everything else asks it.
+QRectF keyboardPanelRect();
+
+// Called whenever that rectangle changes, until `owner` is destroyed.
+//
+// A plain callback rather than a Qt signal because there is not a Q_OBJECT anywhere in
+// platform/ - moc is not run at all, and qt5/CMakeLists.txt says why - so `owner` carries
+// the lifetime instead, watched through a QPointer exactly as SingleShot in QtEventLoop.h
+// watches its context. A registration made by a view that is later unmounted is dropped the
+// next time the keyboard moves rather than called into a destroyed object.
+//
+// One thread, and no lock: JavaScript runs on the Qt main thread (see QtEventLoop.h), Qt's
+// input method belongs to that thread, and mounted views live on it.
+void observeKeyboardPanel(QObject *owner, std::function<void()> onChange);
 
 class MountingManager;
 class MountingSchedulerDelegate;
@@ -176,6 +213,16 @@ private:
     // ReactHost.cpp for which signals carry it, why no native module was needed, and why
     // there is deliberately no keyboardWillShow/keyboardWillHide pair.
     void watchKeyboard();
+    // One reported state of that keyboard, from whichever source. Separate from the
+    // connections above so that there is ONE implementation of "what does this rectangle
+    // mean" - the origin correction, the change guard, the native insets and the device
+    // event - and so that the line below can drive it on a machine with no panel.
+    void applyKeyboardGeometry(const QRectF &rect, bool visible);
+    // RN_WEBOS_KEYBOARD_PANEL, which raises a panel that does not exist so that what a
+    // scroll view does about one can be seen on a desktop. Does nothing, and starts no
+    // timer, when the variable is unset - the same discipline watchSyntheticMemoryLevel
+    // follows, and for the same reason.
+    void watchSyntheticKeyboard();
     // Asks a memory manager, before the runtime is built, what this machine has and what
     // level it is already at. Synchronous and bounded; see ReactHost.cpp for which services
     // are tried, in which order, and why the answer cannot simply be waited for later.

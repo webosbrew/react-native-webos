@@ -17,6 +17,13 @@
  * whatever touch the child underneath had begun. That is the same bargain a native scroll
  * container strikes on every other platform.
  *
+ * It gets out of the way of the on-screen keyboard, which is `automaticallyAdjustKeyboardInsets`
+ * and is the same problem <KeyboardAvoidingView> was given an answer to in #28: LG draws its
+ * panel across the bottom of the screen, over this app's window, and a row low in a list is
+ * underneath it the moment focusing that row is what raised it. The panel's rectangle now
+ * reaches C++ (keyboardPanelRect(), platform/ReactHost.h), and what this class does with it
+ * is in keyboardInsets() below.
+ *
  * Fabric parents a scroll view's children to the scroll view itself. Qt has no scrolling
  * item in its public API, so the children go into a content item that this moves, and the
  * scroll view clips - which is what `contentParent()` is for.
@@ -119,6 +126,24 @@ private:
     qreal maxOffsetX() const;
     qreal maxOffsetY() const;
 
+    // automaticallyAdjustKeyboardInsets: how much of THIS scroll view LG's on-screen
+    // keyboard is covering, expressed as an inset at whichever end of it the panel is over.
+    // Only one of the two is ever non-zero, and both are zero unless the app asked for this
+    // and the panel really does overlap this view. See the definition for what the overlap
+    // means when the panel's rectangle is in window coordinates.
+    QMarginsF keyboardInsets() const;
+    // The panel appeared, moved or went away. Re-clamps the offset into the range the new
+    // inset gives, and lifts whatever is focused in here out from under it.
+    void keyboardPanelChanged();
+    // The focused view inside this one, if focus is in here at all. Found by walking rather
+    // than asked of the focus manager, because what is wanted is the focused view *in this
+    // subtree* - focus elsewhere on the screen is not this list's business.
+    WebOSView *focusedDescendant() const;
+    // keyboardDismissMode: put the panel away because a drag has begun, if the app asked
+    // for that and there is a panel to put away. See the definition for what "dismiss"
+    // has to mean on a platform where the panel's life is tied to focus.
+    void dismissKeyboardForDrag();
+
     // Draws the two indicators, and keeps them fading.
     void updateIndicators(QSGNode *root);
     void showIndicators();
@@ -181,6 +206,16 @@ private:
     qreal snapToItemPadding_{24};
     QMarginsF contentInset_;
     QMarginsF indicatorInsets_;
+    // The two props that could not be answered until this port knew where LG's on-screen
+    // keyboard was (#28). Both default to off, so a scroll view in an app that sets neither
+    // does not read the panel, does not register an observer, and behaves exactly as it did.
+    bool adjustKeyboardInsets_{false};
+    ScrollViewKeyboardDismissMode keyboardDismissMode_{ScrollViewKeyboardDismissMode::None};
+    // Whether this view has asked to be told when the panel moves. Registered on the first
+    // prop update that wants it and never withdrawn - the registration is dropped when this
+    // item is destroyed, and an app that turns the prop off keeps a callback that finds
+    // nothing to do, which is cheaper than a way to unregister that nothing else needs.
+    bool watchingKeyboard_{false};
     // Milliseconds React Native asked for between onScroll events. Zero means every one.
     int scrollEventThrottleMs_{0};
     mutable QElapsedTimer sinceLastScrollEvent_;

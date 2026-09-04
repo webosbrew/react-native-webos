@@ -2,11 +2,14 @@
 
 
 #include <cmath>
+#include <functional>
 #include <limits>
 
 #include <react/renderer/components/scrollview/ScrollViewEventEmitter.h>
 
+#include "FocusManager.h"
 #include "QtEventLoop.h"
+#include "ReactHost.h"
 
 #include <algorithm>
 
@@ -129,6 +132,33 @@ void WebOSScrollView::applyScrollProps(const ScrollViewProps &props) {
     // A throttle of zero means every event, which is also what React Native means by it.
     scrollEventThrottleMs_ = std::max(0, static_cast<int>(props.scrollEventThrottle));
 
+    // The keyboard pair. Both arrive here on a webOS build for the same reason the rest of
+    // the iOS-shaped props do: ScrollViewNativeComponent.js branches on Platform.OS ===
+    // 'android' and this platform answers 'webos' (js/Platform.webos.js), so it takes the
+    // else branch, whose validAttributes carry automaticallyAdjustKeyboardInsets and
+    // keyboardDismissMode. Neither had anything to act on until #28 put the panel's
+    // rectangle within reach of C++.
+    const bool wantsKeyboard = props.automaticallyAdjustKeyboardInsets ||
+                               props.keyboardDismissMode != ScrollViewKeyboardDismissMode::None;
+    adjustKeyboardInsets_ = props.automaticallyAdjustKeyboardInsets;
+    keyboardDismissMode_ = props.keyboardDismissMode;
+    if (wantsKeyboard && !watchingKeyboard_) {
+        watchingKeyboard_ = true;
+        observeKeyboardPanel(this, [this] { keyboardPanelChanged(); });
+    }
+    // And nothing else here, deliberately, in either direction.
+    //
+    // keyboardInsets() is COMPUTED rather than stored, so a view mounted while the panel is
+    // already up - a screen pushed from a form - has the right range and the right reveal
+    // band from its first layout without this having to notice, and a view whose prop is
+    // turned off gives the room back the same way.
+    //
+    // No reveal and no clamp. Both are what a keyboard TRANSITION does, and a prop update
+    // is not one: it is any re-render of the app, and it arrives while a mounting
+    // transaction is still in flight - contentSize() is measured from children that may not
+    // have been laid out yet, so an offset clamped here can be clamped against a content
+    // extent of nearly nothing and snap a restored scroll position to the top.
+
     // contentOffset, which React Native uses both to set a starting position and to drive
     // a controlled scroll view. Applied only when it changes, or every unrelated prop
     // update would drag the viewer back to where the app last said.
@@ -180,7 +210,10 @@ qreal WebOSScrollView::maxOffsetY() const {
     if (centerContent_ && slack > 0) {
         return slack / 2;
     }
-    return contentInset_.top();
+    // The keyboard's inset widens the range exactly as contentInset does, which is what
+    // makes room for the content to move out from under the panel. It is at the top here
+    // only for an INVERTED list; see keyboardInsets().
+    return contentInset_.top() + keyboardInsets().top();
 }
 
 qreal WebOSScrollView::minOffsetX() const {
@@ -189,7 +222,8 @@ qreal WebOSScrollView::minOffsetX() const {
 }
 
 qreal WebOSScrollView::minOffsetY() const {
-    const qreal reach = height() - contentSize().height() - contentInset_.bottom();
+    const qreal reach = height() - contentSize().height() - contentInset_.bottom() -
+                        keyboardInsets().bottom();
     return std::min(reach, maxOffsetY());
 }
 
@@ -203,6 +237,127 @@ QSizeF WebOSScrollView::contentSize() const {
         right = std::max(right, child->x() + child->width());
     }
     return QSizeF(right, bottom);
+}
+
+// WHAT "THE KEYBOARD COVERS PART OF THIS SCROLL VIEW" HAS TO MEAN.
+//
+// The panel's rectangle is in WINDOW coordinates - it is where LG draws the thing, on a
+// screen, over every window this app has - and a scroll view is somewhere in that window
+// with a size and a position of its own. So the covered amount is the INTERSECTION of the
+// two, not the panel's height: a list occupying the top half of the screen is not covered
+// at all by a panel across the bottom third and must not be inset by 324 points on account
+// of one; a list that reaches the bottom edge is covered by exactly the part of it that is
+// below the panel's top edge, which is less than 324 whenever the list starts below y=0.
+// Both cases are the ordinary ones in a real app, and using the panel's own height for
+// either is how a form ends up scrolled to somewhere nobody asked for.
+//
+// Reported as an inset at the END of the item, because that is the end the panel is at -
+// except in an INVERTED list, where the mirror puts the item's own top where the viewer
+// sees the bottom, so the band the panel covers is the item's top in the coordinates
+// everything else here works in. mirrorParity() is the same answer beginOrContinueDrag uses
+// to decide which way a drag moves the content, and for the same underlying reason. The
+// inverted branch is reasoned rather than measured - #28's device work was a form, not an
+// inverted list - and it is written this way round because insetting the wrong end of an
+// inverted list is worse than insetting neither: it would push the focused row further
+// under the panel.
+//
+// Horizontal insets are never produced. LG's panel spans the full width of the screen
+// (1920x324, measured on uh6100), so it is never beside a scroll view, only below it.
+//
+// Computed on demand rather than cached. The value depends on where this item is in the
+// window, which changes with layout, with an ancestor scrolling, and with the view being
+// hidden - and there is no one moment to recompute a cached copy at that catches all
+// three. The work is a rectangle mapped up the item chain, next to a contentSize() that
+// already walks every child on every call.
+QMarginsF WebOSScrollView::keyboardInsets() const {
+    if (!adjustKeyboardInsets_) {
+        return {};
+    }
+    const QRectF panel = keyboardPanelRect();
+    // No panel, or nothing on screen to be covered. isVisible() is the whole chain, which
+    // is what matters: a list on a screen that has been navigated away from is not under
+    // the keyboard however its own coordinates read.
+    if (panel.isEmpty() || window() == nullptr || !isVisible() || width() <= 0 ||
+        height() <= 0) {
+        return {};
+    }
+    // Scene coordinates ARE window coordinates: a QQuickWindow's content item sits at the
+    // origin and is the size of the window. Under a mirror this is Qt's own mapping rather
+    // than the mirror-aware one - a mirror about an item's own centre maps that item's
+    // rectangle onto itself, so a mirrored scroll view is in the right place either way,
+    // and only a scroll view nested inside somebody else's mirror would be misplaced.
+    const QRectF covered = mapRectToScene(QRectF(0, 0, width(), height())).intersected(panel);
+    if (covered.isEmpty()) {
+        return {};
+    }
+    const bool inverted = mirrorParity().y() < 0;
+    return inverted ? QMarginsF(0, covered.height(), 0, 0)
+                    : QMarginsF(0, 0, 0, covered.height());
+}
+
+WebOSView *WebOSScrollView::focusedDescendant() const {
+    // Depth first, because focus is on a leaf: a <TextInput> inside a row inside the
+    // content item. Bounded by the mounted subtree of one scroll view and walked once per
+    // keyboard transition, which is a handful of times in a session.
+    std::function<WebOSView *(QQuickItem *)> find = [&find](QQuickItem *item) -> WebOSView * {
+        for (QQuickItem *child : item->childItems()) {
+            if (auto *view = dynamic_cast<WebOSView *>(child)) {
+                if (view->isFocused()) {
+                    return view;
+                }
+            }
+            if (WebOSView *found = find(child)) {
+                return found;
+            }
+        }
+        return nullptr;
+    };
+    return find(content_);
+}
+
+void WebOSScrollView::keyboardPanelChanged() {
+    if (!adjustKeyboardInsets_) {
+        return;
+    }
+
+    // The range moved under the content. On the way IN it grew, and nothing needs to
+    // happen; on the way out it shrank by the height of the panel, and content that had
+    // been scrolled up into that room is now past the end - a list left showing a strip of
+    // blank space below its last row until the viewer scrolls it back themselves.
+    const QPointF before(content_->x(), content_->y());
+    const QPointF clamped(std::clamp(before.x(), minOffsetX(), maxOffsetX()),
+                          std::clamp(before.y(), minOffsetY(), maxOffsetY()));
+    if (clamped != before) {
+        settle_.stop();
+        content_->setX(clamped.x());
+        content_->setY(clamped.y());
+        showIndicators();
+    }
+
+    // AND THEN LIFT WHATEVER IS FOCUSED, which is the half that makes this feature worth
+    // having. The inset alone only makes room; it does not use it.
+    //
+    // The panel is nearly always raised BY focusing a field, and the reveal that focusing
+    // performs has already happened by the time the panel exists: FocusManager::focus()
+    // tells the field it is focused and reveals it in the same breath, while LG's panel
+    // appears later, when its input context gets round to publishing a rectangle. So the
+    // reveal that placed that row was computed against a viewport with nothing across the
+    // bottom of it. This is the second look, and it is the one that has the panel.
+    //
+    // revealRect scrolls the least amount that brings the rect into the band that
+    // keyboardInsets() has just made smaller, and returns false when it is already there -
+    // so a focused row well clear of the panel is not moved, and neither is a list with
+    // nothing focused in it.
+    if (WebOSView *focused = focusedDescendant()) {
+        revealRect(focused->mapRectToItem(
+                this, QRectF(0, 0, focused->width(), focused->height())));
+    }
+
+    // Forced, and unconditional. The inset an app reads off onScroll has changed even when
+    // nothing moved - that is the whole point of reporting it - and this is not a scroll
+    // that any throttle should be allowed to swallow, because there is no further event
+    // coming to correct it.
+    emitScrollEvent(true);
 }
 
 void WebOSScrollView::emitScrollEvent(bool force) const {
@@ -239,10 +394,18 @@ ScrollEvent WebOSScrollView::currentScrollEvent() const {
     // The inset the app asked for, reported back as iOS reports it. It is not decoration:
     // an app that offsets a header by the inset reads it from the event rather than
     // remembering what it set, and a zero here reads as "no inset" rather than "unknown".
+    //
+    // WITH the keyboard's inset added, for the same reason and on the same authority: iOS
+    // reports the scroll view's actual contentInset, and under
+    // automaticallyAdjustKeyboardInsets that is the one RCTScrollView has already widened
+    // for the panel. Reporting only what the app asked for would tell it the content has
+    // less room than it does, which is the number it would use to place anything of its own
+    // above the keyboard.
+    const QMarginsF keyboard = keyboardInsets();
     event.contentInset = {static_cast<Float>(contentInset_.left()),
-                          static_cast<Float>(contentInset_.top()),
+                          static_cast<Float>(contentInset_.top() + keyboard.top()),
                           static_cast<Float>(contentInset_.right()),
-                          static_cast<Float>(contentInset_.bottom())};
+                          static_cast<Float>(contentInset_.bottom() + keyboard.bottom())};
     event.zoomScale = 1;
     // timestamp is left at zero rather than filled with a clock of this platform's own.
     // React Native means the time the TOUCH occurred, in the same units the touch events
@@ -486,10 +649,16 @@ bool WebOSScrollView::revealRect(const QRectF &rect) {
 
     // rect is in this item's coordinates, so it already includes the current offset.
     const qreal margin = snapToItemPadding_;
-    if (rect.top() < margin) {
-        newOffsetY = offsetY - rect.top() + margin;
-    } else if (rect.bottom() > height() - margin) {
-        newOffsetY = offsetY - (rect.bottom() - height() + margin);
+    // The visible band is shorter than the item whenever LG's keyboard is over part of it.
+    // Revealing into the whole item would put the focused row exactly where the panel is,
+    // which is the bug automaticallyAdjustKeyboardInsets exists to prevent - and it is the
+    // path that matters most, because the row that raises the keyboard is the row that
+    // needs to stay visible. Zero unless the app asked for it; see keyboardInsets().
+    const QMarginsF keyboard = keyboardInsets();
+    if (rect.top() < keyboard.top() + margin) {
+        newOffsetY = offsetY - rect.top() + keyboard.top() + margin;
+    } else if (rect.bottom() > height() - keyboard.bottom() - margin) {
+        newOffsetY = offsetY - (rect.bottom() - height() + keyboard.bottom() + margin);
     }
     if (rect.left() < margin) {
         newOffsetX = offsetX - rect.left() + margin;
@@ -610,6 +779,8 @@ bool WebOSScrollView::beginOrContinueDrag(const QPointF &scenePoint) {
         // The drag has begun when the grab is taken, which is also the moment the child
         // below stops being the one the gesture belongs to.
         emitScrollBeginDrag();
+        // keyboardDismissMode, at the one moment it means anything: the drag has begun.
+        dismissKeyboardForDrag();
     }
     // The drag is measured on the glass and spent in the content, and a mirror anywhere
     // between the two reverses that axis - so an inverted list, which is a mirror with a
@@ -645,6 +816,62 @@ bool WebOSScrollView::beginOrContinueDrag(const QPointF &scenePoint) {
         sinceDragSample_.restart();
     }
     return true;
+}
+
+// keyboardDismissMode, and what it can honestly mean here.
+//
+// THE TRIGGER EXISTS ON THIS PLATFORM, which is the thing worth saying first, because "a
+// television has no drag" is the obvious reason to think this prop is meaningless and it is
+// not true of this class. A television has a pointer - LG's Magic Remote - and a
+// development desktop has a mouse; the drag those produce is the one the whole first half
+// of this file implements, and `on-drag` names exactly the moment above where it begins.
+//
+// THE ACTION IS BLURRING THE FIELD, because on this platform that is the only thing that
+// lowers LG's panel - FocusManager.cpp says so where it lowers it during an unmount, and
+// Keyboard.dismiss() reaches the same place from JavaScript by blurring whatever
+// TextInputState believes is focused. That is not a workaround for the absence of a
+// hide-the-keyboard call; it is what dismissing means on iOS too, where dismissal is
+// resignFirstResponder and carries an onBlur with it. releaseFocus emits that onBlur, so an
+// app hears the same thing it would hear anywhere else.
+//
+// NOT DONE IN JAVASCRIPT, and it cannot be: ScrollView.js dismisses on drag from
+// _handleScrollBeginDrag only under `Platform.OS === 'android'` (ScrollView.js:1306-1311),
+// and this platform answers 'webos'. On iOS UIScrollView does it natively. So this is the
+// native half of a prop whose JavaScript half deliberately does nothing here.
+//
+// `interactive` is answered as `on-drag` rather than ignored or faked. Its extra promise is
+// that the panel FOLLOWS the finger and that dragging back up cancels the dismissal, and
+// that is not a thing this app can do: another process draws the panel, this one is told
+// where it is after it has moved (see ReactHost::watchKeyboard) and has no way to move it a
+// pixel at a time. Dismissing at the start of the drag is the half of `interactive` that
+// this platform can perform, and it is what Android does with the same prop.
+//
+// WHAT IS NOT KNOWN, stated because a reader deserves it: nobody has yet watched a pointer
+// drag reach this app while the panel is up. What IS measured is that the ARROWS do not -
+// they drive the panel, an arrow press highlights a key on the keyboard rather than moving
+// app focus - so if the pointer is captured the same way, this is dead code rather than
+// wrong code, and an app that sets the prop is no worse off than it was. The gate below is
+// what makes that safe: nothing happens unless a panel is actually up, so a drag can never
+// clear focus in an app that merely set the prop and never opened a keyboard.
+void WebOSScrollView::dismissKeyboardForDrag() {
+    if (keyboardDismissMode_ == ScrollViewKeyboardDismissMode::None) {
+        return;
+    }
+    // A panel that is not up cannot be dismissed, and this is the guard that keeps the
+    // whole behaviour from touching focus in every other case.
+    if (keyboardPanelRect().isEmpty()) {
+        return;
+    }
+    FocusManager *focus = FocusManager::active();
+    if (focus == nullptr) {
+        return;
+    }
+    // Whatever holds focus, not whatever is inside this list. The keyboard is one panel
+    // over the whole screen, the field that raised it may be in a sibling of this scroll
+    // view, and iOS dismisses the keyboard rather than the keyboard of this view - there is
+    // only the one. releaseFocus does nothing when that tag is not the focused one, so a
+    // stale tag cannot take focus away from somewhere else.
+    focus->releaseFocus(focus->focusedTag());
 }
 
 QPointF WebOSScrollView::dragVelocity() const {

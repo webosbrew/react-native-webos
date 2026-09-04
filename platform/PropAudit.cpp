@@ -431,7 +431,21 @@ void auditScrollViewProps(const char *component, const ScrollViewProps &props) {
     AUDIT(horizontal, Status::Handled);
 
     AUDIT(automaticallyAdjustContentInsets, Status::Missing);
-    AUDIT(automaticallyAdjustKeyboardInsets, Status::Missing);
+    // Unimplementable until #28, and only because of what #28 turned out to be: this port
+    // had no idea where LG's on-screen keyboard was, so a scroll view could not get out
+    // from under a panel whose rectangle nothing had ever read. It reaches C++ now
+    // (keyboardPanelRect(), platform/ReactHost.h) and WebOSScrollView acts on it - the
+    // covered part of the view's own rectangle becomes a content inset, which both widens
+    // the scrollable range and shortens the band a focused row is revealed into, and a
+    // panel that appears over an already focused row lifts it.
+    //
+    // Handled in the sense this enum means it, with two things named rather than left for
+    // someone to discover. The INVERTED case - the panel covering what the mirror puts at
+    // the item's top - is reasoned from mirrorParity() and has not been watched on a set;
+    // #28's device work was a form, not an inverted list. And the scroll INDICATOR is not
+    // inset with the content, deliberately: that is a different prop, the one immediately
+    // below, and it is still Missing.
+    AUDIT(automaticallyAdjustKeyboardInsets, Status::Handled);
     AUDIT(automaticallyAdjustsScrollIndicatorInsets, Status::Missing);
     AUDIT(centerContent, Status::Handled);
     AUDIT(contentInset, Status::Handled);
@@ -445,7 +459,22 @@ void auditScrollViewProps(const char *component, const ScrollViewProps &props) {
     AUDIT(disableIntervalMomentum, Status::Handled);
     AUDIT(indicatorStyle, Status::Handled);
     AUDIT(isInvertedVirtualizedList, Status::Missing);
-    AUDIT(keyboardDismissMode, Status::Missing);
+    // NOT NotApplicable, which is what it looks like from a distance: a television is all
+    // remote and no finger, so "dismiss the keyboard when the viewer drags" sounds like a
+    // prop about a gesture this platform does not have. It has one. LG's Magic Remote is a
+    // pointer, the desktop host has a mouse, and WebOSScrollView implements a real drag on
+    // both - so `on-drag` names a moment that exists here, and the renderer acts on it by
+    // blurring the focused field, which is the only thing that lowers LG's panel and is
+    // also what dismissal means on iOS. `interactive` is answered as `on-drag`, because the
+    // half of it that tracks the finger needs to move a panel another process draws.
+    //
+    // Handled in the same qualified sense as <TextInput>'s keyboard-facing props above -
+    // the renderer reads it and acts, and nobody has watched a set obey. The specific
+    // unknown is written out in WebOSScrollView::dismissKeyboardForDrag: while the panel is
+    // up the ARROWS drive it rather than the app (measured), and if the pointer is captured
+    // the same way then the trigger cannot be reached on a television and this is inert.
+    // Inert, not wrong - it does nothing at all unless a panel is actually up.
+    AUDIT(keyboardDismissMode, Status::Handled);
     AUDIT(maintainVisibleContentPosition, Status::Missing);
     AUDIT(pagingEnabled, Status::Handled);
     // Android-only in React Native's own view config, and this platform falls to the iOS
