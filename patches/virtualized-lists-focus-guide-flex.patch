@@ -1,0 +1,112 @@
+Give VirtualizedList's TV focus-guide wrapper the box the ScrollView would have had.
+
+Every flex-sized list on this platform laid out one pixel tall. `<FlatList style={{flex:
+1}}>` measured 406x1, `<SectionList>` and `<VirtualizedList>` the same, and a list with no
+style at all sized itself to its content and overflowed whatever was around it instead of
+fitting in it. Only an explicit height worked, which is the one form nobody writes for a
+screen whose size is not theirs to choose - and the reason nothing caught it is that this
+repository's own conformance example only ever mounted lists at 8x8.
+
+The cause is a wrapper that is not supposed to change layout and does. VirtualizedList wraps
+its scroll component in <TVFocusGuideView> when Platform.isTV - the guide is what traps the
+remote inside a list with more rows above or below - and js/Platform.webos.js answers true,
+because this is a television. TVFocusGuideView's own container style is
+
+    container: {minWidth: 1, minHeight: 1},
+
+with no flex of any kind, so the wrapper is content-sized. React Native's ScrollView asks
+for its height with flexGrow: 1 (Libraries/Components/ScrollView/ScrollView.js,
+baseVertical), and flexGrow claims free space in the PARENT - of which a content-sized
+parent has none. minHeight: 1 is then the whole answer, and the list is one pixel of a
+screen.
+
+Measured on the host, three lists differing only in style, each beside a bare ScrollView
+carrying the same style - the same component the list renders when it is not on a TV, so
+the right-hand column is what the left-hand one should have been:
+
+                       before          after       ScrollView beside it
+    height: 200        407x200         407x342     407x341
+    flex: 1            406x1           406x342     406x341
+    no style           407x600         407x342     407x341
+
+`height: 200` moving to 342 is the fix working rather than a second bug: a ScrollView grows
+past an explicit height when there is free space, because baseVertical's flexGrow: 1 makes
+its height a flex-basis rather than a cap, and the wrapper had been suppressing that. The
+list now measures what it measures on every platform that does not wrap it.
+
+THE STYLE MOVES RATHER THAN BEING COPIED, and that is the part worth reading before this is
+made simpler. Leaving scrollProps.style on the ScrollView as well as putting it on the
+wrapper writes every style that offsets or insets a box onto two nested nodes:
+style={{margin: 20}} then measured 220x120 at 40 px of inset where an unwrapped ScrollView
+measured 260x160 at 20, and borderWidth drew two borders. `inverted` is where it stops being
+cosmetic - scrollProps.style is [inversionStyle, props.style], so scaleY(-1) applied on the
+wrapper and again inside it and cancelled itself, and an inverted list rendered the right
+way up with its first row at the top. Confirmed by grabbing a frame: red, green, blue rows
+came out red-first from the top with the style on both nodes, and blue-first with it only on
+the wrapper. Giving the ScrollView `style: null` costs nothing, because ScrollView's own
+baseVertical is flexGrow: 1 / flexShrink: 1 and it fills the wrapper exactly.
+
+NOT FIXED IN TVFocusGuideView, though {minWidth: 1, minHeight: 1} is where the trouble comes
+from, because that default is right for the component's other use: an app-level focus guide
+is a box an app places and sizes itself, and one carrying an explicit height that suddenly
+also grew to fill its parent would be a worse bug than this one and in more places. The
+wrapper VirtualizedList creates is the only one that must be invisible to layout, so it is
+the only one told to be.
+
+WHO GETS THIS. scripts/patch-react-native.sh applies it, from `prepare`, which npm runs
+after an install in THIS repository - so the examples, the conformance suites and everything
+CI bundles are built against a patched copy, and examples/conformance/behaviour asserts the
+flex-sized case so that an upgrade that drops the patch is a red build rather than a blank
+screen. It is deliberately not applied inside a consumer's node_modules; see that script's
+header for why nothing here rewrites somebody else's dependencies behind their back. An app
+that hits this before the fork carries the fix can apply this same patch or give its lists an
+explicit height.
+
+Upstream is where this belongs in the end: the wrapper is react-native-tvos', not this
+platform's, and every target of that fork has it.
+
+diff --git a/Lists/VirtualizedList.js b/Lists/VirtualizedList.js
+index fba67f3..c9df892 100644
+--- a/Lists/VirtualizedList.js
++++ b/Lists/VirtualizedList.js
+@@ -1152,6 +1152,18 @@ class VirtualizedList extends StateSafePureComponent<
+         }}>
+         {Platform.isTV ? (
+           <TVFocusGuideView
++            // WITHOUT THIS, EVERY FLEX-SIZED LIST IS ONE PIXEL TALL. This wrapper exists to
++            // trap the remote inside the list and is not entitled to a box of its own, but
++            // by default it takes one: TVFocusGuideView's container style is {minWidth: 1,
++            // minHeight: 1} and carries no flex, so it is content-sized, and the
++            // ScrollView's flexGrow: 1 then has nothing to grow into. Measured on webos, a
++            // <FlatList style={{flex: 1}}> laid out 406x1 where a <ScrollView style={{flex:
++            // 1}}> beside it - the same component, no wrapper - laid out 406x682.
++            //
++            // The wrapper takes the list's style so that it occupies the box the ScrollView
++            // would have; the ScrollView below is given none, so that nothing is applied
++            // twice. See there.
++            style={[{flexGrow: 1, flexShrink: 1}, scrollProps.style]}
+             {...trapFocusHorizontal}
+             trapFocusUp={
+               !horizontalOrDefault(this.props.horizontal) &&
+@@ -1165,8 +1177,20 @@ class VirtualizedList extends StateSafePureComponent<
+                 this.props.renderScrollComponent ||
+                 this._defaultRenderScrollComponent
+               )(
++                // THE STYLE IS ON THE WRAPPER, AND MUST NOT BE HERE AS WELL. Leaving it on
++                // both applies every style that offsets or insets a box to two nested
++                // nodes: style={{margin: 20}} measured 40 px of inset and 220x120 where an
++                // unwrapped ScrollView measured 20 and 260x160, and borderWidth drew two
++                // borders. `inverted` is the case that turns it from wrong into broken -
++                // scrollProps.style is [inversionStyle, props.style], so the scaleY(-1) ran
++                // on the wrapper and again inside it, cancelling itself: an inverted list
++                // rendered the right way up, first row at the top.
++                //
++                // Nothing is lost by moving it. ScrollView's own baseVertical is flexGrow:
++                // 1, flexShrink: 1, so with no style of its own it fills the wrapper exactly
++                // - which is the box the list asked for.
+                 // $FlowExpectedError[incompatible-type] scrollProps is a superset of ScrollViewProps
+-                scrollProps,
++                {...scrollProps, style: null},
+               ) as ExactReactElement_DEPRECATED<any>,
+               {
+                 ref: this._captureScrollRef,

@@ -499,6 +499,7 @@ cmake/          react-native.cmake  where RN is, and its two helper modules
 compat/         webos_compat.h      sendmmsg, MADV_HUGEPAGE - glibc 2.12's gaps
                 glog_init.cpp       the Android-only target ReactCommon links anyway
 patches/        hermes-*.patch      fixes to Hermes itself, applied to a fresh checkout
+                virtualized-lists-* the fork's own JavaScript, applied into node_modules
 platform/       ReactHost           a React instance wired to a Qt window
                 WebOSView           one React view, as a QQuickItem
                 WebOSTextView       a <Text>, glyphs over that view
