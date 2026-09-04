@@ -36,9 +36,10 @@ docker run -d --name autobahn-fuzzingserver -p 9001:9001 \
     "$image" wstest -m fuzzingserver -s /config/fuzzingserver.json >/dev/null || exit 1
 sleep 5
 
-# The television cannot open a connection back to this machine when it is a WSL2 VM, so
-# the port is forwarded over a connection opened in the direction that does work. See
-# docs/PORTING.md.
+# The television cannot open a connection back to this machine when it is a WSL2 VM - the
+# VM sits behind a NAT the set has no route into - so the port is forwarded over a
+# connection opened in the direction that does work: the TV dials nothing, and -R carries
+# 9001 back down the ssh session this machine opened.
 echo "==> forwarding port 9001 to the TV"
 ssh -f -N -o StrictHostKeyChecking=no -o ExitOnForwardFailure=yes \
     -R 9001:127.0.0.1:9001 "root@$tv_host" || exit 1

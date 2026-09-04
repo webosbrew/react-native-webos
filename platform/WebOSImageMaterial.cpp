@@ -16,7 +16,13 @@ QSGMaterialType g_blendedType;
 // well, because it only ever sees the pixels it was asked to produce.
 // aLocal carries the position within the item. It cannot be read back off aVertex.xy,
 // because the batch renderer rewrites vertex positions into root coordinates whenever it
-// merges nodes into one draw call - see docs/PORTING.md.
+// merges nodes into one draw call. Reading aVertex.xy works for exactly as long as every
+// node is drawn on its own; the moment Qt merges several into one call it transforms their
+// vertices into root coordinates, the distance field is evaluated somewhere else entirely,
+// and the shape vanishes for every merged node while surviving on whichever one happened to
+// be batched alone - most of the screen empty and one view perfect, which is a confusing
+// thing to look at. Texture coordinates are passed through untouched, so the item-local
+// position travels as an attribute of its own.
 constexpr char kVertexShader[] = R"(
 attribute highp vec4 aVertex;
 attribute highp vec2 aTexCoord;

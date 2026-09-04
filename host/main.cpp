@@ -333,7 +333,12 @@ int main(int argc, char *argv[]) {
     // a warning can pass "did anything mount"; and it arrives as a SIBLING of the root
     // rather than inside it, because React Native flattens the views it marks collapsable,
     // so FocusManager reads it as content and --type can move the focus into a Dismiss
-    // button - see platform/FocusManager.cpp:291 and docs/PORTING.md:1192.
+    // button. Measured with `-p focusLog=1`: an ordinary app arrives with no container at
+    // all - `root children=13`, the app's own buttons and LogBox's strip all siblings of
+    // each other - and LogBox, being last, is genuinely last in reading order. The rule
+    // that saves a navigator here cannot save a flattened app: focus is contained only by a
+    // frontmost root child that covers the whole screen, and such an app has none. See
+    // platform/FocusManager.cpp:291.
     //
     // Hence `auto`, meaning suppressed under --grab and --smoke and drawn otherwise. That
     // is a default with a rule behind it rather than a preference: those two flags are the
@@ -361,11 +366,12 @@ int main(int argc, char *argv[]) {
     // stderr already has it - the console binding in platform/ReactHost.cpp prints every
     // console call as it happens and ExceptionsManager prints every error, which is where
     // a warning should be caught, in the output of the run that produced it. This is for
-    // the machine where that stream has no reader: SAM gives a native webOS app no console
-    // at all and its stderr does not reach /var/log/messages on at least some firmware
-    // (docs/PORTING.md:499), so on a television the line explaining a failure is written
-    // into a void. Appended rather than truncated, because the run worth reading is usually
-    // the one before the restart.
+    // the machine where that stream has no reader: SAM sends a native webOS app's stdout
+    // and stderr nowhere, and they do not reach /var/log/messages on at least some
+    // firmware, so an app that fails at startup fails silently - which is the whole reason
+    // app/main.cpp redirects both into a file under /tmp before anything else runs. On a
+    // television the line explaining a failure is otherwise written into a void. Appended rather than truncated, because the
+    // run worth reading is usually the one before the restart.
     const QCommandLineOption logFileOption("log-file",
                                            "Also write every console message, error and "
                                            "unhandled rejection here, with timestamps.",

@@ -14,7 +14,23 @@
  * is then sampled like any other, so a blurred image that is merely being re-rendered
  * costs exactly what an unblurred one costs.
  *
- * See docs/PORTING.md for what this replaced and why nine taps in one pass was not enough.
+ * WHAT THIS REPLACED, because the cheaper thing looks reasonable until it is driven. The
+ * first version was nine taps in a 3x3 binomial grid in a single pass, on the argument that
+ * a render target was more machinery than the effect was worth. Driving RNTester on the
+ * television settled it: at `blurRadius={5}` nine taps are fine, and from 10 upward they
+ * stop blurring and start GHOSTING - the taps are spaced by the radius, so at a large one
+ * they sample nine places far enough apart to read as nine copies of the image rather than
+ * as one smeared one, and RNTester's zigzag comes out as several zigzags. No weighting
+ * fixes an undersampled kernel. RNTester's Blur Radius row - 0, 5, 10, 15, 20, 25 side by
+ * side, which has to be smooth and monotonic with no repeated copies at any radius - is the
+ * check, and `--grab` on the host target gives the same ladder without a television.
+ *
+ * WHAT DOWNSAMPLING CANNOT REACH, so that nobody tunes the constants in the .cpp expecting
+ * it to. On a uh6100 at 1920x1080 there is a fixed ~34 ms per frame for merely RUNNING the
+ * pass, independent of how big the blur target is: a control rendering at 30 fps drops to
+ * 15 even at scale 16, where the target is 120x67, so the best a 1080p radius-8 blur can
+ * reach is ~83 ms a frame against that control's 33. Probably render-target switching on a
+ * tiled GPU, and it is #70.
  */
 #pragma once
 

@@ -1,6 +1,6 @@
 # The probes are the record of what has actually been run on a TV, kept building so the
-# claims stay true. Each one is small and prints what it proved. docs/PORTING.md has the
-# results and the dates.
+# claims stay true. Each one is small and prints what it proved - the probe IS the record,
+# which is why it keeps building rather than being written down somewhere that goes stale.
 #
 #   ares-push -d <tv> build/probes/p4-fabric-layout /media/developer/temp/p4/p4
 #   ../scripts/ship-libs.sh /media/developer/temp/p4     (locally, then push lib/)

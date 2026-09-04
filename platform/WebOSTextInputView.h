@@ -157,9 +157,13 @@ private:
     // How far the content is scrolled up, so that a caret past the bottom stays visible.
     qreal scrollOffset_{0};
     // Where the next character goes, as an index into text_. There is no selection a viewer
-    // can MAKE - see docs/PORTING.md for why a remote has no gesture for one - so this is a
-    // position rather than a range; the whole-field highlight selectTextOnFocus produces is
-    // the one exception, and it is a flag of its own rather than an anchor.
+    // can MAKE, because a remote has no gesture to spare for one - no shift to hold with an
+    // arrow, no drag over glyphs, no long-press convention for text on a television - and
+    // React Native's `selection` prop is not in the shared props either, being a platform
+    // command on iOS and Android, so nothing would arrive from JavaScript to render even if
+    // there were a way to show it. So this is a position rather than a range; the
+    // whole-field highlight selectTextOnFocus produces is the one exception, and it is a
+    // flag of its own rather than an anchor.
     int caret_{0};
     // readOnly and editable are two spellings of the same thing; either one being false
     // means the viewer cannot type.

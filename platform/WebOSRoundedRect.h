@@ -6,8 +6,16 @@
  * pixel or a border drawn by one material will not line up with content masked by another.
  * So the GLSL lives here once rather than being copied per material.
  *
- * The television has no stencil buffer, so this is also the only shape-clipping mechanism
- * available at all. See docs/PORTING.md.
+ * The television has no stencil buffer - Qt prints "stencil buffer support missing" at
+ * startup - so this is also the only shape-clipping mechanism available at all.
+ * QQuickItem::setClip takes no shape, and a non-rectangular clip in Qt 5.12 is a stencil
+ * clip, which on this hardware crashes inside QSGBatchRenderer::Renderer::updateStencilClip
+ * whenever the clipped item is also rotated. So a clip here is a mask in the fragment
+ * shader instead: a material multiplies its
+ * PREMULTIPLIED result by this shape's coverage, which cuts colour and alpha together so a
+ * masked edge fades out rather than darkening towards black. Qt's own clip is still used
+ * where it is both correct and cheap - square corners and no rotation, where it is an
+ * axis-aligned scissor rectangle and costs nothing.
  */
 #pragma once
 

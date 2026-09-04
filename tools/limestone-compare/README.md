@@ -54,10 +54,11 @@ Spinner   72 x 72            72 x 72            w +0  h +0
 Input     306 x 68           600 x 68           w -294  h +0
 ```
 
-That table is the one this rig last produced. The Input difference is deliberate and is
-explained in `docs/PORTING.md` under Open decisions: ours is content-driven with a floor of
-ten characters, Limestone's is a fixed 600, and a 600px minimum would fight every flex
-layout an app writes.
+That table is the one this rig last produced. The Input difference is deliberate: ours is
+content-driven with a floor of ten characters of its own font, Limestone's is a fixed 600,
+and a 600px minimum would fight every flex layout an app writes - a React Native input takes
+its width from the layout around it. That is where it stands rather than a decision taken:
+the leaning is to keep ours, and the question is still open.
 
 ## Things worth knowing before trusting a number
 

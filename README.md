@@ -12,8 +12,9 @@ on a 2016 UH6100 on webOS 3.4.0, which is what the compatibility work below is f
 flatter it but `@react-native/new-app-screen` - what `react-native init` generates -
 rendering unmodified, images and scrolling included, navigable by remote. What exists is
 `<View>`, `<Text>`, `<Image>`, `<ScrollView>`, focus and press. What does not: images, scrolling, real focus handling,
-and every native module beyond the C++ defaults. [docs/PORTING.md](docs/PORTING.md) is the
-honest ledger of which is which.
+and every native module beyond the C++ defaults. Which is which is tracked as
+[issues](https://github.com/webosbrew/react-native-webos/issues), where a gap can be closed
+when it is closed rather than going stale in a document.
 
 ## What is proven
 
@@ -42,7 +43,7 @@ honest ledger of which is which.
 | `console` | in the TV's log, where a failure can be read |
 | Measured, not assumed | 228 ms to first frame, 60 fps, 34 MB |
 | `<Video>` | decoded onto the hardware plane, positioned by layout |
-| React Native's own C++ tests | 146 of them, run on the TV - see docs/PORTING.md |
+| React Native's own C++ tests | 146 of them, run on the TV - see `tests/` |
 | **A second television** | webOS 3.4.0, five years older: renders, animates, takes the remote |
 
 ```jsx
@@ -429,8 +430,10 @@ webOS 1 runs a Qt built with `qreal=float` and everything since runs `qreal=doub
 changes the size of `QRectF`, `QPointF` and `QSizeF`. That is an ABI rather than an API, so
 one compilation cannot serve both: the compat runtime carries the Qt-facing layer twice,
 sealed so neither copy can see the other's symbols, and picks at startup by asking the
-installed libQt5Quick which it is. `docs/PORTING.md` has it under "One binary for both
-ABIs".
+installed libQt5Quick which it is. `app/compat.cpp` is that decision, and its header
+comment is the long version: the probe reads `QQuickItem::setX`'s mangled name, where `d` is
+double and `f` is float, because that is the fact itself rather than a guess from `qVersion()`
+about how each vendor configured each build.
 
 `<Video>` is the price, and not a choice. An executable has one `DT_NEEDED` list, it is
 resolved before the program starts, and webOS 1 ships no `libQt5Multimedia` - so a binary
@@ -506,7 +509,6 @@ platform/       ReactHost           a React instance wired to a Qt window
 probes/         the record of what has run on a TV, kept building so it stays true
 tests/          React Native's own gtest suites, wired up for this target
 scripts/        fetch-third-party, build-hermes, ship-libs, run-tests-on-tv
-docs/           PORTING.md - findings, measurements, and what is still unknown
 ```
 
 ## Where it is going
@@ -518,7 +520,8 @@ Quick compositor - so the renderer costs nothing to ship, while Skia would have 
 to a package that is 4.6 MB today.
 
 Video decodes onto the hardware plane, positioned by React layout. What is left is
-written down in docs/PORTING.md, honestly and in order of what it would buy.
+[filed](https://github.com/webosbrew/react-native-webos/issues), each with what it would buy
+and what it would cost.
 
 ## What this is not
 
@@ -529,8 +532,8 @@ routes to a native container this platform does not have, and
 `react-native-safe-area-context`, whose insets on a television are genuinely zero. Both are
 in `js/`, and both say why.
 
-See [docs/PORTING.md](docs/PORTING.md) for what is measured, what is shimmed, and what is
-still open.
+What is measured and what is shimmed is said in the code that does it; what is still open
+is an [issue](https://github.com/webosbrew/react-native-webos/issues).
 
 ## Releasing
 

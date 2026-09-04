@@ -5,10 +5,18 @@
  * part has always been the "what is behind it": a blend mode needs the destination pixel,
  * and a fragment shader cannot ordinarily read the framebuffer it is writing to. The usual
  * answer is to render the subtree to its own texture and blend that - which needs QSGLayer,
- * private Qt API this port does not use.
+ * private Qt API this port does not use: the firmware does export it, but private symbols
+ * are not ABI-stable across the Qt versions televisions ship, and compiling against public
+ * API alone is the whole reason one binary runs on all of them. The other route that looks
+ * open, fixed-function blending, covers six of the seventeen modes on paper and none of
+ * them in practice - QSGMaterial::Flag has exactly one blending control, `Blending`, on or
+ * off, with no public way to ask for an equation.
  *
- * The television made that unnecessary. Asking the up7560 what its GL can do (RN_WEBOS_GL=1,
- * see CrashHandler.cpp) turned up KHR_blend_equation_advanced with its coherent variant:
+ * The television made that unnecessary. Asking the up7560 what its GL can do (RN_WEBOS_GL=1
+ * or -p glLog=1, see CrashHandler.cpp) answered ARM / Mali-G52 / OpenGL ES 3.2, with
+ * GL_EXT_shader_framebuffer_fetch NO but GL_ARM_shader_framebuffer_fetch yes - and above
+ * that line, better than either of them, KHR_blend_equation_advanced with its coherent
+ * variant, which is what means overlapping draws need no barrier between them:
  * the Photoshop blend set as BLEND EQUATIONS, evaluated by the blending hardware after the
  * shader has run. Fifteen of the seventeen modes are one glBlendEquation call. `normal` is
  * what everything already does, and `plus-lighter` is glBlendFunc(GL_ONE, GL_ONE). Nothing
@@ -24,7 +32,9 @@
  * it switches to another one, and once at the end of the pass. Setting the equation in
  * updateState() and putting it back in deactivate() brackets exactly the draws that wanted
  * it. Materials also have to compare unequal across modes so the renderer does not merge a
- * multiply batch into a normal one; see each material's compare().
+ * multiply batch into a normal one; see each material's compare(). The test that says the
+ * bracketing holds is the last row of the blend example: a white bar and an unblended
+ * orange square drawn AFTER every blended swatch, which have to come out white and orange.
  *
  * WHAT THIS IS NOT. CSS blends an element as a GROUP: the subtree is composited to a layer
  * and the layer is blended once. Blending each draw against the framebuffer as it goes is
@@ -33,7 +43,9 @@
  * that exactly right needs the render target this port cannot have, and the approximation is
  * the one every non-layered renderer makes. `isolation` follows from the same limit: it can
  * stop a mode being inherited, which is the half that shows, and cannot give the subtree a
- * backdrop of its own.
+ * backdrop of its own. Text is the other exception: it is drawn with Qt's own text
+ * material, which knows nothing about any of this, so a blend mode does not reach a <Text>
+ * inside the blended subtree.
  */
 #pragma once
 
@@ -89,7 +101,7 @@ bool blendModeIsAdvanced(BlendMode mode);
 std::string es310VertexShader(const char *essl100);
 std::string es310FragmentShader(const std::string &essl100);
 
-// For the log and for docs/PORTING.md.
+// The CSS spelling of a mode, for the log.
 const char *blendModeName(BlendMode mode);
 
 }  // namespace facebook::react::webos

@@ -259,9 +259,21 @@ else ()
 endif ()
 
 # And the compat variant, which is two of them: the same sources compiled against each Qt
-# ABI, sealed apart, and linked into one binary that picks at startup. Both go without
-# <Video> - see _rn_webos_video above. cmake/seal.cmake does the sealing and
-# docs/PORTING.md has the whole story under "One binary for both ABIs".
+# ABI, sealed apart by cmake/seal.cmake, and linked into one binary that picks at startup.
+# Both go without <Video> - see _rn_webos_video above.
+#
+# One binary can carry both halves because of lazy binding: the half that does not run
+# leaves its Qt calls unresolved, and the loader only minds an undefined function when
+# something calls it. The shipped binary relies on this already - both
+# _ZN10QQuickItem4setXEf and _ZN10QQuickItem4setXEd are present, each as an R_ARM_JUMP_SLOT
+# through the PLT. What is NOT lazy is data, and any function whose address is taken, which
+# is why a signal connected by pointer-to-member has to resolve at load whichever half runs.
+#
+# Still two products and not one option choosing a winner, because an app cannot be given
+# both properties at once and should not have the trade decided by a default it never read:
+# build/runtime/ runs on webOS 2.2.3 and up and has <Video> (rn-app 4,269,140 bytes),
+# build/runtime-compat/ runs on webOS 1 and up and does not (5,012,748). The choice is made
+# by which directory scripts/package-webos.js is pointed at; it takes either.
 if (RN_WEBOS_COMPAT)
     rn_webos_add_qt_layer(react_webos_qt_compat qt5-abi-floor ON)
     rn_webos_add_qt_layer(react_webos_qt_compat_old qt5-abi-second ON)

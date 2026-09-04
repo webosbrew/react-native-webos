@@ -9,7 +9,6 @@
  * This is Limestone's Button instead, whose whole specification turns out to be ordinary
  * React Native styles - height, padding, radius, border, font size and two colour pairs -
  * which is the interesting part. Nothing about it needs a shadow node or custom drawing.
- * See docs/PORTING.md on what a Limestone component actually costs to port.
  *
  * All values are Limestone's UHD pixels halved for the 1080p this port renders at:
  * height 132, min-width-default 840, h-padding --primitive-spacing-60, border-width 6,
