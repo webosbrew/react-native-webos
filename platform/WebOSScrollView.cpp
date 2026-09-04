@@ -4,6 +4,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <optional>
 
 #include <react/renderer/components/scrollview/ScrollViewEventEmitter.h>
 
@@ -48,6 +49,10 @@ WebOSScrollView::WebOSScrollView(QQuickItem *parent)
             emitter->onMomentumScrollEnd(currentScrollEvent());
         }
     });
+
+    // The wheel's own end-of-gesture. See wheelEvent for why there has to be one.
+    wheelSettle_.setSingleShot(true);
+    connect(&wheelSettle_, &QTimer::timeout, this, [this] { settleAfterWheel(); });
 
     // Driving opacity from an animation rather than a timer step keeps the fade smooth
     // without this class owning a clock.
@@ -719,6 +724,28 @@ constexpr int kVelocityStaleMs = 100;
 // flick at the end of a slow drag is reported as a flick.
 constexpr qreal kVelocitySmoothing = 0.7;
 
+// Below this speed a release is a stop and not a flick, in points per millisecond. A
+// hundred points a second is a list still visibly moving as the finger leaves, and a
+// tenth of the speed of a deliberate throw. The threshold has to exist for the same reason
+// the staleness window above does: a drag that is brought to rest before it is released
+// leaves a small figure in the smoothed velocity, and coasting on that would slide the
+// content onwards after the viewer had already stopped it - which is the one thing
+// momentum must never do.
+constexpr qreal kFlickMinVelocity = 0.1;
+// The longest a coast may last. Left to itself the decay runs about a second and a half at
+// decelerationRate `normal` before the last points of it are spent - right for a phone in
+// the hand, and long enough on a television to read as the list ignoring a viewer who is
+// holding a remote and already reaching for the next press.
+constexpr int kFlickMaxDurationMs = 900;
+// How much of the projected distance the animation is actually asked to cover. The tail of
+// an exponential is arbitrarily long and worth arbitrarily little; giving up the last
+// twentieth of it costs a few points of travel and saves a third of the time.
+constexpr qreal kFlickSpentFraction = 0.95;
+// A range narrower than this is not a range, and a distance shorter than it is not a
+// movement. Half a point is below anything a viewer can see and above the arithmetic
+// noise in a contentSize() measured by walking children.
+constexpr qreal kScrollableEpsilon = 0.5;
+
 QPointF WebOSScrollView::scrollBy(const QPointF &delta) {
     const QPointF before(content_->x(), content_->y());
     const qreal newX = std::clamp(before.x() + delta.x(), minOffsetX(), maxOffsetX());
@@ -769,6 +796,14 @@ bool WebOSScrollView::beginOrContinueDrag(const QPointF &scenePoint) {
         dragVelocity_ = QPointF();
         dragMovedSinceSample_ = QPointF();
         sinceDragSample_.start();
+        // A hand on a moving list stops it, and this is the path that catches the hand:
+        // mousePressEvent only runs when the press landed on the scroll view itself, while
+        // a press on a ROW arrives here through offerDrag and never touches it. Harmless
+        // while the only thing to interrupt was a snap - those are over in a fifth of a
+        // second - and not harmless now that a flick can still be coasting when the viewer
+        // grabs it, which is precisely when they mean to stop it.
+        settle_.stop();
+        wheelSettle_.stop();
         // Taking the grab is what tells the child its touch is over: Qt sends it
         // mouseUngrabEvent, and WebOSView turns that into a touchCancel, so React stops
         // treating the press as live rather than firing it when the finger lifts.
@@ -884,6 +919,63 @@ QPointF WebOSScrollView::dragVelocity() const {
     return dragVelocity_;
 }
 
+// HOW FAR A RELEASE CARRIES THE CONTENT, from the velocity the drag was already measuring.
+//
+// decelerationRate is a RETENTION factor: the fraction of its speed the content keeps from
+// one millisecond to the next - React Native's `normal` is 0.998 and its `fast` is 0.99,
+// and the nearer to one, the further a flick travels. The distance is then the sum of a
+// geometric series of those steps, v * r / (1 - r), which is the whole of the coast rather
+// than an approximation of it: it is the same projection UIScrollView's deceleration is
+// described by, and it is why this class can compute where a flick ends without
+// integrating a single frame of it.
+//
+// Nothing is measured here that was not measured already. The velocity is the one
+// beginOrContinueDrag has been accumulating on the content all along and the one
+// onScrollEndDrag reports to JavaScript, so what an app is told the flick will do and what
+// the flick does are the same arithmetic on the same number.
+QPointF WebOSScrollView::flickProjection() const {
+    const QPointF velocity = dragVelocity();
+    if (std::hypot(velocity.x(), velocity.y()) < kFlickMinVelocity) {
+        return {};
+    }
+    // Held just short of one, because the series does not converge there and an app may
+    // write any number it likes into the prop. The stored value is left alone: what needs
+    // fixing is this arithmetic, not what the app asked for.
+    const qreal rate = std::clamp(decelerationRate_, qreal(0), qreal(0.9995));
+    const qreal reach = rate / (1 - rate);
+    // Back into content POSITION, which is the negative of the offset dragVelocity speaks
+    // in - the same negation currentScrollEvent makes, for the same reason.
+    return QPointF(-velocity.x() * reach, -velocity.y() * reach);
+}
+
+// How long a coast should take, out of the same decay that decided how far it goes.
+//
+// The projection above is the whole of an exponential: what the content would cover if it
+// were left to slow down forever. A settle that gets only part of that distance - because
+// an end of the content is in the way, or because a snap point nearer than the projection
+// won - is the FIRST part of that same curve, and the honest duration is the time the
+// decay takes to spend that fraction of itself. A retention of r leaves r^t of the speed
+// after t milliseconds, so the fraction f is spent at t = ln(1 - f) / ln(r), which is what
+// this solves. A flick with nowhere to go therefore stops quickly instead of crawling for
+// a second, and that falls out of the arithmetic rather than being a special case.
+//
+// OutCubic then draws it, and OutCubic is not an exponential. Over one gesture it is close
+// enough - both leave fast and arrive flat - and the alternative is a per-frame integrator,
+// which is the thing this class deliberately does not have.
+int WebOSScrollView::flickDuration(qreal asked, qreal travelled) const {
+    const qreal rate = std::clamp(decelerationRate_, qreal(0), qreal(0.9995));
+    // No flick in the release at all, so whatever a plain settle would take.
+    if (asked < kScrollableEpsilon || rate <= 0) {
+        return -1;
+    }
+    const qreal spent = std::clamp(travelled / asked, qreal(0), kFlickSpentFraction);
+    const qreal ms = std::log(1 - spent) / std::log(rate);
+    // The floor is animateTo's own: below it a movement reads as a jump however it was
+    // arrived at.
+    return static_cast<int>(
+            std::clamp(ms, qreal(120), static_cast<qreal>(kFlickMaxDurationMs)));
+}
+
 void WebOSScrollView::emitScrollBeginDrag() const {
     if (auto emitter =
                 std::dynamic_pointer_cast<const ScrollViewEventEmitter>(eventEmitter())) {
@@ -900,10 +992,12 @@ void WebOSScrollView::emitScrollEndDrag(const QPointF &settleTo) const {
     // because the two extra fields are what an app uses to get ahead of the fling: where it
     // is about to stop, and how fast it is going there.
     ScrollEndDragEvent event{currentScrollEvent()};
-    // Where the release is about to settle - the snap point, when something asked for one,
-    // and where it already is when nothing did. This platform knows it exactly, because it
-    // is not simulating friction: settleTarget() has already decided, and animateTo is
-    // about to be told the same number.
+    // Where the release is about to settle - the end of the coast, rounded to a snap point
+    // when something asked for one. This platform knows it exactly rather than predicting
+    // it, because it does not integrate the deceleration frame by frame: the whole
+    // projection is arithmetic that has already been done by the time this is emitted, and
+    // animateTo is about to be told the same number. An app that repositions a header on
+    // targetContentOffset is therefore looking at where the list really will stop.
     event.targetContentOffset = {static_cast<Float>(-settleTo.x()),
                                  static_cast<Float>(-settleTo.y())};
     const QPointF velocity = dragVelocity();
@@ -911,16 +1005,48 @@ void WebOSScrollView::emitScrollEndDrag(const QPointF &settleTo) const {
     emitter->onScrollEndDrag(event);
 }
 
-// Where a scroll should come to rest.
+// Where a scroll should come to rest, given where it is already heading.
 //
 // Three ways to ask, in React Native's own order of precedence: an explicit list of
 // offsets, a repeating interval, or a page the size of the viewport. All three are
 // expressed as content offsets, so the arithmetic is the same once the candidate list
 // exists - and all three respect snapToStart and snapToEnd, which decide whether the ends
 // of the content are themselves valid resting places.
-QPointF WebOSScrollView::settleTarget() const {
+//
+// WHICH OF THOSE PLACES A FLICK CHOOSES is where the snap rule and the coast meet, and
+// there are two ways to get it wrong that fail in opposite directions. Settling to the
+// point nearest where the finger LEFT ignores the flick: every throw, however hard, is
+// worth at most half a page, and the carousel will not advance. Stopping where the
+// projection lands ignores the snap: `pagingEnabled` means nothing the moment there is any
+// speed in the gesture.
+//
+// So the projection chooses and the snap rounds. The candidate nearest to where the coast
+// was HEADING wins, rather than the one nearest to where it began - one rule, which
+// degenerates correctly: a release with no speed in it projects nowhere, `projected` is
+// where the content already is, and the answer is the nearest point to where the finger
+// left. That is exactly what this did before there was any momentum, and it is also what
+// the wheel asks for when it stops turning.
+//
+// With one guard over the top: a flick may not settle BEHIND where it was released.
+// Without it, a gentle flick forwards from a position just past a snap point rounds back
+// to the point it has already left, and the content visibly moves against the gesture -
+// which no viewer forgives. Candidates on the wrong side of the release are dropped, and
+// if that leaves none - a flick towards an end that has already been reached - the filter
+// is lifted rather than the flick being refused.
+//
+// disableIntervalMomentum HAS something to disable now, where before it had nothing.
+// React Native's meaning is that the scroll stops at the next snap point in relation to
+// the position at release, however fast the gesture was: one page per flick, which is what
+// a paged form or a step-by-step wizard wants. It is expressed here by moving the point
+// being matched back to the release position while leaving the direction filter in place,
+// so the answer becomes the first candidate PAST the finger instead of the one the coast
+// was heading for. With no speed in the gesture there is no direction and the prop has
+// nothing to say, which is the case its old note in endDrag described.
+QPointF WebOSScrollView::settleTarget(const QPointF &projected) const {
     const bool horizontal = contentSize().width() > width();
     const qreal current = horizontal ? -content_->x() : -content_->y();
+    // Where the coast is going, in the same offset units the candidates are in.
+    const qreal aim = horizontal ? -projected.x() : -projected.y();
     const qreal viewport = horizontal ? width() : height();
     const qreal extent = horizontal ? contentSize().width() : contentSize().height();
     const qreal furthest = std::max<qreal>(0, extent - viewport);
@@ -943,42 +1069,76 @@ QPointF WebOSScrollView::settleTarget() const {
         const qreal step = snapToInterval_ > 0 ? snapToInterval_
                                                : (pagingEnabled_ ? viewport : 0);
         if (step <= 0) {
-            // Nothing asked for a resting place, so the resting place is where it is. The
-            // content POSITION, not the offset - animateTo takes a position, and returning
-            // the negated offset here mirrored every unsnapped scroll about zero.
-            return QPointF(content_->x(), content_->y());
+            // Nothing asked for a resting place, so the resting place is wherever the
+            // scroll was going anyway - which is where it already is when nothing was
+            // projected, and the end of the coast when something was. The content
+            // POSITION, not the offset: animateTo takes a position, and returning the
+            // negated offset here mirrored every unsnapped scroll about zero.
+            return projected;
         }
         for (qreal at = 0; at <= furthest + step; at += step) {
             candidates.push_back(at - bias);
         }
     }
     if (candidates.empty()) {
-        return QPointF(content_->x(), content_->y());
+        return projected;
     }
+
+    // Which way the coast is going, and whether it is going anywhere at all. Below the
+    // epsilon there is no flick to respect and this behaves as it always did.
+    const qreal travel = aim - current;
+    const int direction = travel > kScrollableEpsilon    ? 1
+                          : travel < -kScrollableEpsilon ? -1
+                                                         : 0;
+    const qreal reference = (direction != 0 && disableIntervalMomentum_) ? current : aim;
 
     // snapToStart/snapToEnd false means the very beginning or the very end is not somewhere
     // the scroll may settle - the content keeps going past it to the next real snap point.
-    qreal best = candidates.front();
-    qreal bestDistance = std::numeric_limits<qreal>::max();
-    for (qreal candidate : candidates) {
-        const qreal clamped = std::clamp(candidate, qreal(0), furthest);
-        if (!snapToStart_ && qFuzzyIsNull(clamped)) {
-            continue;
+    auto nearest = [&](bool forwardOnly) -> std::optional<qreal> {
+        std::optional<qreal> best;
+        qreal bestDistance = std::numeric_limits<qreal>::max();
+        for (qreal candidate : candidates) {
+            const qreal clamped = std::clamp(candidate, qreal(0), furthest);
+            if (!snapToStart_ && qFuzzyIsNull(clamped)) {
+                continue;
+            }
+            if (!snapToEnd_ && qFuzzyCompare(clamped + 1, furthest + 1)) {
+                continue;
+            }
+            // The guard: not behind the release, and not the point the release is already
+            // standing on - a flick out of a snap point has to reach the next one.
+            if (forwardOnly && direction > 0 && clamped <= current + kScrollableEpsilon) {
+                continue;
+            }
+            if (forwardOnly && direction < 0 && clamped >= current - kScrollableEpsilon) {
+                continue;
+            }
+            const qreal distance = std::abs(clamped - reference);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = clamped;
+            }
         }
-        if (!snapToEnd_ && qFuzzyCompare(clamped + 1, furthest + 1)) {
-            continue;
-        }
-        const qreal distance = std::abs(clamped - current);
-        if (distance < bestDistance) {
-            bestDistance = distance;
-            best = clamped;
-        }
+        return best;
+    };
+
+    std::optional<qreal> best = nearest(direction != 0);
+    if (!best) {
+        best = nearest(false);
     }
-    best = std::clamp(best, qreal(0), furthest);
-    return horizontal ? QPointF(-best, content_->y()) : QPointF(content_->x(), -best);
+    if (!best) {
+        // Every candidate was refused, which snapToStart and snapToEnd can between them
+        // do to a content short enough to have only the two. Nothing to round to, so the
+        // projection stands.
+        return projected;
+    }
+    // The other axis keeps whatever the caller projected for it. Only one axis is ever
+    // snapped - the one the content is long in - and zeroing the other one's coast because
+    // this one had a resting place would stop a diagonal flick dead halfway.
+    return horizontal ? QPointF(-*best, projected.y()) : QPointF(projected.x(), -*best);
 }
 
-void WebOSScrollView::animateTo(const QPointF &offset) {
+void WebOSScrollView::animateTo(const QPointF &offset, int durationMs) {
     const QPointF from(content_->x(), content_->y());
     if ((offset - from).manhattanLength() < 0.5) {
         return;
@@ -987,8 +1147,17 @@ void WebOSScrollView::animateTo(const QPointF &offset) {
     // decelerationRate as React Native means it: 0.998 is "normal", 0.99 is "fast", and a
     // faster rate settles sooner. The mapping is chosen so that the two named values give
     // durations a viewer would recognise rather than being literally exponential.
-    const int duration = static_cast<int>(std::clamp(
-            120.0 + (decelerationRate_ - 0.99) * 30000.0, 120.0, 420.0));
+    //
+    // That is the duration of a SETTLE - a short movement onto a nearby resting place, and
+    // the only kind of movement this animator had when the mapping was written. A caller
+    // that already knows how long its own motion should take passes it in instead: a
+    // flick's distance is not a snap's distance, and the time it takes comes out of the
+    // decay that produced the distance. See flickDuration.
+    const int duration = durationMs > 0
+                                 ? durationMs
+                                 : static_cast<int>(std::clamp(
+                                           120.0 + (decelerationRate_ - 0.99) * 30000.0,
+                                           120.0, 420.0));
 
     auto emitter = std::dynamic_pointer_cast<const ScrollViewEventEmitter>(eventEmitter());
     if (emitter) {
@@ -1008,11 +1177,15 @@ void WebOSScrollView::endDrag() {
         dragging_ = false;
         ungrabMouse();
         emitScrollEvent(true);
-        // disableIntervalMomentum has nothing to disable here. It exists to stop momentum
-        // carrying a scroll past the snap point next to where the finger left; this settles
-        // to the NEAREST point by construction, so the behaviour it asks for is what
-        // already happens. Read, and satisfied rather than ignored.
-        const QPointF target = settleTarget();
+        // Where the release is going if nothing stops it, and then where it is allowed to
+        // stop. Clamped to the ends of the content between the two, because there is no
+        // bounce in this class: a coast that reaches the end of the list stops at the end
+        // of the list rather than passing it and being pulled back.
+        const QPointF from(content_->x(), content_->y());
+        const QPointF flick = flickProjection();
+        const QPointF projected(std::clamp(from.x() + flick.x(), minOffsetX(), maxOffsetX()),
+                                std::clamp(from.y() + flick.y(), minOffsetY(), maxOffsetY()));
+        const QPointF target = settleTarget(projected);
         // Before animateTo, which is what emits onMomentumScrollBegin. React Native's order
         // is beginDrag, scroll*, endDrag, momentumBegin, scroll*, momentumEnd, and an app
         // that resumes a carousel on endDrag and pauses it again on momentumBegin gets the
@@ -1023,7 +1196,14 @@ void WebOSScrollView::endDrag() {
         // is the whole value of these two events - an app that hid its header on beginDrag
         // and never hears an endDrag never shows it again.
         emitScrollEndDrag(target);
-        animateTo(target);
+        // The distance the decay was aiming for, and the distance it is actually going to
+        // get. `flick` is measured before the clamp and before the snap on purpose: it is
+        // what the decay asked for, and the ratio between the two is what says how much of
+        // the curve this movement is. A release with no flick in it hands over a zero,
+        // which is flickDuration's way of asking for the settle duration instead.
+        animateTo(target, flickDuration(std::hypot(flick.x(), flick.y()),
+                                        std::hypot(target.x() - from.x(),
+                                                   target.y() - from.y())));
         // Last, not first. ungrabMouse() above re-enters this function through
         // mouseUngrabEvent, and a sampler cleared on the way in would have made every
         // reported velocity zero - the gesture would be measured and then forgotten one
@@ -1043,6 +1223,7 @@ void WebOSScrollView::mousePressEvent(QMouseEvent *event) {
     // drag, which is every ordinary press.
     endDrag();
     settle_.stop();  // a new touch takes over from whatever the last one was settling into
+    wheelSettle_.stop();  // and from a wheel that had not yet finished coming to rest
     pressed_ = true;
     dragging_ = false;
     dragStartScenePoint_ = mapToScene(event->localPos());
@@ -1066,6 +1247,148 @@ void WebOSScrollView::mouseReleaseEvent(QMouseEvent *event) {
         return;
     }
     WebOSView::mouseReleaseEvent(event);
+}
+
+// WHAT ONE NOTCH OF THE WHEEL IS WORTH, in points of content.
+//
+// A mouse reports rotation rather than distance: angleDelta() is in eighths of a degree,
+// and a detented wheel steps fifteen degrees at a time - the 120 units QWheelEvent names
+// DefaultDeltasPerStep. Turning that into a distance is a platform's decision and nobody
+// else's, and this is a television's answer: two or three rows of an ordinary list, near
+// a ninth of a 1080-line screen, and about what a desktop browser gives a notch on a
+// display held at arm's length. Much less and a viewer three metres away turns a wheel
+// and sees nothing happen; much more and one flick of a finger throws a list end to end.
+constexpr qreal kWheelNotchPoints = 120;
+// How long after the last notch the wheel is considered to have stopped. A wheel has no
+// release, so this is what stands in for one; long enough that the gaps inside a real
+// turn of a finger do not read as the end of it, short enough that a paging carousel
+// lands on its page while the viewer is still looking at the movement they caused.
+constexpr int kWheelIdleMs = 120;
+
+// The wheel, which is the other thing both of this platform's pointers can do.
+//
+// WHAT THIS EMITS TO REACT, decided rather than copied from the drag: onScroll, from
+// scrollBy, and the momentum pair from the settle below when there is a settle - and
+// deliberately NOT onScrollBeginDrag or onScrollEndDrag. Those two mean "the viewer has
+// hold of it" and are what an app pauses a carousel or holds off a fetch on; a wheel is
+// not a hold, it is a series of discrete instructions with nothing continuous behind
+// them, and an app that hid its header for the duration of a drag would see it flicker
+// once per notch. iOS says the same thing by never sending the drag pair for a scroll
+// that had no finger in it.
+//
+// WHAT IT NEEDS ENABLED, because that question has a real answer and it is "nothing".
+// setAcceptedMouseButtons in WebOSView's constructor is about mouse BUTTONS, and hover is
+// deliberately not enabled at all (see the note there) - neither gates a wheel.
+// QQuickWindow delivers a wheel by walking the item tree under the cursor and sending it
+// to each item in paint order until one accepts, and the only things it asks of an item
+// on the way are that it be visible, enabled and contain the point. So `pointerEvents:
+// none`, which turns setEnabled off, correctly takes a view out of the walk, and nothing
+// else here had to be turned on.
+//
+// WHAT IS NOT KNOWN, and cannot be found out from here: whether LG's Qt platform plugin
+// turns the Magic Remote's scroll wheel into a QWheelEvent at all. The remote has one,
+// every Qt platform plugin that has a wheel to report reports it this way, and the
+// firmware exports the entry point it would arrive through - but nobody has watched one
+// reach an app on a set. On a development desktop this is exercised and works.
+void WebOSScrollView::wheelEvent(QWheelEvent *event) {
+    // scrollEnabled read exactly as offerDrag reads it: it is about what the VIEWER may do
+    // with the pointer, not about whether this thing scrolls - revealRect and scrollTo go
+    // on working. Ignored rather than swallowed, so a scrollable ancestor still gets it.
+    if (!scrollEnabled_) {
+        event->ignore();
+        return;
+    }
+
+    // BOTH KINDS OF WHEEL, because both exist and they do not report the same quantity.
+    // pixelDelta() is already a distance and is what a high-resolution device fills in - a
+    // trackpad, a free-spinning wheel, anything that can turn by less than a detent. It is
+    // empty on the notched kind, where the only honest reading is the angle turned
+    // through. Reading angleDelta unconditionally would quantise a trackpad into detents
+    // it does not have; reading pixelDelta unconditionally would leave an ordinary mouse
+    // at a standstill.
+    const QPoint pixels = event->pixelDelta();
+    QPointF delta = pixels.isNull()
+                            ? QPointF(event->angleDelta()) *
+                                      (kWheelNotchPoints /
+                                       static_cast<qreal>(QWheelEvent::DefaultDeltasPerStep))
+                            : QPointF(pixels);
+
+    // THE AXIS A WHEEL DRIVES IS NOT ALWAYS THE AXIS IT TURNED ON. Most pointers have one
+    // wheel and it turns vertically, and the row of posters that every television
+    // interface is built out of scrolls sideways - so the two would never meet, and a
+    // horizontal rail under the cursor would sit there unmoved. Every toolkit resolves it
+    // the same way: a vertical turn with nowhere to go, over something that does have
+    // somewhere to go sideways, goes sideways. Only when the event carried no horizontal
+    // component of its own, which would be the device saying something more specific than
+    // this guess is allowed to override.
+    const bool canScrollX = maxOffsetX() - minOffsetX() > kScrollableEpsilon;
+    const bool canScrollY = maxOffsetY() - minOffsetY() > kScrollableEpsilon;
+    if (canScrollX && !canScrollY && qFuzzyIsNull(delta.x())) {
+        delta = QPointF(delta.y(), 0);
+    }
+
+    // Through the same mirror the drag goes through, for the same reason: an inverted list
+    // is a scroll view inside a reflection, and "away from the viewer" means show me what
+    // is above whichever way the content item has been flipped. Qt's sign convention needs
+    // no other adjustment - a wheel turned away from the viewer is a positive delta and
+    // moves the content item down, which is the direction that reveals earlier content.
+    const QPointF parity = mirrorParity();
+    const QPointF moved = scrollBy(QPointF(delta.x() * parity.x(), delta.y() * parity.y()));
+    if (moved.isNull()) {
+        // Nothing left on this axis, so the turn belongs to whatever encloses this. Qt
+        // walks back out to the parent item when a wheel is ignored, which gets a nested
+        // list the same outcome WebOSView::mouseMoveEvent arranges by hand for a drag -
+        // the difference being that a wheel has no gesture to hand over, only an event, so
+        // Qt's own propagation is enough and no offerWheel is needed to go with offerDrag.
+        event->ignore();
+        return;
+    }
+
+    // A turn takes over from a settle that is still running, exactly as a press does.
+    // Stopped here rather than before scrollBy, so the notch is spent from where the
+    // animation had actually reached rather than from where it started. A settle stopped
+    // this way emits no `finished` and so leaves an onMomentumScrollBegin unanswered,
+    // which is the trade mouseUngrabEvent explains and makes deliberately for momentum.
+    settle_.stop();
+    // Every scroll here that is not a drag flashes the indicators - contentOffset,
+    // scrollTo, revealRect, the settle. A drag is the exception because the pointer IS the
+    // feedback; a wheel has no pointer travel behind it, so the bar is the only thing that
+    // tells a viewer the list moved rather than the screen.
+    showIndicators();
+    event->accept();
+    // And the end of the gesture, whenever that turns out to be. Restarted by every notch.
+    wheelSettle_.start(kWheelIdleMs);
+}
+
+// The wheel stopped turning, some milliseconds ago.
+//
+// A SETTLE AND NOT A FLING. The wheel does not hand its speed on to the content the way a
+// release does: a detent is a distance the viewer asked for, and asking for six of them
+// quickly is asking to go six notches, not to be thrown across the list. What a stop does
+// need is the SNAP - `pagingEnabled` on a carousel means it comes to rest on a page
+// however it was pushed, and a carousel that snaps under a finger and not under a wheel
+// is a carousel with two behaviours. So this settles where a release with no speed left
+// in it would settle, which is the nearest snap point, or nowhere at all when no snapping
+// was asked for: settleTarget returns the position it was given, and animateTo declines
+// to animate a distance under half a pixel. Nothing was asked for, nothing happens, and
+// no momentum event is emitted for a wheel over an ordinary list.
+void WebOSScrollView::settleAfterWheel() {
+    // A hand on the list outranks a wheel that has already stopped. endDrag will settle.
+    if (dragging_ || pressed_) {
+        return;
+    }
+    // So does anything that started an animation since the last notch. Every notch stops
+    // settle_, so a running animation here can only have been started afterwards - a
+    // reveal following the focus, or a scrollTo from the app - and that is a more recent
+    // instruction than a wheel that has already stopped turning.
+    if (settle_.state() == QAbstractAnimation::Running) {
+        return;
+    }
+    // Forced, for the reason emitScrollEvent's `force` exists: this is where the gesture
+    // ended, and a throttle that swallows the last event leaves JavaScript's idea of the
+    // offset at whatever number it happened to let through.
+    emitScrollEvent(true);
+    animateTo(settleTarget(QPointF(content_->x(), content_->y())));
 }
 
 // A drag that is interrupted rather than released.

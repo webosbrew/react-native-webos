@@ -30,6 +30,7 @@
 #include <QtCore/QFileInfo>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QInputMethodEvent>
+#include <QtGui/QWheelEvent>
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickWindow>
 
@@ -303,9 +304,26 @@ int main(int argc, char *argv[]) {
                                             "Milliseconds between the moves of a --drag.",
                                             "ms", QStringLiteral("0"));
 
+    // Turning the wheel, which no other flag can stand in for. A wheel is not a small drag:
+    // it arrives as QWheelEvent, it is delivered by a different path through QQuickWindow
+    // than a press is, and until WebOSScrollView overrode wheelEvent nothing in this port
+    // saw one at all. The deltas are Qt's own - eighths of a degree, 120 to a detent - so
+    // "one notch down" is 0,-120 and the flag reads the way the event does.
+    const QCommandLineOption wheelOption("wheel", "Turn the wheel at x,y by dx,dy in "
+                                                  "eighths of a degree (repeatable).",
+                                         "x,y,dx,dy");
+    // Notches spread out in time, for the same reason --drag-step exists: a wheel that
+    // stops turning is what triggers the settle, and a burst delivered inside one callback
+    // is a single turn however many notches are in it.
+    const QCommandLineOption wheelStepOption("wheel-step",
+                                             "Milliseconds between the notches of --wheel.",
+                                             "ms", QStringLiteral("0"));
+
     const QCommandLineOption clickOption("click", "Click at x,y (repeatable).", "x,y");
     parser.addOption(dragOption);
     parser.addOption(dragStepOption);
+    parser.addOption(wheelOption);
+    parser.addOption(wheelStepOption);
     const QCommandLineOption clickAfterOption("click-after", "Milliseconds to wait first.",
                                               "ms", QStringLiteral("1500"));
     parser.addOption(clickOption);
@@ -580,6 +598,38 @@ int main(int argc, char *argv[]) {
                                    send(QEvent::MouseButtonRelease, to, Qt::LeftButton,
                                         Qt::NoButton);
                                });
+                           });
+    }
+
+    if (parser.isSet(wheelOption)) {
+        const QStringList turns = parser.values(wheelOption);
+        const int stepMs = parser.value(wheelStepOption).toInt();
+        QTimer::singleShot(parser.value(clickAfterOption).toInt(), &window,
+                           [&window, turns, stepMs]() {
+                               int index = 0;
+                               for (const QString &spec : turns) {
+                                   const QStringList n = spec.split(QLatin1Char(','));
+                                   const QPointF at(n.value(0).toDouble(),
+                                                    n.value(1).toDouble());
+                                   const QPoint angle(n.value(2).toInt(), n.value(3).toInt());
+                                   auto send = [&window, at, angle]() {
+                                       // pixelDelta empty and angleDelta filled, which is
+                                       // what a notched wheel reports; a high-resolution
+                                       // device fills in both and the renderer prefers the
+                                       // pixels. NoScrollPhase is the ordinary mouse case -
+                                       // phases belong to trackpads.
+                                       QWheelEvent event(at, at, QPoint(), angle,
+                                                         Qt::NoButton, Qt::NoModifier,
+                                                         Qt::NoScrollPhase, false);
+                                       QCoreApplication::sendEvent(&window, &event);
+                                   };
+                                   if (stepMs <= 0) {
+                                       send();
+                                   } else {
+                                       QTimer::singleShot(stepMs * index, &window, send);
+                                   }
+                                   ++index;
+                               }
                            });
     }
 

@@ -460,12 +460,19 @@ void auditScrollViewProps(const char *component, const ScrollViewProps &props) {
     AUDIT(centerContent, Status::Handled);
     AUDIT(contentInset, Status::Handled);
     AUDIT(contentInsetAdjustmentBehavior, Status::Missing);
+    // Both halves of it: how FAR a release coasts, which is the retention factor read as
+    // React Native reads it - the sum of a decaying series, so 'normal' (0.998) travels
+    // five times as far as 'fast' (0.99) from the same speed - and how long the coast
+    // takes, which is that same decay solved for time. See WebOSScrollView::flickProjection.
     AUDIT(decelerationRate, Status::Handled);
     // The axis is fixed when the drag slop breaks and held until release, which is what
     // makes it a lock rather than a preference. See WebOSScrollView::beginOrContinueDrag.
     AUDIT(directionalLockEnabled, Status::Handled);
-    // Nothing to disable: it exists to stop momentum carrying a scroll past the snap point
-    // next to where the finger left, and this settles to the nearest point by construction.
+    // It has something to disable now. While a release only ever settled to the nearest
+    // snap point this prop asked for what already happened; a flick projects past that
+    // point, sometimes several of them, so "stop at the next one however hard the gesture
+    // was" is a real instruction and settleTarget carries it out by measuring from the
+    // release position rather than from the end of the coast.
     AUDIT(disableIntervalMomentum, Status::Handled);
     AUDIT(indicatorStyle, Status::Handled);
     AUDIT(isInvertedVirtualizedList, Status::Missing);

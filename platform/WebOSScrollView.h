@@ -3,19 +3,31 @@
  *
  * Scrolling is mainly a consequence of focus: the viewer moves the highlight and the
  * container scrolls only as far as it must to keep the focused thing on screen. Every TV
- * interface works this way, and it is why this class has no velocity and no bounce.
+ * interface works this way, and it is still what most of this file is about.
  *
- * It does now settle. `pagingEnabled` and the `snapTo*` props say that a scroll must come
- * to rest on a boundary rather than wherever the finger left it, and honouring that needs
- * motion after release - so there is an animator, used for exactly that and nothing else.
- * A drag still tracks the pointer one-to-one while it lasts; what changed is what happens
- * when it stops.
+ * It now has momentum, and it still has no bounce. A drag tracks the pointer one-to-one
+ * while it lasts; at release the velocity that drag was already measuring is projected
+ * forward through `decelerationRate` - React Native's own retention factor, 0.998 for
+ * `normal` and 0.99 for `fast` - and the content coasts to where that projection lands,
+ * clamped to the ends of the content. Clamped rather than overshot: an end that gives and
+ * springs back is a second behaviour with its own physics, and nothing here has one.
+ * `pagingEnabled` and the `snapTo*` props then round that projection to a boundary, so a
+ * flick chooses the page it is HEADING for rather than the one it left - see settleTarget,
+ * which is where the two rules meet. All of it runs through one QVariantAnimation: this
+ * class integrates nothing per frame, it computes where the coast ends and how long the
+ * same decay would take to get there, and hands both to a curve.
  *
- * It can also be dragged, because a television does have a pointer - LG's Magic Remote -
- * and a development desktop has a mouse. A drag only takes over once it has travelled far
+ * It can be dragged, because a television does have a pointer - LG's Magic Remote - and a
+ * development desktop has a mouse. A drag only takes over once it has travelled far
  * enough to be a drag rather than a press, and taking over grabs the mouse, which cancels
  * whatever touch the child underneath had begun. That is the same bargain a native scroll
  * container strikes on every other platform.
+ *
+ * It can be wheeled, because both of those pointers have a wheel on them as well. A notch
+ * moves the content directly rather than launching a flick - a detent is a distance the
+ * viewer asked for, not a throw - and what happens when the wheel stops turning is a
+ * settle, so a paging carousel comes to rest on a page whichever input pushed it there.
+ * See wheelEvent, which also says what is not known about the Magic Remote's wheel.
  *
  * It gets out of the way of the on-screen keyboard, which is `automaticallyAdjustKeyboardInsets`
  * and is the same problem <KeyboardAvoidingView> was given an answer to in #28: LG draws its
@@ -33,9 +45,11 @@
 #include "WebOSView.h"
 
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QTimer>
 
 #include <vector>
 #include <QtCore/QVariantAnimation>
+#include <QtGui/QWheelEvent>
 
 #include <react/renderer/components/scrollview/ScrollEvent.h>
 #include <react/renderer/components/scrollview/ScrollViewProps.h>
@@ -81,6 +95,10 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    // The wheel that both of this platform's pointers carry. Nothing had ever overridden
+    // this, so QQuickItem's own wheelEvent ignored it, it propagated up to the window and
+    // died there - a scroll view under the cursor did not move a pixel.
+    void wheelEvent(QWheelEvent *event) override;
     // A grab can be taken away as well as given up - by a modal opening over the list, by
     // the item being hidden, by the window losing the pointer. Qt says so here and nowhere
     // else, and a drag that ends this way must still report that it ended.
@@ -109,12 +127,28 @@ private:
     // in the direction the content offset grows. See the definition for why it is measured
     // over a window rather than from the last pair of points.
     QPointF dragVelocity() const;
-    // Where the content should come to rest, given where it is. Returns the current offset
-    // when nothing asks it to settle anywhere in particular.
-    QPointF settleTarget() const;
+    // How far the release velocity would carry the content if nothing stopped it, as a
+    // DELTA in content position - the same units scrollBy takes. Zero when the gesture
+    // ended too slowly to be a flick at all, which is what keeps a deliberate stop from
+    // creeping onwards after the finger has gone.
+    QPointF flickProjection() const;
+    // Where the content should come to rest, given that it is heading for `projected` -
+    // which is a content POSITION, already clamped to the scrollable range by the caller.
+    // Returns `projected` untouched when nothing asks it to settle anywhere in particular,
+    // so a caller with nothing to project (the wheel, a drag with no speed left in it)
+    // passes the current position and gets today's answer.
+    QPointF settleTarget(const QPointF &projected) const;
     // Animates to an offset, reporting it as momentum so that a list virtualising on
-    // onMomentumScrollEnd behaves the way it does on other platforms.
-    void animateTo(const QPointF &offset);
+    // onMomentumScrollEnd behaves the way it does on other platforms. A duration of -1
+    // means the one decelerationRate implies for a settle; a flick names its own, because
+    // the distance it covers is not the distance a snap covers.
+    void animateTo(const QPointF &offset, int durationMs = -1);
+    // How long a coast of `travelled` points should take when the decay was aiming for
+    // `asked`. See the definition: it is the same exponential, solved for time.
+    int flickDuration(qreal asked, qreal travelled) const;
+    // The wheel stopped turning. Settles onto a snap point if one was asked for, and
+    // delivers the last offset of the gesture whether or not it did.
+    void settleAfterWheel();
     // Moves the content by a delta, clamped to the scrollable range. Returns what it
     // actually moved by, so a drag that hits the end stops tracking the pointer.
     QPointF scrollBy(const QPointF &delta);
@@ -198,6 +232,10 @@ private:
     bool disableIntervalMomentum_{false};
     bool directionalLock_{false};
     QVariantAnimation settle_;
+    // A wheel has no release to settle on - it is a stream of steps with no end marked in
+    // it - so the end of one is a quiet moment rather than an event. Restarted by every
+    // notch; what it fires is settleAfterWheel().
+    QTimer wheelSettle_;
     QColor indicatorColor_{0, 0, 0, 128};
     // react-native-tvos' focus-scroll knobs. See applyProps for what the defaults mean.
     bool scrollAnimationEnabled_{true};
