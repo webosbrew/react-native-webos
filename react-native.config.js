@@ -2,7 +2,7 @@
 //
 // This is the half of an out-of-tree platform that React Native documents: it is what
 // makes Metro resolve `.webos.js` files and `--platform webos` mean something. The other
-// half - the C++ platform layer - is in cmake/ and platform/, and is documented in docs/.
+// half - the C++ platform layer - is in cmake/ and platform/, documented where it lives.
 //
 // RN 0.86 registers platforms as entries in a `platforms` map (see
 // node_modules/react-native/react-native.config.js, where android and ios are added the

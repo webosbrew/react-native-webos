@@ -88,7 +88,12 @@ ImageRequest requestFor(const ImageSource &source) {
     }
     request.method = QString::fromStdString(source.method);
     // Not QByteArray::fromStdString, which is Qt 5.4: the floor here is Qt 5.0 on webOS
-    // 4.4.2. See docs/PORTING.md on the symbol audit.
+    // 4.4.2. What catches a call like that is the webosbrew-ipk-verify target, which diffs
+    // every symbol the ipk imports against the firmware dumps - a Qt call newer than the
+    // floor compiles and links perfectly well here and fails only when an old set tries to
+    // bind it, so no build and no test on a modern panel finds one. Read its output
+    // unfiltered rather than grepping it for the call just added: it prints a heading per
+    // firmware, and grepping hides every other gap, which is how the list grew.
     request.body = QByteArray(source.body.data(), static_cast<int>(source.body.size()));
     return request;
 }

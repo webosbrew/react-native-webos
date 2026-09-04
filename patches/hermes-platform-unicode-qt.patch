@@ -52,8 +52,8 @@ fourteen dumps, and the file records why beside each one. The two that shaped th
 
   * QLocale::toUpper rather than QString::toUpper. Against the 5.15 headers QString::toUpper()
     is an inline call to QString::toUpper_helper, a static member introduced in Qt 5.5 that
-    webOS 2.2.3, 3.4.0 and 3.9.2 do not export - see docs/PORTING.md and the mapCase() note
-    in platform/TextSupport.cpp. QLocale::toUpper(const QString &) is an exported out-of-line
+    webOS 2.2.3, 3.4.0 and 3.9.2 do not export - see the mapCase() note in
+    platform/TextSupport.cpp. QLocale::toUpper(const QString &) is an exported out-of-line
     member on all fourteen, and unlike mapCase()'s per-character workaround it can change
     length, which String.prototype.toUpperCase requires: 'ß' must become 'SS'.
 
@@ -396,9 +396,9 @@ index 0000000..1d2c20e
 +///
 +/// NEVER QString::toUpper(). Against the 5.15 headers that is an inline call to
 +/// QString::toUpper_helper(const QString &), a static member introduced in Qt 5.5 that no
-+/// firmware here exports - webOS 2.2.3, 3.4.0 and 3.9.2 are the sets where it bites, and
-+/// docs/PORTING.md records the first time it did. platform/TextSupport.cpp's mapCase()
-+/// exists for exactly this reason and works around it per character with QChar::toUpper.
++/// firmware here exports - webOS 2.2.3, 3.4.0 and 3.9.2 are the sets where it bites.
++/// platform/TextSupport.cpp's mapCase() exists for exactly this reason, and works
++/// around it per character with QChar::toUpper.
 +///
 +/// This file does NOT use that workaround, and the difference is worth stating because the
 +/// two look like they should agree. mapCase() maps one QChar at a time, so a mapping that

@@ -21,8 +21,7 @@
     "qt5",
     "patches",
     "scripts",
-    "assets/icon.png",
-    "docs/PORTING.md"
+    "assets/icon.png"
   ],
   "scripts": {
     "prepare": "bash scripts/patch-react-native.sh",

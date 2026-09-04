@@ -7,12 +7,12 @@
  * in the output of the run that produced it, in front of whoever started it. This is the
  * second copy, for the one machine where that stream has no reader.
  *
- * That machine is the television. SAM gives a native app no console at all, and on at
- * least some firmware its stderr does not reach /var/log/messages either - see
- * docs/PORTING.md, "A native app has no console". The [js error] line explaining why an
- * app went black is written, correctly, into nothing. A file the app opens itself is the
- * only sink that survives that, and it is the reason this exists at all; on a desktop it
- * is a convenience, and rn-host leaves it off unless --log-file asks.
+ * That machine is the television. SAM sends a native app's stdout and stderr nowhere at
+ * all, and on at least some firmware they do not reach /var/log/messages either, so an app
+ * that fails at startup fails silently. The [js error] line explaining why an app went
+ * black is written, correctly, into nothing. A file the app opens itself is the only sink
+ * that survives that, and it is the reason this exists at all; on a desktop it is a
+ * convenience, and rn-host leaves it off unless --log-file asks.
  *
  * It also owns the OTHER log - the one stdout and stderr are redirected into on a
  * television - because both are files this port opens on tmpfs and both need the same

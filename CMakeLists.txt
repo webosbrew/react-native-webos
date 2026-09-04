@@ -6,7 +6,6 @@
 #   cmake --build build
 #
 # Prerequisites, in order: `npm install`, `npm run third-party`, `npm run hermes`.
-# docs/PORTING.md says what is proven to work and what is not.
 cmake_minimum_required(VERSION 3.18)
 project(react-native-webos LANGUAGES C CXX)
 
@@ -51,8 +50,8 @@ endif ()
 # amount of runtime checking bridges it from inside one compilation. The compat variant
 # compiles the Qt-facing layer TWICE, seals each copy so the two cannot see each other's
 # symbols, links both into one executable, and picks at startup by asking the Qt that is
-# actually installed which it is. docs/PORTING.md has the whole story under "One binary for
-# both ABIs".
+# actually installed which it is - app/compat.cpp is that decision, and its header comment
+# is the long version.
 #
 # It is built ALONGSIDE the ordinary one rather than instead of it, because the two are not
 # the same product:

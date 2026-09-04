@@ -146,7 +146,15 @@ void collectOnSignal(jsi::Runtime &runtime, const char *cause);
 // Neither notices an app banking 40 MB of collectible garbage on a healthy television, and
 // that is the measured behaviour: a ~1.1 MB live set inside a heap that keeps growing at
 // 17.68 MB/min because Hades sizes the heap from OCCUPANCY - a ratio - and a ratio knows
-// nothing about a set with 120 MB free. See docs/PORTING.md, "What the instrument said".
+// nothing about a set with 120 MB free.
+//
+// That 17.68 MB/min is a control rather than an anecdote. The same binary and the same
+// bundle with heapLog simply not asked for took a uh6100 from 56.2 to 103.6 MB in 161 s and
+// had to be aborted on MemFree, while the same workload sampled WITH the forced collection
+// held allocatedBytes bit-identical - 1 109 640 bytes across 120 samples - and heapSize
+// pinned at 8 MB. So the binary is not the variable, the collection is: everything above a
+// ~1.1 MB live set was garbage nobody had reached, no snapshot diff can find it because
+// there is nothing retained to find, and #72 closed as a sawtooth on the strength of it.
 //
 // So: sample the heap occasionally, and when the heap is much bigger than the live set,
 // collect. The four constraints that make this a feature rather than a frame-eater, and

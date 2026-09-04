@@ -136,12 +136,13 @@ inline constexpr int kInputMinCharacters = 10;
 //   special-cased. Biasing the default weight down far enough to reach Museo 300 would break
 //   fontWeight for every app that sets it on purpose.
 //
-// AND IT CHANGES EXISTING APPS, deliberately. docs/PORTING.md:2840-2845 records that webOS 3
-// ships a condensed default where webOS 6 ships a normal one, and that the geometry tuned
-// against Limestone therefore lands differently on older firmware. Naming a family FIXES
-// that divergence, at the price of every existing app's unstyled text becoming about 31%
-// wider on a webOS 3 set. That is the intended outcome rather than a regression: it is the
-// text the app would have got on webOS 6 all along.
+// AND IT CHANGES EXISTING APPS, deliberately. webOS 3 ships a condensed default face where
+// webOS 6 ships a normal one - the one visible difference when the 6.5.2 ipk was first run
+// on a UH6100 (webOS 3.4.0) on 2026-08-30 - and Qt resolves whatever the set happens to
+// have, so geometry tuned against Limestone's metrics does not land the same way on older
+// firmware. Naming a family FIXES that divergence, at the price of every existing app's
+// unstyled text becoming about 31% wider on a webOS 3 set. That is the intended outcome
+// rather than a regression: it is the text the app would have got on webOS 6 all along.
 inline const QString kFontFamily =
         QStringLiteral("Museo Sans, LG Display-Regular, Droid Sans");
 

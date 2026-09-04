@@ -25,5 +25,21 @@ real platform, each one logging what React asks of it. `epilogue.js` then does w
 platform does after evaluating a bundle - `AppRegistry.runApplication` with a Fabric
 surface - and drains the microtask queue React renders in.
 
-It is a measuring instrument, not a runtime. What it measured is written down in
-[../docs/PORTING.md](../docs/PORTING.md).
+It is a measuring instrument, not a runtime. What it measured is the startup contract this
+platform now implements:
+
+**Globals, before a bundle will run.** `global` (Hermes has only `globalThis`, and every
+`global.X` read in React Native's JavaScript fails without the alias), `RN$Bridgeless = true`
+and `RN$registerCallableModule` (without which AppRegistry and the event emitters are never
+reachable), `__turboModuleProxy`, `nativeFabricUIManager`,
+`__nativeComponentRegistry__hasComponent`, and `console`, `setTimeout` and `queueMicrotask` -
+React 19 renders *inside* a microtask, so a stubbed `queueMicrotask` means nothing ever
+renders at all.
+
+**The five TurboModules the bundle touches before it renders**, all of them C++ ones that
+ship with ReactCommon: `NativePerformanceCxx`, `NativeReactNativeFeatureFlagsCxx`,
+`NativeMicrotasksCxx`, `NativeDOMCxx` and `ExceptionsManager`.
+
+**The Fabric binding, in call order**: `registerEventHandler`, `createNode`, `appendChild`,
+`createChildSet`, `appendChildToSet`, `completeRoot`, plus the `cloneNode*` family for
+updates.

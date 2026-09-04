@@ -1439,7 +1439,8 @@ const char *syntheticMemoryStatus() {
 // Blocking is also the house pattern rather than a new one: registerWithLifeCycle already
 // spends up to 2000 ms in LunaService::callSync on getAppInfo a few lines further down, for
 // the same reason, and this asks for half that at most. Measured on a uh6100, where neither
-// service answers, the pair of calls costs single-digit milliseconds; see docs/PORTING.md.
+// service answers, the pair of calls costs single-digit milliseconds - the hub refuses an
+// absent service immediately rather than letting the timeout run.
 //
 // WHAT IS TRIED, IN ORDER.
 //

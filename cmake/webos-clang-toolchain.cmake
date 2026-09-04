@@ -2,8 +2,16 @@
 #
 # Used for Hermes only. React Native's own C++ builds fine with GCC, but Hermes is
 # developed and shipped with Clang - Android's armv7 builds of the version React Native
-# pins are Clang builds - and the GCC build of v0.17 jumps to a garbage address during VM
-# init on this hardware. See docs/PORTING.md.
+# pins are Clang builds - so this is the compiler upstream actually tests.
+#
+# It arrived as a suspect rather than as a policy, and the outcome is worth keeping: v0.17
+# died inside makeHermesRuntime() on the TV with "Unhandled prefetch abort ... at
+# 0x6f206570", which is not an address but the bytes "pe o" out of the middle of a string
+# literal, and GCC 14 miscompiling an engine developed with Clang was the obvious first
+# guess. It crashed identically built with Clang, which ruled the compiler out - the fault
+# was Hermes' own kMaxNumFields, 8 field offsets per cell kind where a 32-bit build needs 9,
+# raised by patches/hermes-metadata-max-fields.patch. So nothing here is a workaround for a
+# GCC bug; the toolchain was simply kept afterwards.
 #
 # Mixing the two compilers is safe here: both use the Itanium C++ ABI and the same
 # libstdc++, so the only thing that must match exactly is the ARM ABI itself. The NDK's

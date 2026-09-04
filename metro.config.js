@@ -11,8 +11,9 @@ const {withWebOS} = require('./metro-config');
 
 // RNTester lives in React Native's monorepo rather than on npm, so its sources sit outside
 // this tree entirely. `examples/conformance/rntester` imports them as `rn-tester/...`, and this is where
-// that name is given a directory: a checkout beside this repo, as docs/PORTING.md describes,
-// or wherever RN_TESTER_PATH points. Nothing else in the project depends on it existing.
+// that name is given a directory: a sparse checkout of the monorepo at the version this port
+// pins, beside this repo, or wherever RN_TESTER_PATH points. The commands that make one are
+// in the error thrown below. Nothing else in the project depends on it existing.
 const RN_TESTER = path.resolve(
     process.env.RN_TESTER_PATH || path.join(__dirname, '..', 'rn-src', 'packages', 'rn-tester'),
 );
@@ -89,8 +90,15 @@ const config = {
                 if (!haveRnTester) {
                     throw new Error(
                         `RNTester's sources are not at ${RN_TESTER}.\n` +
-                            'See docs/PORTING.md for the sparse checkout, or set ' +
-                            'RN_TESTER_PATH to an existing one.',
+                            'It is not published to npm; it comes from a sparse checkout ' +
+                            'of the monorepo at the version this port pins:\n\n' +
+                            '  cd .. && git clone --depth 1 --branch v0.86.3 ' +
+                            '--filter=blob:none --sparse \\\n' +
+                            '      https://github.com/facebook/react-native.git rn-src\n' +
+                            '  cd rn-src && git sparse-checkout set packages/rn-tester\n' +
+                            '  cd ../react-native-webos && ' +
+                            'scripts/make-rntester-list.py ../rn-src\n\n' +
+                            'Or set RN_TESTER_PATH to an existing checkout.',
                     );
                 }
             }

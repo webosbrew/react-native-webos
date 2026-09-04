@@ -19,7 +19,11 @@ namespace {
 // React Native's own C++ does more above the renderer than is obvious - onLayout is emitted
 // by the shadow tree, zIndex becomes paint order before any mutation is produced, and
 // collapsable removes views entirely - so a prop can be absent from platform/ and still
-// work. Assuming otherwise is how a duplicate onLayout got written; see docs/PORTING.md.
+// work. Assuming otherwise is how a duplicate onLayout got written - and the second event
+// was not merely redundant, it was WRONG: it carried the frame origin the mounting layer
+// has, which is the position after view flattening, (30, 30) for a view whose wrapper had
+// been flattened away, where React Native reports the position relative to the parent in
+// the SHADOW tree, which was (0, 0). The implementation that already existed was correct.
 enum class Status {
     Handled,        // the renderer reads it
     Missing,        // it does not, and it should
@@ -158,9 +162,10 @@ void auditViewProps(const char *component, const ViewProps &props) {
     AUDIT(hitSlop, Status::Handled);
     AUDIT(isolation, Status::Handled);
     AUDIT(mixBlendMode, Status::Handled);
-    // Emitted by React Native's own shadow tree (ShadowTree.cpp), not by this renderer -
-    // which is why it was in this table as missing until someone implemented it a second
-    // time and got duplicate events. See docs/PORTING.md.
+    // Emitted by React Native's own shadow tree, not by this renderer:
+    // ShadowTree::emitLayoutEvents (ShadowTree.cpp:574) checks viewProps.onLayout and calls
+    // the event emitter itself. Which is why it sat in this table as missing until someone
+    // implemented it a second time and got two events per layout.
     AUDIT(onLayout, Status::Handled);
     AUDIT(outlineColor, Status::Handled);
     AUDIT(outlineOffset, Status::Handled);
@@ -306,8 +311,9 @@ void auditTextInputProps(const char *component, const WebOSTextInputProps &props
     // nobody implements them and nobody wonders why they were skipped.
     //
     // contextMenuHidden hides a cut/copy/paste menu that needs a selection gesture a remote
-    // does not have - the same reason <TextInput> has no selection at all; see
-    // docs/PORTING.md. clearButtonMode places a button inside the field, and
+    // does not have - the same reason <TextInput> has no selection at all: no shift to hold
+    // with an arrow, no drag over glyphs, and no long-press convention for text on a
+    // television. clearButtonMode places a button inside the field, and
     // inputAccessoryViewID pins a view above the keyboard: both are pressed with a finger,
     // and neither is reachable by the only input a television has. keyboardAppearance picks
     // between a light and a dark keyboard, and LG's has one appearance.
@@ -411,7 +417,7 @@ void auditParagraphProps(const char *component, const ParagraphProps &props) {
     auditParagraphAttributes(component, props.paragraphAttributes);
     // Selecting text needs a gesture and a remote has none - no shift to hold with an
     // arrow, no drag over glyphs, no long-press convention. Same reason <TextInput> has no
-    // selection; see docs/PORTING.md.
+    // selection; see the caret_ note in WebOSTextInputView.h.
     AUDIT(isSelectable, Status::NotApplicable);
     AUDIT(onTextLayout, Status::Handled);
 }
