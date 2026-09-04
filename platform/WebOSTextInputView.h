@@ -56,7 +56,7 @@ public:
 
     // Called by the focus manager: a television's focus *is* the caret, so the keyboard
     // follows it rather than waiting for a separate tap.
-    void setFocused(bool focused);
+    void setFocused(bool focused) override;
 
     // Left and right move the caret; up and down move between lines in a multiline box.
     // Declined at the ends, so the key falls through to the focus manager and the viewer

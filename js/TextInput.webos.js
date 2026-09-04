@@ -16,8 +16,13 @@ import * as React from 'react';
 
 import * as NativeComponentRegistry from 'react-native/Libraries/NativeComponent/NativeComponentRegistry';
 import ReactNativeStyleAttributes from 'react-native/Libraries/Components/View/ReactNativeStyleAttributes';
-import {dispatchCommand, findNodeHandle} from 'react-native/Libraries/ReactNative/RendererProxy';
 import processColor from 'react-native/Libraries/StyleSheet/processColor';
+
+// By its path in this package rather than through React Native's, though metro-config.js
+// redirects that path here and both resolve to this one file. The direct import is the
+// honest one: this component IS the thing that has to keep the module's record true, and it
+// should not be the redirect's job to make that so.
+import TextInputState from './TextInputState.webos.js';
 
 const WebOSTextInput = NativeComponentRegistry.get('WebOSTextInput', () => ({
     uiViewClassName: 'WebOSTextInput',
@@ -110,10 +115,14 @@ const WebOSTextInput = NativeComponentRegistry.get('WebOSTextInput', () => ({
     },
 }));
 
-// The tag of whatever input is focused, kept here because TextInput.State asks for it and
-// there is nowhere else that knows. Set by the component's own onFocus/onBlur, so it stays
-// true whether focus arrived from an arrow key or from a focus() call.
-let focusedInput = null;
+// There is no module-local `focusedInput` here any more, and that is the point of #28's
+// JavaScript half. This file used to keep its own tag of the focused field, set from its
+// own onFocus/onBlur, which was true and which nothing else could see: React Native's
+// TextInputState kept the record everything ELSE reads - Keyboard.dismiss(), ScrollView's
+// keyboardShouldPersistTaps, ReactNativeElement.focus() - and nobody ever wrote to it, so
+// `currentlyFocusedInput()` was permanently null and dismissKeyboard blurred nothing. Two
+// copies of one fact, one of them dead. The record lives in js/TextInputState.webos.js now
+// and this component maintains it.
 
 const TextInput = React.forwardRef((props, forwardedRef) => {
     const {onChangeText, onChange, onSubmitEditing, onEndEditing, value, defaultValue, ...rest} =
@@ -138,25 +147,68 @@ const TextInput = React.forwardRef((props, forwardedRef) => {
     // granting itself focus would leave its record wrong. Before this the ref carried
     // whatever the host component happened to provide, ref.focus() dispatched nothing, and
     // an input simply never took focus when asked.
+    //
+    // They go through TextInputState rather than dispatching straight, which is what React
+    // Native's own ref does (ReactNativeElement.js:148-157 for the host instance's focus and
+    // blur). It costs two guards that a bare dispatch did not have - focusTextInput declines
+    // for a field that already holds the record or is editable={false}, and blurTextInput
+    // declines for one that does not hold it - and buys the record being right afterwards.
+    // Both guards are safe here because the record is written from the NATIVE focus event
+    // (handleFocus below), which FocusManager::focus emits for every grant including
+    // autoFocus, so "holds the record" and "is focused on screen" are the same statement.
     const nativeRef = React.useRef(null);
     React.useImperativeHandle(forwardedRef, () => {
         const node = nativeRef.current;
         if (node == null) {
             return null;
         }
-        // Spread rather than replaced: a host instance carries measure(), measureLayout()
-        // and the rest, and a library that calls one of those should still find it.
+        // Spread rather than replaced, and it MATTERS beyond measure() and measureLayout()
+        // still being reachable: Object.assign returns the host instance itself, so the ref
+        // an app holds, `nativeRef.current`, and the thing handed to focusInput below are
+        // one object. TextInputState compares by identity and then hands what it stored
+        // straight to dispatchCommand, so a wrapper object here - or a tag - would make
+        // Keyboard.dismiss() either miss the comparison or dispatch to nothing.
         return Object.assign(node, {
-            focus: () => dispatchCommand(node, 'focus', []),
-            blur: () => dispatchCommand(node, 'blur', []),
-            isFocused: () => focusedInput === findNodeHandle(node),
+            focus: () => TextInputState.focusTextInput(node),
+            blur: () => TextInputState.blurTextInput(node),
+            isFocused: () => TextInputState.currentlyFocusedInput() === node,
             clear: () => onChangeText && onChangeText(''),
         });
     }, [onChangeText]);
 
+    // Registered so that isTextInput() is true for our fields. ScrollView asks it of the
+    // view a press landed on to decide whether that press should dismiss the keyboard
+    // (ScrollView.js:1535), and ReactNativeElement.focus()/blur() - the DOM-shaped API on
+    // every host instance - does nothing at all for a node it does not recognise
+    // (ReactNativeElement.js:148-157). A field nobody registered is invisible to both.
+    React.useLayoutEffect(() => {
+        const node = nativeRef.current;
+        if (node == null) {
+            return;
+        }
+        TextInputState.registerInput(node);
+        return () => {
+            TextInputState.unregisterInput(node);
+            // React Native blurs a focused field as it unmounts, and here that is not
+            // merely tidy bookkeeping: FocusManager::viewUnmounted clears focusedTag_
+            // without calling setFocused(false), and it is setFocused(false) that hides
+            // LG's panel - so a screen replaced while its search box holds focus would
+            // leave the keyboard standing over whatever came next. Going through
+            // blurTextInput rather than the ref keeps the two effects together: the record
+            // is cleared even if the command arrives too late to reach a view being torn
+            // down, so a later Keyboard.dismiss() cannot dispatch at a dead instance.
+            if (TextInputState.currentlyFocusedInput() === node) {
+                TextInputState.blurTextInput(node);
+            }
+        };
+    }, []);
+
+    // Focus is the OSK's cue on this platform, so these two are the only honest place to
+    // record it: focus arrives from an arrow key as often as from a focus() call, and only
+    // the native event knows which field the remote actually landed on.
     const handleFocus = React.useCallback(
         event => {
-            focusedInput = event.target ?? findNodeHandle(nativeRef.current);
+            TextInputState.focusInput(nativeRef.current);
             if (props.onFocus) {
                 props.onFocus(event);
             }
@@ -165,7 +217,7 @@ const TextInput = React.forwardRef((props, forwardedRef) => {
     );
     const handleBlur = React.useCallback(
         event => {
-            focusedInput = null;
+            TextInputState.blurInput(nativeRef.current);
             if (props.onBlur) {
                 props.onBlur(event);
             }
@@ -197,15 +249,22 @@ const TextInput = React.forwardRef((props, forwardedRef) => {
 
 TextInput.displayName = 'TextInput';
 
-// React Native's TextInput carries these as statics; apps and libraries check for them.
 // React Native's TextInput carries these as statics, and apps and libraries call them
-// rather than only checking they exist. They were no-ops returning null, which is a shape
-// that satisfies every existence check and does nothing at all.
+// rather than only checking they exist. The same four names as upstream
+// (TextInput.js:973-978), and now the same four functions: they are TextInputState's own,
+// passed through rather than reimplemented.
+//
+// Reimplementing them is what they used to do, and it was wrong in two ways that only
+// showed up from outside. currentlyFocusedInput returned a react TAG where every caller
+// expects a host instance - hand that to blurTextInput and it takes the deprecated-tag
+// branch and returns - and currentlyFocusedField returned that same tag from a different
+// record than the one dismissKeyboard reads, so the two disagreed about which field was
+// focused whenever anything but this component was asking.
 TextInput.State = {
-    currentlyFocusedInput: () => focusedInput,
-    currentlyFocusedField: () => focusedInput,
-    focusTextInput: node => node && dispatchCommand(node, 'focus', []),
-    blurTextInput: node => node && dispatchCommand(node, 'blur', []),
+    currentlyFocusedInput: TextInputState.currentlyFocusedInput,
+    currentlyFocusedField: TextInputState.currentlyFocusedField,
+    focusTextInput: TextInputState.focusTextInput,
+    blurTextInput: TextInputState.blurTextInput,
 };
 
 export default TextInput;

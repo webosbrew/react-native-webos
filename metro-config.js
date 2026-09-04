@@ -39,6 +39,16 @@ const PLATFORM_MODULES = {
     // and leaves its native component undefined for anything that is not android or ios,
     // so the whole component is replaced rather than a module beneath it.
     'Libraries/Components/TextInput/TextInput': path.join(__dirname, 'js', 'TextInput.webos.js'),
+    // And the module that decides which field is focused, which is a different kind of gap:
+    // it resolves perfectly well, it just does nothing. focusTextInput and blurTextInput
+    // are if-ios / else-if-android with no third case, so on webos neither branch runs and
+    // no command reaches native - and Keyboard.dismiss() is nothing but blurTextInput of
+    // the focused input, so LG's on-screen keyboard could not be dismissed by an app at all
+    // (#28). Same shape as legacySendAccessibilityEvent below and as #17. Redirected rather
+    // than patched because the commands React Native would dispatch come from the Android
+    // and iOS native components, neither of which exists in this renderer.
+    'Libraries/Components/TextInput/TextInputState': path.join(
+        __dirname, 'js', 'TextInputState.webos.js'),
     // Alert.alert does nothing at all off iOS and Android - Alert.js branches on
     // Platform.OS and falls off the end - so an app reporting a failure reports it to
     // nobody, silently. js/Alert.webos.js says why the dialog is React rather than the

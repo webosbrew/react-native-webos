@@ -150,7 +150,15 @@ public:
     // wants a newline and a single-line one wants to submit, and neither can happen if the
     // key is consumed before the field sees it.
     virtual bool handleFocusKey(const std::string &) { return false; }
-    void setFocused(bool focused);
+    // VIRTUAL, and it has to be. WebOSTextInputView overrides this to raise and dismiss
+    // LG's on-screen keyboard; while it was non-virtual that override was a SHADOW, and
+    // which one ran depended on the static type of the pointer the caller happened to hold.
+    // FocusManager::focus() worked because it dynamic_casts to WebOSTextInputView first;
+    // FocusManager::releaseFocus() does not, so a blur went to the base and the keyboard
+    // stayed up - `ref.blur()` on a focused field could not dismiss it, and neither could
+    // Keyboard.dismiss(). Virtual removes the whole class of bug rather than adding a third
+    // cast at the next call site that forgets.
+    virtual void setFocused(bool focused);
     bool isFocused() const { return focused_; }
 
 protected:
