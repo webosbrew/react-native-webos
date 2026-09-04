@@ -25,6 +25,8 @@
 #include <iomanip>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QByteArray>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QInputMethod>
 #include "WebOSEventBeat.h"
 
 #include <glog/logging.h>
@@ -533,6 +535,7 @@ ReactHost::ReactHost(QQuickItem *rootItem)
 
     installBindings();
     watchApplicationState();
+    watchKeyboard();
     watchMemoryPressure();
     registerWithLifeCycle();
     startHeapDiagnostics();
@@ -1385,6 +1388,186 @@ void ReactHost::watchApplicationState() {
                                  << failure.what();
                 }
             });
+}
+
+void ReactHost::watchKeyboard() {
+    // WHAT THE VIEWER CANNOT SEE WHILE THEY ARE TYPING INTO IT.
+    //
+    // LG's on-screen keyboard is a panel the system draws across the bottom of the screen,
+    // over this app's window and without asking it anything. A field low on a form is
+    // therefore hidden underneath the keyboard the moment it is focused, and the viewer is
+    // typing into something they cannot see. <KeyboardAvoidingView> is React Native's
+    // answer to exactly that, and it is inert unless keyboardDidShow and keyboardDidHide
+    // arrive - which on this platform they never did (#28).
+    //
+    // NOTHING NATIVE HAD TO BE WRITTEN TO PRODUCE THEM. The geometry has been on the wire
+    // the whole time: LG's platform input context calls
+    // QPlatformInputContext::emitKeyboardRectChanged(), which is stock Qt rather than LG
+    // code and is exported on all fourteen firmware dumps, and its whole job is to raise
+    // QInputMethod::keyboardRectangleChanged(). The `emitKeyboardRectChanged QRectF(0,0
+    // 0x0)` line in a device log is that panel announcing its own dismissal. The signal
+    // fires today, on a set with none of this code on it. Nothing was connected to it.
+    //
+    // AND NOTHING HAD TO BE WRITTEN ON THE JAVASCRIPT SIDE EITHER, which is why there is no
+    // js/Keyboard.webos.js beside the other shims and no TurboModule behind this. Keyboard
+    // builds its emitter as `new NativeEventEmitter(Platform.OS !== 'ios' ? null :
+    // NativeKeyboardObserver)` (Libraries/Components/Keyboard/Keyboard.js:107-112), and
+    // NativeEventEmitter's constructor puts its non-null invariant behind `Platform.OS ===
+    // 'ios'` (NativeEventEmitter.js:56-57) before addListener falls straight through to
+    // RCTDeviceEventEmitter (:86-97). A plain device event emitted from here arrives at
+    // Keyboard.addListener verbatim, under the name it was emitted with.
+    //
+    // TAKING THE ADDRESS OF THESE SIGNALS WAS CHECKED AGAINST THE DUMPS, NOT ASSUMED.
+    // A pointer-to-member function in a connect() is a DATA relocation, resolved at load
+    // rather than lazily bound at the call - so a signal missing from some set's Qt would
+    // not fail at this line, it would stop the app starting at all, on that set, with
+    // nothing in the log tying it to a keyboard. platform/QtOldSymbols.cpp records that
+    // precise failure happening once, on _ZTI9QRunnable, and is the reason it is worth
+    // saying out loud where the next person will read it. So: QGuiApplication::inputMethod,
+    // QInputMethod::keyboardRectangleChanged and QInputMethod::visibleChanged are present
+    // on ALL fourteen dumps, including both of the Qt 5.0.0 webOS 1 sets, together with
+    // keyboardRectangle(), isVisible() and isAnimating(). QInputMethod::inputItemRectangle()
+    // is NOT - it is absent on exactly those two - which is why nothing here uses it, and
+    // why nothing here should start to.
+    QInputMethod *method = QGuiApplication::inputMethod();
+    if (!method) {
+        return;
+    }
+
+    auto onGeometry = [this, method]() {
+        const QRectF rect = method->keyboardRectangle();
+        // Visible WITH a panel to show for it. Neither half is sufficient alone: LG
+        // publishes an empty rectangle as its notice of a dismissal, and a rectangle can
+        // change while isVisible() stays true.
+        const bool shown = method->isVisible() && !rect.isEmpty();
+
+        // The same change guard setApplicationActive uses below, for the same reason: both
+        // signals connected here fire for one transition, and keyboardRectangleChanged
+        // fires repeatedly with a rectangle that has not moved. The rectangle only enters
+        // the comparison while the keyboard is shown - a hide always reports the same
+        // synthesized frame, so the flag alone settles those, and it is what keeps the
+        // empty rectangle LG publishes at startup from being announced as a dismissal of a
+        // keyboard that was never up.
+        if (shown == keyboardShown_ && (!shown || rect == keyboardRect_)) {
+            return;
+        }
+        keyboardShown_ = shown;
+        keyboardRect_ = rect;
+
+        // React Native's ANDROID event shape, which is the one this platform can be honest
+        // about. startCoordinates and isEventFromThisApp belong to IOSKeyboardEvent
+        // (Keyboard.js:43-52) and are deliberately absent rather than invented: there is no
+        // "before" rectangle here to put in one, and an app that branched on their presence
+        // would be told this platform is something it is not.
+        //
+        // duration: 0 is load-bearing and not a placeholder. KeyboardAvoidingView guards
+        // its LayoutAnimation.configureNext with `if (enabled && duration && easing)`
+        // (KeyboardAvoidingView.js:170-171), so a falsy duration is what makes it move the
+        // view straight to its new inset. This port implements no LayoutAnimation at all,
+        // so any non-zero value would be asking for an animation nothing here performs -
+        // and the visible result would be the form sitting still for that many milliseconds
+        // and then jumping, which is worse than not animating.
+        //
+        // No coordinate conversion, on purpose. keyboardRectangle() is in WINDOW
+        // coordinates, and a television is 1:1 - one device-independent pixel is one
+        // physical pixel, at 1920x1080, which is kScale in platform/CoreModules.cpp and the
+        // same scale DeviceInfo reports to JavaScript - so window coordinates ARE the dp
+        // screen coordinates React Native means by screenX and screenY. screenSize_ rather
+        // than a literal 1080 because that is where the surface's real size already lives,
+        // and a set that is not 1080p would otherwise be wrong here and nowhere else.
+        folly::dynamic endCoordinates = folly::dynamic::object();
+        if (shown) {
+            // LG REPORTS THE SIZE AND NOT THE POSITION. Measured on uh6100 (webOS 3.4.0):
+            // the panel comes through as `1920x324 at 0,0` while it is plainly drawn across
+            // the BOTTOM of a 1080-tall screen - 1080 - 324 = 756, which is exactly where
+            // its top edge is in a screenshot. The origin is not the panel's; it is a zero
+            // nobody filled in.
+            //
+            // Passing that through is not a cosmetic inaccuracy, it is the whole feature
+            // backwards. KeyboardAvoidingView insets by `frame.y + frame.height -
+            // keyboardFrame.screenY`, so screenY = 0 says the keyboard's top edge is the top
+            // of the screen - a panel covering everything - and the first thing this port
+            // did with a working keyboard event was throw the form off the top of the
+            // display. The screenshot of that is what sent me looking here.
+            //
+            // So the top edge is computed from the bottom of the screen when the origin is
+            // absent, and only then: a firmware that does fill it in keeps its own answer.
+            // The size is trustworthy on both counts - it is what the panel measures.
+            const bool originAbsent = rect.y() <= 0;
+            const double top = originAbsent
+                                       ? static_cast<double>(screenSize_.height()) - rect.height()
+                                       : rect.y();
+            endCoordinates["screenX"] = rect.x();
+            endCoordinates["screenY"] = std::max(0.0, top);
+            endCoordinates["width"] = rect.width();
+            endCoordinates["height"] = rect.height();
+        } else {
+            // THE ORIGIN OF A DISMISSED KEYBOARD IS THE BOTTOM OF THE SCREEN, NOT ZERO.
+            // LG publishes QRectF(0,0 0x0), and passing that through verbatim would be a
+            // lie with a visible consequence rather than a harmless one:
+            // KeyboardAvoidingView computes the inset it applies as `frame.y + frame.height
+            // - keyboardFrame.screenY` (KeyboardAvoidingView.js:98-110), so a screenY of 0
+            // reads as a keyboard whose top edge is the top of the screen - a panel
+            // covering everything - and the form is pushed off the top of the display at
+            // the moment the keyboard goes AWAY. A zero width and height are right: there
+            // is no panel. Only the origin has to be told where a panel of no height sits.
+            endCoordinates["screenX"] = 0.0;
+            endCoordinates["screenY"] = static_cast<double>(screenSize_.height());
+            endCoordinates["width"] = 0.0;
+            endCoordinates["height"] = 0.0;
+        }
+
+        // Through glog like every other diagnostic here, NOT fprintf: stderr goes nowhere
+        // under SAM, so a bare fprintf is a line that exists only when somebody is already
+        // watching by hand - which is never the case when this is the thing being debugged.
+        LOG(INFO) << "[keyboard] " << (shown ? "shown" : "hidden") << " "
+                  << endCoordinates["width"].asDouble() << "x"
+                  << endCoordinates["height"].asDouble() << " at "
+                  << endCoordinates["screenX"].asDouble() << ","
+                  << endCoordinates["screenY"].asDouble();
+
+        emitDeviceEvent(shown ? "keyboardDidShow" : "keyboardDidHide",
+                        folly::dynamic::object("duration", 0)("easing", "keyboard")(
+                                "endCoordinates", std::move(endCoordinates)));
+    };
+
+    // BOTH signals, one handler. visibleChanged is the transition LG's context reports when
+    // it shows or hides the panel; keyboardRectangleChanged is the one that carries the
+    // geometry, and it is the only one that says anything when the panel changes size
+    // without disappearing. Either can arrive first, and on a given set one of them may not
+    // arrive at all - the handler above reduces whatever does arrive to one state and drops
+    // it when that state is already the one JavaScript holds, so subscribing to both costs
+    // nothing and covers both firmwares.
+    //
+    // messageQueueThread_.get() as a context object is NOT optional decoration here.
+    // ReactHost is not a QObject, so the three-argument connect() is the only form that
+    // gives this connection a lifetime - it dies with the host rather than outliving it and
+    // calling into a destroyed `this` - and it is the same context the frame timer, the
+    // Luna subscriptions and the synthetic memory timer in this file already use.
+    //
+    // The consequence worth writing down: QInputMethod belongs to the GUI thread and that
+    // context belongs to the JavaScript thread, so both connections are implicitly QUEUED.
+    // That is what makes emitDeviceEvent legal from here - it runs on the thread that owns
+    // the runtime - and it means the event reaches JavaScript one turn of the event loop
+    // after the signal, about a frame late. For a keyboard that is not a cost anybody can
+    // see; for anything that wanted to be in the same frame it would be.
+    QObject::connect(method, &QInputMethod::keyboardRectangleChanged,
+                     messageQueueThread_.get(), onGeometry);
+    QObject::connect(method, &QInputMethod::visibleChanged, messageQueueThread_.get(),
+                     onGeometry);
+
+    // NO keyboardWillShow AND NO keyboardWillHide, deliberately, and they are not aliases
+    // of the pair above. keyboardRectangleChanged fires when the rectangle has ALREADY
+    // changed; there is no earlier moment on this platform to attach a "will" to. Emitting
+    // the Will pair from here would mean telling an app the keyboard is about to move at
+    // the instant it has finished moving, and an app animating on the strength of that
+    // would animate exactly one keyboard-transition late - visibly worse than being told
+    // nothing, because being told nothing is a case apps already handle.
+    //
+    // Nothing is lost for the case this was written for: KeyboardAvoidingView subscribes to
+    // keyboardWillHide/keyboardWillShow only under `Platform.OS === 'ios'` and to
+    // keyboardDidHide/keyboardDidShow on every other platform
+    // (KeyboardAvoidingView.js:198-214), and this port is not iOS.
 }
 
 namespace {

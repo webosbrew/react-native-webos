@@ -20,6 +20,7 @@
 
 #include <functional>
 
+#include <QtCore/QRect>
 #include <QtCore/QSize>
 
 #include <memory>
@@ -170,6 +171,11 @@ private:
     static bool openUrl(const std::string &url);
     // Subscribes to webOS' own notion of which app is in front.
     void watchApplicationState();
+    // Turns Qt's view of LG's on-screen keyboard into React Native's keyboardDidShow and
+    // keyboardDidHide, which nothing on this platform emitted before (#28). See
+    // ReactHost.cpp for which signals carry it, why no native module was needed, and why
+    // there is deliberately no keyboardWillShow/keyboardWillHide pair.
+    void watchKeyboard();
     // Asks a memory manager, before the runtime is built, what this machine has and what
     // level it is already at. Synchronous and bounded; see ReactHost.cpp for which services
     // are tried, in which order, and why the answer cannot simply be waited for later.
@@ -257,6 +263,20 @@ private:
     // cannot start a second one and shorten the first one's window.
     bool shuttingDown_{false};
     QSize screenSize_{1920, 1080};
+    // What JavaScript was last told about the on-screen keyboard, so that one transition is
+    // reported once. Both signals watchKeyboard() connects fire for a single show, and
+    // keyboardRectangleChanged fires again afterwards carrying a rectangle that has not
+    // changed. The rectangle is only consulted while the keyboard is shown - every hide
+    // reports the same synthesized frame, so the flag alone settles those.
+    //
+    // A QRectF member is safe in a header this widely included even though sizeof(QRectF)
+    // differs between the two Qt ABIs a compat build carries - qreal is float on webOS 1's
+    // Qt 5.0.0 and double on everything since - because every translation unit that sees
+    // this header is itself compiled once per ABI. platform/ReactHost.cpp is inside the Qt
+    // layer, which cmake/platform.cmake compiles twice; app/main.cpp is compiled twice for
+    // exactly this reason too, and cmake/seal.cmake says so where it does it.
+    bool keyboardShown_{false};
+    QRectF keyboardRect_;
     std::string appId_{"org.webosbrew.rn.example"};
     std::string devServerHost_;
     int devServerPort_{8081};
