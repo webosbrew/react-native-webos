@@ -540,6 +540,26 @@ routes to a native container this platform does not have, and
 `react-native-safe-area-context`, whose insets on a television are genuinely zero. Both are
 in `js/`, and both say why.
 
+It is also not a place where React Native's bugs get fixed behind React Native's back.
+`VirtualizedList` wraps its scroll component in a `<TVFocusGuideView>` on every TV
+platform, and that wrapper is content-sized - `{minWidth: 1, minHeight: 1}`, no flex, and
+so it neither grows nor shrinks. A `<FlatList style={{flex: 1}}>` therefore lays out one
+pixel tall, and a `<FlatList style={{height: 200}}>` overflows a shorter parent instead of
+clamping to it. It was measured here, and then measured again on an Android TV emulator
+running the same stock `react-native-tvos@0.86.2-0`, where it reproduces identically:
+300x1 for `flex: 1` where a bare `<ScrollView>` carrying the same style is 300x170, and
+the same numbers again from a hand-built `<TVFocusGuideView><ScrollView/></TVFocusGuideView>`
+with no list in it at all. The wrapper is the whole cause; nothing on Android compensates.
+
+A patch that corrected it here was written, verified against a conformance check, and then
+reverted deliberately. Fixing it locally also moved the explicit-height case from 200 to
+342, which means an app laid out correctly on Android TV would have rendered differently
+on a television running this - a deviation that is worse than the bug, because it is
+invisible until somebody compares two screens. A port whose lists lay out better than
+every other TV platform's is a port that is lying about what it is. The fix belongs
+upstream in react-native-tvos; until it lands, this behaves the way every other TV
+platform behaves.
+
 What is measured and what is shimmed is said in the code that does it; what is still open
 is an [issue](https://github.com/webosbrew/react-native-webos/issues).
 
