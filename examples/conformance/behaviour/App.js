@@ -671,7 +671,42 @@ export default function App() {
           `rows` is reused as the data, and its three entries are what make the assertion
           sharp - and also what makes it stable, since the unmount check deletes one of them
           partway through. onLayout fires again at two rows and would still be nowhere near
-          170, so the check cannot pass on a shrink-wrap whichever layout it reads. */}
+          170, so the check cannot pass on a shrink-wrap whichever layout it reads.
+
+          WHY THE STYLE IS SPELT THIS WAY, since every shorter spelling is wrong. All of
+          these were measured on this host with three rows in this same 300x170 box, beside
+          a bare <ScrollView> control carrying the identical style, which reported 170 in
+          every row:
+
+              {height: '100%'}                170   fills
+              {flexGrow: 1, height: '100%'}   170   the flexGrow adds nothing
+              {flex: 1, height: '100%'}         1   the height does NOT rescue flex: 1
+              {flexGrow: 1}                    90   shrink-wraps to its rows
+              {flex: 1}                         1   the collapse
+              {height: 200}                   200   overflows the 170 box
+
+          `flexBasis: 0` is the trigger, on its own and with nothing else set. `flex: 1` is
+          shorthand that expands to include it, which is the whole reason `flex: 1` fails
+          and `flexGrow: 1` does not - and why a broken list has to have `flex: 1` REMOVED
+          rather than a height added beside it, which measures no better and reads like the
+          workaround not working.
+
+          `flexGrow: 1` looks like the answer and is not: it stops the collapse without
+          ever filling anything. That is genuinely hard to see, because a content-sized
+          wrapper holding more rows than fit reports the box's height exactly as a filled
+          one does - so it measured 170 here AND on an Android TV emulator, and was
+          believed on both, until a fixture with three rows in it came back 90.
+
+          The outer <View> is the other half. The wrapper's flexShrink: 0 cannot be reached
+          from the list at all, because the list's `style` lands on the <ScrollView> INSIDE
+          the wrapper rather than on the wrapper outside it - so a list under a 40px header
+          in a 170 box stays 170 and overflows by exactly the header, under every spelling
+          above. A flex-sized view of the app's own negotiates what the wrapper will not.
+
+          None of this is webOS. The wrapper is upstream JavaScript that Android TV runs
+          unchanged, and it reproduces there identically; README.md, "What this is not",
+          says why the fix is not carried here. A Storybook maintainer reached the same
+          `height: '100%'` against the same wrapper in 2024 (storybookjs/react-native#568). */}
       <View style={{position: 'absolute', left: 900, top: 140, width: 300, height: 170}}>
         <FlatList
           style={{height: '100%'}}
