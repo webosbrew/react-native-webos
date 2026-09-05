@@ -25,7 +25,7 @@ missing is tracked as [issues](https://github.com/webosbrew/react-native-webos/i
 | luna-service | every webOS API, called from JavaScript, through libhelpers |
 | **react-navigation** | unmodified, navigated by remote |
 | Fast Refresh | an edit patches the running app, no restart |
-| Measured, not assumed | 228 ms to first frame, 60 fps, 34 MB, a 5.6 MB VM starting in 37 ms |
+| Measured, not assumed | startup, frame rate and footprint - `probes/` are the programs that measure them |
 | React Native's own C++ tests | 146 of them, run on the TV - see `tests/` |
 | **A second television** | webOS 3.4.0, five years older: renders, animates, takes the remote |
 
