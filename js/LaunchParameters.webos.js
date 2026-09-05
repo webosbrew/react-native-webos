@@ -21,6 +21,23 @@
  *   - through `getLaunchParameters()` below, for the far more common app whose root
  *     component takes no props and whose navigation decision is made five files away.
  *
+ * THE TYPES ARE THE LAUNCHER'S, not this platform's. Nothing is coerced on the way in, and
+ * the two ways of launching an app do not agree about what a value is: `-p` encodes
+ * everything as a string, so `ares-launch -p contentId=12345` arrives as `'12345'`, while a
+ * launch made through luna with real JSON keeps what it was given -
+ *
+ *     ares-do -d <tv> luna 'luna://com.webos.applicationManager/launch' \
+ *         '{"id":"org.example.app","params":{"contentId":12345,"ready":true}}'
+ *
+ * reaches here as `12345` and `true`. Measured on a webOS 3.4.0 set. A deep link that can
+ * arrive both ways has to compare loosely or coerce; guessing on this side would be worse,
+ * because an app that meant the string "007" would get 7.
+ *
+ * THREE NAMES ARE SPOKEN FOR. `devServer`, `bundleEntry` and `fastRefresh` belong to the
+ * development loop - they decide where the bundle comes from, and platform/DevServer.h
+ * reads them off the same object before the app sees it - so an app is better off not
+ * using those three for its own purposes. Everything else in the object is the app's.
+ *
  * The platform's half is platform/ReactHost.cpp: `launchParametersFrom` normalises the two
  * shapes SAM sends (nested under "parameters" on modern firmware, flat beside SAM's own
  * fields on webOS 3), `startSurface` passes them as props, and `publishLaunchParameters`

@@ -50,9 +50,9 @@
  *                            <TVFocusGuideView> that carries no style, so the wrapper is
  *                            content-sized and a `<FlatList style={{flex: 1}}>` lays out
  *                            one pixel tall. That bug is upstream's and is deliberately
- *                            NOT fixed here - README.md, "What this is not", says why - so
- *                            what is asserted below is the WORKAROUND that README
- *                            recommends, `height: '100%'`. Asserting the defect instead
+ *                            NOT fixed here - see the fixture below for why - so what is
+ *                            asserted is the WORKAROUND, `height: '100%'`. Asserting the
+ *                            defect instead
  *                            would have to be deleted the day upstream fixes it; asserting
  *                            the workaround stays true either way, and is what an app in
  *                            the wild actually depends on. THE DATA IS DELIBERATELY SHORT:
@@ -703,9 +703,15 @@ export default function App() {
           in a 170 box stays 170 and overflows by exactly the header, under every spelling
           above. A flex-sized view of the app's own negotiates what the wrapper will not.
 
-          None of this is webOS. The wrapper is upstream JavaScript that Android TV runs
-          unchanged, and it reproduces there identically; README.md, "What this is not",
-          says why the fix is not carried here. A Storybook maintainer reached the same
+          None of this is webOS, and that is why it is worked around rather than fixed. The
+          wrapper is upstream JavaScript that Android TV runs unchanged, and it reproduces
+          there identically - measured on an emulator against the same stock
+          react-native-tvos@0.86.2-0, down to a hand-built <TVFocusGuideView> around a plain
+          <ScrollView> with no list in it. A patch correcting it here was written and then
+          reverted: it also moved the `{height: 200}` case from 200 to 342, so an app laid
+          out correctly on Android TV would have rendered differently on a television
+          running this port, which is a worse failure than the bug because nobody sees it
+          until they compare two screens. A Storybook maintainer reached the same
           `height: '100%'` against the same wrapper in 2024 (storybookjs/react-native#568). */}
       <View style={{position: 'absolute', left: 900, top: 140, width: 300, height: 170}}>
         <FlatList

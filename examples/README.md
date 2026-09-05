@@ -1,6 +1,6 @@
 # Examples
 
-Eighteen apps, grouped by what they are for rather than by name. Each is a real bundle:
+Twenty-five apps, grouped by what they are for rather than by name. Each is a real bundle:
 `npx react-native bundle --platform webos --entry-file examples/<group>/<name>/index.js
 --dev false --bundle-output /tmp/b.js`, and CI bundles every one of them on every push.
 

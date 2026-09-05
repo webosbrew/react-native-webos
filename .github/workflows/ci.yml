@@ -9,6 +9,14 @@
 # Not the native half - build.yml cross-compiles that and checks the binaries it produces.
 # This is the JavaScript side and the tooling around it, which is fast enough to answer on
 # every push while the compile takes its time in parallel.
+#
+# Any of the four workflows can be run here instead of by pushing, which is worth doing for
+# a change to the wiring itself rather than to what it runs:
+#
+#   gh extension install nektos/gh-act
+#   gh act -l                       # what would run
+#   gh act -n -j javascript         # dry run: the wiring, not the work
+#   gh act -j javascript            # actually run the fast one
 name: CI
 
 on:

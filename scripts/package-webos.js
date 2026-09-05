@@ -11,6 +11,19 @@
 // The bytecode compiler comes from the `hermes-compiler` package react-native already
 // depends on, prebuilt for linux64, macOS and win64. `ares-package` from ares-cli (or
 // ares-cli-rs) has to be on PATH; it is what actually writes the .ipk.
+//
+// Where that stops: a JavaScript-only app. A native module - or any third-party package
+// carrying one - is not something this script can add, because there is no compiler here
+// and nothing to compile into. `react_codegen_rncore` is generated from JavaScript specs
+// (cmake/codegen.cmake) and the component registry is a link-time closure, so a new native
+// component means relinking the runtime itself: this repository, and the NDK with it.
+//
+// --component names the root the runtime starts, and it is the one flag an app cannot
+// leave at its default: it is written into appinfo.json as `rnComponent` (app/main.cpp
+// reads it) and it has to match what the bundle passed to AppRegistry.registerComponent.
+// The default is this repository's own example, so an app that registers under its own
+// name and omits the flag starts nothing - js/setup.js catches that and says which names
+// the bundle actually registered.
 'use strict';
 
 const fs = require('fs');

@@ -30,8 +30,8 @@ namespace facebook::react::webos {
 // JSI behind it: networking, luna calls, the image loader. Issue #55 has the chain.
 //
 // It cannot be a build-type gate. This repository ships one runtime binary
-// (scripts/package-webos.js copies a prebuilt runtime/ into every ipk - see README's "No
-// NDK, no CMake, no Hermes"), and developers and end users receive the same bytes, so
+// (scripts/package-webos.js copies a prebuilt runtime/ into every ipk, so an app is
+// packaged without a compiler), and developers and end users receive the same bytes, so
 // #ifdef NDEBUG would either take Fast Refresh away from every developer or protect
 // nobody. Where the binary is installed is the one thing that still differs at runtime:
 // a developer-mode install is exactly the audience this feature is for.
