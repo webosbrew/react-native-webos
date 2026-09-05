@@ -574,6 +574,14 @@ shrink-wrapping. `height: '100%'` measures 170 either way, which is what `flex: 
 asking for, and is what a Storybook maintainer arrived at independently against this same
 wrapper in 2024 (storybookjs/react-native#568).
 
+`flex: 1` has to be REMOVED rather than supplemented, which is the trap inside the trap:
+`{flex: 1, height: '100%'}` measures 1 in that same box, because the height does not
+override the `flexBasis: 0` the shorthand brought with it. So the repair to a list that is
+already broken is a substitution, not an addition - and anyone who tries it the other way
+round measures no improvement and concludes the workaround does not work. `flexGrow: 1`
+alongside the height is merely redundant: `{flexGrow: 1, height: '100%'}` measures 170,
+exactly as the height does on its own.
+
 The other half of the wrapper is its `flexShrink: 0`, and nothing written on the list can
 reach it, because the list's `style` prop lands on the `<ScrollView>` inside the wrapper
 rather than on the wrapper outside it. A list under a 40px header in a 170 box therefore
