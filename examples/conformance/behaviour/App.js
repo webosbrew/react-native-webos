@@ -46,6 +46,20 @@
  *                            of one/two/three under `direction: 'rtl'` opened with the
  *                            highlight on `three` - where that row ENDS for the reader it
  *                            was written for (issue #34)
+ *   a list that fills        VirtualizedList wraps every list on a TV platform in a
+ *                            <TVFocusGuideView> that carries no style, so the wrapper is
+ *                            content-sized and a `<FlatList style={{flex: 1}}>` lays out
+ *                            one pixel tall. That bug is upstream's and is deliberately
+ *                            NOT fixed here - README.md, "What this is not", says why - so
+ *                            what is asserted below is the WORKAROUND that README
+ *                            recommends, `height: '100%'`. Asserting the defect instead
+ *                            would have to be deleted the day upstream fixes it; asserting
+ *                            the workaround stays true either way, and is what an app in
+ *                            the wild actually depends on. THE DATA IS DELIBERATELY SHORT:
+ *                            a content-sized wrapper holding more rows than the box also
+ *                            reports the box's height, so a check written with a long list
+ *                            passes under styles that merely shrink-wrap - `flexGrow: 1`
+ *                            among them - and would prove nothing
  *   Latin-1 response bodies  no BlobModule was registered, so whatwg-fetch's `new Blob()`
  *                            feature detection failed, fetch fell back to an arraybuffer
  *                            response, and its text decoder is String.fromCharCode per
@@ -358,6 +372,15 @@ export default function App() {
         .then(() => near(seen.current.scroll, 1200, 2, 'offset after scrollToOffset(1200)')),
     );
 
+    // 170 and not 51: three rows of text are 51 tall, so this fails if the list shrink-wraps
+    // them and passes only if it took the box. That distinction is the entire check - see
+    // the roll-call above for why a longer list could not make it.
+    check('a list with height 100% fills its container', () =>
+      eventually(() => seen.current.layouts.filledList, {what: "the height: '100%' list to lay out"}).then(l =>
+        near(l.height, 170, 2, "height of a height: '100%' list in a 170 box"),
+      ),
+    );
+
     check('useTVEventHandler receives keys', () =>
       eventually(() => seen.current.keys.length > 0, {
         timeout: 8000,
@@ -635,6 +658,29 @@ export default function App() {
           ))}
         </View>
       ) : null}
+
+      {/* The filling list and its box. ABSOLUTELY POSITIONED, and that is not decoration:
+          every focus assertion above depends on what is in the flow and where, and a 170
+          tall box added to a column that already nearly fills the television would move
+          rows the arrow-key checks reach for. Out of the flow it disturbs nothing, and a
+          definite 300x170 is still a definite container - which is all the assertion needs,
+          since a list that fills it measures 170, one that shrink-wraps three rows measures
+          51 and one that collapses measures 1. At 900,140 it sits under the rtl row and
+          well clear of the pointer target below.
+
+          `rows` is reused as the data, and its three entries are what make the assertion
+          sharp - and also what makes it stable, since the unmount check deletes one of them
+          partway through. onLayout fires again at two rows and would still be nowhere near
+          170, so the check cannot pass on a shrink-wrap whichever layout it reads. */}
+      <View style={{position: 'absolute', left: 900, top: 140, width: 300, height: 170}}>
+        <FlatList
+          style={{height: '100%'}}
+          data={rows}
+          keyExtractor={name => name}
+          renderItem={({item}) => <Text style={{color: '#8a8a8a'}}>{item}</Text>}
+          onLayout={noteLayout('filledList')}
+        />
+      </View>
 
       {/* The pointer check's target, absolutely positioned so that --click can be aimed at
           it by number. Yoga positions an absolute child against its parent's PADDING box,

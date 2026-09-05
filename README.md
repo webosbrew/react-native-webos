@@ -560,6 +560,37 @@ every other TV platform's is a port that is lying about what it is. The fix belo
 upstream in react-native-tvos; until it lands, this behaves the way every other TV
 platform behaves.
 
+What an app should write instead was measured the same way, and the obvious answer is a
+trap. `flexBasis: 0` is the actual trigger - `flex: 1` is shorthand that expands to include
+it, which is why `flex: 1` collapses and why `flexGrow: 1` does not - but `flexGrow: 1`
+only stops the collapse, it never fills anything. The wrapper is content-sized, and a
+content-sized box holding more rows than it has room for reports its parent's height for
+the same reason a filled one does. In a 170 box, a `flexGrow: 1` list measures 170 with
+twenty rows in it and 90 with three, while the bare `<ScrollView>` control is 170 both
+times: it is right for exactly as long as the list is longer than the screen. That is also
+how the trap survived being measured on two platforms - both runs used a list taller than
+its box, so both saw the collapse and neither saw the difference between filling and
+shrink-wrapping. `height: '100%'` measures 170 either way, which is what `flex: 1` was
+asking for, and is what a Storybook maintainer arrived at independently against this same
+wrapper in 2024 (storybookjs/react-native#568).
+
+The other half of the wrapper is its `flexShrink: 0`, and nothing written on the list can
+reach it, because the list's `style` prop lands on the `<ScrollView>` inside the wrapper
+rather than on the wrapper outside it. A list under a 40px header in a 170 box therefore
+stays 170 and overflows by exactly the header, under every spelling - which is the same
+defect as the `height: 200` one above, seen from the other side. What an app can write is
+its own flex-sized view around the list, which negotiates with the header the way the
+wrapper will not; the list then fills that view and measures 130 whether it holds three
+rows or twenty. So the shape that survives both halves is a `flex: 1` view of your own with
+`height: '100%'` on the list inside it, and it needs nothing from this platform - the cause
+is upstream JavaScript that Android TV runs unchanged.
+
+`examples/conformance/behaviour` holds that as an assertion, with three rows rather than
+thirty deliberately: a list long enough to overflow its box passes under `flexGrow: 1` too,
+so a check written the comfortable way would have gone green over the trap. It asserts the
+workaround and not the defect, so the day react-native-tvos fixes the wrapper it stays
+true rather than becoming a test that demands the bug back.
+
 What is measured and what is shimmed is said in the code that does it; what is still open
 is an [issue](https://github.com/webosbrew/react-native-webos/issues).
 
