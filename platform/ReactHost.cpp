@@ -9,6 +9,7 @@
 #include "VideoComponent.h"
 #endif
 #include "ExceptionsManager.h"
+#include "FontRegistry.h"
 #include "HeapLog.h"
 #include "JsLog.h"
 #include "JSRuntimeFactory.h"
@@ -389,6 +390,13 @@ ReactHost::ReactHost(QQuickItem *rootItem)
     // to be true for every entry point there is: the app, the desktop host, and the tests.
     // platform/TextMeasure.h has the reasoning.
     installQtTextMeasurement();
+
+    // And the fonts that measurement will be asked for. Here for installQtTextMeasurement's
+    // reason and one of its own: QFontDatabase needs a QGuiApplication, which every
+    // entry point has built by the time it constructs a host and none of them has before.
+    // Nothing has measured a glyph yet at this point, which is what lets the table it
+    // builds be read afterwards without a lock. See platform/FontRegistry.h.
+    fonts::registerApplicationFonts();
 
     // Before anything reads a flag: the values are cached on first use, and overriding
     // after that is refused.

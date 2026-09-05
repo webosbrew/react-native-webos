@@ -284,6 +284,25 @@ jobs:
             --type-after 3000 --commit "XY" --commit-after 5500 \
             --click 4,330 --click 580,330 --click-after 8000
 
+      # A FOURTH suite, and the only one that takes no keys at all: every assertion in it is
+      # a number out of onLayout, so it needs nothing but time to mount. It is separate from
+      # the behaviour suite because it needs an ARGUMENT - --fonts, pointing at the app's own
+      # assets/fonts - and on a television that directory arrives inside the ipk instead, so
+      # there is nothing for the other suites to inherit.
+      #
+      # All four font checks were confirmed to FAIL against the platform as it stood before
+      # this: nothing called QFontDatabase::addApplicationFont anywhere, so every fontFamily
+      # an app shipped resolved to the fallback and every react-native-vector-icons glyph
+      # came out as .notdef. Run without --fonts, this suite still fails the same way, which
+      # is the check on the check.
+      - name: An app's own fonts resolve
+        run: |
+          npx react-native bundle --platform webos \
+            --entry-file examples/conformance/fonts/index.js \
+            --dev false --bundle-output /tmp/fonts.js > /dev/null
+          xvfb-run -a ./build-host/host/rn-host --bundle /tmp/fonts.js --size 1280x720 \
+            --fonts examples/conformance/fonts/assets/fonts --smoke 15000
+
       # More than one, because they fail differently. basic is the smallest thing that mounts
       # anything at all; navigation drives the JavaScript native-stack, which is where a
       # missing shim shows up; surface is the example that touches the most of the platform,

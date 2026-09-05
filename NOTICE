@@ -31,6 +31,16 @@ WHAT IS IN THE IPK
   bundle.webos.hbc          the app's own JavaScript, compiled to Hermes bytecode
   appinfo.json, icon.png    the app's own
 
+NOT in the ipk, and not in the npm package either - package.json's `files` list has no
+examples/ - but redistributed by this git repository, which is enough to have to say so:
+
+  examples/conformance/fonts/assets/fonts/MaterialIcons.ttf
+                            Google's Material Icons, Apache-2.0, cut to eleven codepoints.
+                            A test fixture: the fonts conformance suite asserts on the
+                            widths it produces. No app carries it unless its author put it
+                            there. See the note below for what was changed to it, which
+                            Apache-2.0 requires be stated.
+
 Qt is NOT in this list and NOT redistributed. The runtime links against the Qt 5 already
 on the television - that is the central design decision of this platform - and qt5/ in this
 repository contains link stubs, not Qt. Nothing under LGPL ships in the ipk.
@@ -64,6 +74,10 @@ INVENTORY
   fast_float           MIT (also offered under           the fast_float authors (2021)
                        Apache-2.0 and BSL-1.0;          third-party/src/fast_float/LICENSE-MIT
                        MIT is taken here)
+  Material Icons       Apache-2.0                       Google, Inc. (2018)
+    A TEST FIXTURE, not in any ipk. MODIFIED - see the note below, which is what
+    Apache-2.0 4(b) asks for.                         the font's own name table, nameID 0
+
   libstdc++.so.6       GPL-3.0-or-later WITH            Free Software Foundation
   libatomic.so.1       GCC-exception-3.1                see the note below
 
@@ -84,6 +98,15 @@ this runtime should be prepared to point at it.
 
   https://gcc.gnu.org/onlinedocs/gcc-14.2.0/gcc/Copying.html
   https://www.gnu.org/licenses/gcc-exception-3.1.html
+
+The Material Icons file is a SUBSET, and saying so is Apache-2.0 4(b) rather than manners.
+examples/conformance/fonts/assets/fonts/MaterialIcons.ttf was produced from Google's
+MaterialIcons.ttf (Material Icons 1.017) with fontTools' pyftsubset, keeping ten icon
+codepoints and the letter i and nothing else: 356 KB became 1.9 KB. Only glyphs were
+removed. The name table is untouched, which is the whole point of it being here - the file
+still calls itself "Material Icons" while being named MaterialIcons.ttf, and that mismatch
+is exactly what the fonts conformance suite asserts on. The licence is the Apache License
+2.0, reproduced in full below for folly and applying identically here.
 
 
 ================================================================================

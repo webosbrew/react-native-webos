@@ -148,6 +148,85 @@ function copyTree(from, to) {
     }
 }
 
+// The fonts an app ships, and where React Native's own tooling already puts them.
+//
+// `npx react-native-asset` reads an `assets` array out of the app's react-native.config.js
+// and copies every font it finds under those directories into each platform's app - into
+// the bundle on iOS, into assets/fonts on Android. The convention that grew around it is
+// ./assets/fonts, which is what an app has if it has never configured anything, so both are
+// read here: the convention always, and whatever the app told react-native-asset as well.
+// Following that rather than inventing a webOS-specific layout is the whole point - an app
+// ships its fonts once and three platforms find them.
+//
+// They land FLAT in <appdir>/fonts, which is what platform/FontRegistry.cpp scans, and
+// deliberately not inside the assets/ tree beside them. Metro writes its own tree as
+// `assets/<path from the project root>`, so an app with an image under ./assets already
+// produces <appdir>/assets/assets/...; putting the font directory in there too would make
+// the one path the runtime has to be sure of something Metro can collide with.
+function fontsIn(directory) {
+    const found = [];
+    for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+        const full = path.join(directory, entry.name);
+        if (entry.isDirectory()) {
+            // Recursive, because react-native-asset is: an app may sort its fonts into
+            // per-family subdirectories and still expect all of them to be linked.
+            found.push(...fontsIn(full));
+        } else if (/\.(ttf|otf|ttc)$/i.test(entry.name)) {
+            found.push(full);
+        }
+    }
+    return found;
+}
+
+function stageFonts(projectRoot, stage) {
+    const directories = ['assets/fonts'];
+    const configPath = path.join(projectRoot, 'react-native.config.js');
+    if (fs.existsSync(configPath)) {
+        try {
+            const configured = require(configPath).assets;
+            if (Array.isArray(configured)) {
+                directories.push(...configured);
+            }
+        } catch (error) {
+            // Not fatal. The config may be ESM, or may require a dependency that is not
+            // installed; either way the convention above still holds and an app that has
+            // its fonts in the usual place is packaged correctly without it.
+            console.warn(`package-webos: could not read react-native.config.js: ${error.message}`);
+        }
+    }
+
+    const staged = new Map();
+    for (const directory of new Set(directories)) {
+        const from = path.resolve(projectRoot, directory);
+        if (!fs.existsSync(from) || !fs.statSync(from).isDirectory()) {
+            continue;
+        }
+        for (const font of fontsIn(from)) {
+            const name = path.basename(font);
+            // The filename IS one of the two names a fontFamily can resolve to - Android's
+            // spelling, and the one react-native-vector-icons uses on Android - so two
+            // files that flatten to one name are two fonts claiming one identity. First
+            // wins, and the loser is named, because the alternative is an app whose icons
+            // silently come out of the wrong font.
+            if (staged.has(name) && staged.get(name) !== font) {
+                console.warn(`package-webos: two fonts named ${name}; keeping ${staged.get(name)}`);
+                continue;
+            }
+            staged.set(name, font);
+        }
+    }
+
+    if (staged.size === 0) {
+        return 0;
+    }
+    const fontsDir = path.join(stage, 'fonts');
+    fs.mkdirSync(fontsDir, {recursive: true});
+    for (const [name, font] of staged) {
+        fs.copyFileSync(font, path.join(fontsDir, name));
+    }
+    return staged.size;
+}
+
 // Everything below here exists so that two runs of this script over identical sources
 // produce a byte-identical ipk - which matters because an ipk is what a user installs, and
 // "did the artefact I am about to publish come from the source I think it did" is only
@@ -337,6 +416,13 @@ function packageApp(argv) {
                 'package-webos: no hermesc found, packaging the source bundle instead - ' +
                     'the first frame will be about five times slower.',
             );
+        }
+
+        // After the bundle, because Metro's --assets-dest has just written into the stage
+        // and this must not be what created <stage>/fonts if there is nothing to put in it.
+        const fontCount = stageFonts(process.cwd(), stage);
+        if (fontCount > 0) {
+            console.log(`fonts    ${fontCount} file(s)`);
         }
 
         fs.writeFileSync(

@@ -1,5 +1,6 @@
 #include "TextSupport.h"
 
+#include "FontRegistry.h"
 #include "WebOSDefaults.h"
 
 #include <QtGui/QFontMetrics>
@@ -154,7 +155,14 @@ FontFit fontFitFor(const ParagraphAttributes &paragraphAttributes, qreal maximum
 QFont fontFor(const TextAttributes &textAttributes, float defaultPixelSize) {
     QFont font;
     if (!textAttributes.fontFamily.empty()) {
-        font.setFamily(QString::fromStdString(textAttributes.fontFamily));
+        // Not the app's string verbatim: it goes through the registration table first, so
+        // that a font the app SHIPS is found under either of the two names React Native
+        // apps use for one - the family inside the file, which is what iOS matches, and the
+        // filename stem, which is what Android matches. fonts::familyStackFor also appends
+        // the default stack behind whatever the app asked for, which is what makes a
+        // fontFamily nobody has fall back to the same face as unstyled text rather than to
+        // fontconfig's own idea. See platform/FontRegistry.h.
+        font.setFamily(fonts::familyStackFor(QString::fromStdString(textAttributes.fontFamily)));
     } else {
         // Unstyled text gets a family too, rather than whatever fontconfig happens to
         // prefer - which on a television is Miso, a condensed clock face 24% narrower than

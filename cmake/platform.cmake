@@ -155,6 +155,11 @@ add_library(${TARGET} OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSTextView.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextSupport.cpp"
+        # The app's own fonts. Here rather than in react_webos_platform because it is
+        # QFontDatabase and nothing else, and because the table it builds is read by
+        # TextSupport.cpp two lines above - a compat build compiles both of them once
+        # per ABI, so the pair stays inside whichever half is the one that runs.
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/FontRegistry.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/TextMeasure.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/KeyInput.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/FocusManager.cpp"

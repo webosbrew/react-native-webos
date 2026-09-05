@@ -26,9 +26,10 @@ inline constexpr float kDefaultFontSize = 14.0f;
 
 QString toQString(const AttributedString &attributedString);
 
-// The font one fragment asks for. fontFamily is passed to Qt's matcher, which falls back
-// to the system font when the TV has nothing by that name - the usual case, since a TV
-// ships few fonts and a React Native app names iOS or Android ones.
+// The font one fragment asks for. fontFamily is resolved against the fonts the app ships
+// (platform/FontRegistry.h) and then handed to Qt's matcher with the default stack behind
+// it, so a name nobody has falls back to the same face unstyled text gets rather than to
+// whatever fontconfig prefers.
 // `defaultPixelSize` is what a fragment with no fontSize of its own gets. It is a
 // parameter rather than a constant because a control and a paragraph want different
 // answers - Sandstone sets an input's text at 1.25rem where React Native's cross-platform

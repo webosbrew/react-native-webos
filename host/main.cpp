@@ -412,7 +412,24 @@ int main(int argc, char *argv[]) {
                                            "unhandled rejection here, with timestamps.",
                                            "path");
     parser.addOption(logFileOption);
+    // The fonts an app ships. On a television these are in the ipk and the runtime finds
+    // them beside the executable; here the executable is build-host/host/rn-host and the
+    // app is a bundle passed by path, so there is nowhere for the runtime to look and the
+    // directory has to be said out loud. Without this the desktop could not exercise an
+    // app's own fonts at all, and a font bug would only be reachable on a set.
+    const QCommandLineOption fontsOption("fonts",
+                                         "Directory of .ttf/.otf files to register, as an "
+                                         "ipk's fonts/ would be.", "dir");
+    parser.addOption(fontsOption);
     parser.process(app);
+
+    // Read by platform/FontRegistry.cpp when ReactHost is constructed, a few dozen lines
+    // below. Through the environment rather than a call, because on a television the same
+    // registration runs inside a compat build's ABI seam and main() is outside it - see
+    // registerApplicationFonts.
+    if (parser.isSet(fontsOption)) {
+        qputenv("RN_WEBOS_FONTS", parser.value(fontsOption).toLocal8Bit());
+    }
 
     if (parser.isSet(logFileOption)) {
         const QString path = parser.value(logFileOption);
