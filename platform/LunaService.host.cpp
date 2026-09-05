@@ -68,12 +68,22 @@ std::string LunaService::callSync(const std::string &uri, const std::string &pay
 // Subscriptions never fire. The events behind them - app lifecycle, foreground changes -
 // are things a desktop window does not have, and inventing them would make the host
 // disagree with the television about when an app is active.
-void LunaService::subscribe(const std::string &uri, const std::string &payload,
-                            QObject * /*owner*/,
-                            std::function<void(const std::string &json)> /*onMessage*/,
-                            bool /*publicBus*/) {
+//
+// Null rather than a handle, and a caller is expected to read it: it is the same answer a
+// television gives when the call cannot be put on the bus at all, so a module that degrades
+// honestly on one degrades honestly on the other without a second code path. NetInfo is the
+// one that does.
+LunaService::Subscription *LunaService::subscribe(const std::string &uri,
+                                                  const std::string &payload, QObject * /*owner*/,
+                                                  std::function<void(const std::string &json)> /*onMessage*/,
+                                                  bool /*publicBus*/) {
     report("subscribe", uri, payload);
+    return nullptr;
 }
+
+// Nothing was ever registered, so there is nothing to take off the bus. Defined rather than
+// left out so that a module's destructor is the same code on both targets.
+void LunaService::cancel(Subscription * /*subscription*/) {}
 
 bool LunaService::event(QEvent *event) {
     return QObject::event(event);

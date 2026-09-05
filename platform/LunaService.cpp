@@ -110,22 +110,38 @@ void LunaService::callWithoutRuntime(const std::string &uri, const std::string &
     }
 }
 
-namespace {
-
-// A standing subscription's state, kept alive for the life of the process along with the
-// HContext libhelpers keeps a pointer to.
-struct Subscription {
+// A standing subscription's state, kept alive along with the HContext libhelpers keeps a
+// pointer to.
+struct LunaService::Subscription {
     HContext context{};
     QObject *owner{nullptr};
     std::function<void(const std::string &)> onMessage;
+
+    // Held across the check and the post below, and taken again by cancel(). libhelpers
+    // answers on its own thread; cancel() runs on the owner's. Without the lock a reply
+    // that has already read `cancelled` as false can still call postEvent on a QObject the
+    // other thread is in the middle of destroying, and that is the one window
+    // HUnregisterServiceCallback does not close - it stops libhelpers making new calls, not
+    // one already inside a callback frame.
+    std::mutex delivery;
+    bool cancelled{false};
 };
+
+namespace {
 
 bool onSubscriptionMessage(LSHandle * /*handle*/, LSMessage *message, void *rawContext) {
     auto *context = static_cast<HContext *>(rawContext);
-    auto *subscription = static_cast<Subscription *>(context->userdata);
+    auto *subscription = static_cast<LunaService::Subscription *>(context->userdata);
     const char *payload = HLunaServiceMessage(message);
     std::string body = payload != nullptr ? payload : "{}";
 
+    std::lock_guard<std::mutex> lock(subscription->delivery);
+    if (subscription->cancelled) {
+        return true;
+    }
+    // Safe under the lock and only under it: cancel() has not returned, so the owner is
+    // still alive. An event posted just before a cancel is dropped by Qt anyway -
+    // ~QObject calls removePostedEvents - so the queued case needs nothing further.
     QCoreApplication::postEvent(
             subscription->owner,
             new RunnableEvent([subscription, body = std::move(body)]() {
@@ -179,9 +195,10 @@ std::string LunaService::callSync(const std::string &uri, const std::string &pay
     return call->reply;
 }
 
-void LunaService::subscribe(const std::string &uri, const std::string &payload, QObject *owner,
-                            std::function<void(const std::string &json)> onMessage,
-                            bool publicBus) {
+LunaService::Subscription *LunaService::subscribe(const std::string &uri,
+                                                  const std::string &payload, QObject *owner,
+                                                  std::function<void(const std::string &json)> onMessage,
+                                                  bool publicBus) {
     auto *subscription = new Subscription();
     subscription->owner = owner;
     subscription->onMessage = std::move(onMessage);
@@ -195,7 +212,33 @@ void LunaService::subscribe(const std::string &uri, const std::string &payload, 
         LOG(ERROR) << "[luna] subscribe failed on the " << (publicBus ? "public" : "private")
                    << " bus: " << uri;
         delete subscription;
+        return nullptr;
     }
+    return subscription;
+}
+
+void LunaService::cancel(Subscription *subscription) {
+    if (subscription == nullptr) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(subscription->delivery);
+        subscription->cancelled = true;
+    }
+    // The bus half. HUnregisterServiceCallback is in the NDK's libhelpers header and is
+    // exported by libhelpers.so.2 on all fourteen firmware dumps this port checks against,
+    // webOS 3.23 through 43.21 - so there is no version below which this silently does
+    // nothing.
+    if (HUnregisterServiceCallback(&subscription->context) < 0) {
+        LOG(WARNING) << "[luna] unsubscribe was refused; the subscription may still be live";
+    }
+    // The struct is DELIBERATELY not freed. libhelpers hands its own thread a pointer into
+    // it and offers no way to learn when that thread is finished with it, so freeing here
+    // trades a subscription leak for a use-after-free - the worse of the two by a distance.
+    // What actually has to go is the subscription: connman goes on pushing status at a
+    // handle for as long as it is registered, and it is the registration, not this
+    // allocation, that survives an app teardown. Tens of bytes, once per cancel, and a
+    // cancel happens when a module is torn down rather than in any loop an app can drive.
 }
 
 LunaService::LunaService(std::shared_ptr<CallInvoker> jsInvoker, int interfaceVersion)

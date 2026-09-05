@@ -174,6 +174,10 @@ add_library(${TARGET} OBJECT
         "${CMAKE_CURRENT_LIST_DIR}/../platform/CrashHandler.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebOSImageMaterial.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/Networking.cpp"
+        # Compiled for both targets. It talks to the bus only through LunaService, whose
+        # host stub reports no subscription at all - so the desktop exercises the module's
+        # honest-degradation path rather than needing a second implementation of it.
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/NetInfo.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ImageLoader.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/Qt50Compat.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/WebSocketModule.cpp"

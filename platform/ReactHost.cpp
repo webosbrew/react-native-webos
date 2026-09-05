@@ -14,6 +14,7 @@
 #include "JSRuntimeFactory.h"
 #include "KeyInput.h"
 #include "LunaService.h"
+#include "NetInfo.h"
 #include "Networking.h"
 #include "WebSocketModule.h"
 #include "MountingManager.h"
@@ -795,6 +796,18 @@ void ReactHost::installBindings() {
                                 return std::make_shared<LunaService>(callInvoker,
                                                                      lifeCycleVersion_);
                             }
+                            // Whether the set is online, and being told when that changes.
+                            // An app reaches it by importing
+                            // @react-native-community/netinfo, which metro-config.js
+                            // redirects to js/netinfo.webos.js; this is what that shim
+                            // talks to.
+                            if (name == NetInfo::kModuleName) {
+                                return std::make_shared<NetInfo>(
+                                        callInvoker,
+                                        [this](const std::string &event, folly::dynamic payload) {
+                                            emitDeviceEvent(event, std::move(payload));
+                                        });
+                            }
                             if (name == Networking::kModuleName) {
                                 return std::make_shared<Networking>(
                                         callInvoker,
@@ -1288,12 +1301,12 @@ void ReactHost::subscribeToLifeCycle(bool version2) {
                                                                         : json);
                         if (version2) {
                             // The refused subscription is left in place rather than
-                            // cancelled: LunaService has no way to cancel one - "nothing
-                            // here has ever needed to" - and the bus rejected this call,
-                            // so what is left behind is a local callback that can never be
-                            // invoked again, not a live subscription. One dead handle for
-                            // the life of the process is a smaller price than a cancel API
-                            // that exists for this one caller.
+                            // cancelled. LunaService::cancel exists now - NetInfo needed
+                            // it - but there is nothing here for it to take off the bus:
+                            // the hub rejected this call, so what is left behind is a
+                            // local callback that can never be invoked again, and its
+                            // owner is the message queue thread, which outlives the
+                            // process anyway.
                             LOG(WARNING) << "[lifecycle] falling back to "
                                             "registerNativeApp; this firmware has no "
                                             "version 2 interface";

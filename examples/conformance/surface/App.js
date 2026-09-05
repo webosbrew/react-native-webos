@@ -21,6 +21,10 @@ import * as RN from 'react-native';
 // every platform's device events arrive on, and the Keyboard check below needs to put one
 // on the wire by hand. See that entry.
 import RCTDeviceEventEmitter from 'react-native/Libraries/EventEmitter/RCTDeviceEventEmitter';
+// Not React Native's either, and here for the same reason as the two entries at the end of
+// API_CHECKS: it is what an app imports to ask whether the television is online, and
+// metro-config.js is what makes the name resolve without the package being installed.
+import NetInfo from '@react-native-community/netinfo';
 
 const {
     AccessibilityInfo, ActivityIndicator, Alert, Animated, Appearance, AppState, BackHandler,
@@ -189,6 +193,50 @@ const API_CHECKS = [
         return 'ok';
     }],
     ['console', () => (typeof console.log === 'function' ? 'present' : 'missing')],
+    // NetInfo is not React Native's, and it is checked here anyway for the reason at the
+    // top of this file: what matters is whether the imports an ordinary app writes without
+    // thinking resolve to something that works, and an app asking whether the television is
+    // online writes this one. metro-config.js answers the bare specifier, so the package
+    // does not have to be installed for the import to resolve.
+    //
+    // The SHAPE is asserted and the VALUE deliberately is not. On a set with a cable in it
+    // this reads `ethernet`; on the host target there is no bus, so it reads `unknown` and
+    // that is a pass - the whole point of this module is that it degrades to "I do not
+    // know" instead of inventing a connection, and a check that demanded `isConnected` be
+    // true would be asserting exactly the fabricated data it replaced.
+    ['NetInfo.fetch', () =>
+        NetInfo.fetch().then(state => {
+            const types = ['unknown', 'none', 'cellular', 'wifi', 'bluetooth', 'ethernet',
+                           'wimax', 'vpn', 'other'];
+            if (!types.includes(state.type)) throw new Error(`type ${String(state.type)}`);
+            if (state.isConnected !== null && typeof state.isConnected !== 'boolean') {
+                throw new Error(`isConnected ${String(state.isConnected)}`);
+            }
+            if (state.isInternetReachable !== null &&
+                typeof state.isInternetReachable !== 'boolean') {
+                throw new Error(`isInternetReachable ${String(state.isInternetReachable)}`);
+            }
+            return `${state.type} connected=${String(state.isConnected)} ` +
+                `internet=${String(state.isInternetReachable)}`;
+        })],
+    // Subscribe and unsubscribe. A listener is called with the current state soon after it
+    // subscribes - that is the contract apps rely on for their first read - so this waits
+    // for that call rather than only for addEventListener to return without throwing.
+    ['NetInfo.addEventListener', () =>
+        new Promise((resolve, reject) => {
+            let unsubscribe;
+            const timer = setTimeout(() => {
+                if (unsubscribe) unsubscribe();
+                reject(new Error('listener was never called'));
+            }, 4000);
+            unsubscribe = NetInfo.addEventListener(state => {
+                clearTimeout(timer);
+                unsubscribe();
+                // After unsubscribing, nothing more may arrive. Nothing here can prove that
+                // over a finite wait, so this settles on the one delivery it was promised.
+                resolve(`heard ${String(state.type)}, unsubscribed`);
+            });
+        })],
 ];
 
 // Components, checked by rendering. An import that resolves proves nothing: the view behind

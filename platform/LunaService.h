@@ -68,9 +68,14 @@ public:
     // way and there is no other way to hear it: pressing Home hands the surface to another
     // app without the compositor ever telling Qt the window stopped being active.
     //
-    // `owner` is where replies are delivered - on its thread, through an event - and the
-    // subscription lives as long as the process does. Nothing here cancels one, because
-    // nothing here has ever needed to.
+    // `owner` is where replies are delivered - on its thread, through an event.
+    //
+    // Returns a handle, or nullptr if the call could not be made at all - which the host
+    // target always answers, having no bus. A caller whose subscription lasts as long as
+    // the process may ignore it, and the lifecycle and memory-pressure callers do; a caller
+    // whose subscription belongs to something shorter-lived MUST cancel(), because the
+    // callback holds `owner` and calls into whatever it captured. See NetInfo, which is
+    // owned by a JavaScript runtime and so outlived by neither the process nor the bus.
     //
     // `publicBus` chooses which of luna-service2's two hubs the call goes out on, and it is
     // false for exactly one thing: the memory-pressure signal, which SAM publishes through
@@ -80,9 +85,21 @@ public:
     // cannot see a private-bus signal at all. Everything else an app talks to is a service
     // on the public bus, which is why that is the default and why it stayed hard-coded for
     // as long as it did.
-    static void subscribe(const std::string &uri, const std::string &payload, QObject *owner,
-                          std::function<void(const std::string &json)> onMessage,
-                          bool publicBus = true);
+    struct Subscription;
+    static Subscription *subscribe(const std::string &uri, const std::string &payload,
+                                   QObject *owner,
+                                   std::function<void(const std::string &json)> onMessage,
+                                   bool publicBus = true);
+
+    // Takes a subscription off the bus and stops delivering to its owner. Null is accepted,
+    // so a caller that keeps whatever subscribe() returned can cancel unconditionally.
+    //
+    // MUST be called on the owner's thread, and before the owner is destroyed. That is what
+    // makes it safe: libhelpers answers on a thread of its own, so the only way to be sure
+    // no further reply is posted to a QObject that is going away is to hold a lock the
+    // delivery side also takes, and to take it from the thread that is doing the
+    // destroying.
+    static void cancel(Subscription *subscription);
 
     // Public because the reply callback libhelpers invokes is a free function, and it is
     // the thing that owns one of these between the call and the answer.

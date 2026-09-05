@@ -130,6 +130,14 @@ const PLATFORM_PACKAGES = {
     // to the native view, where a prop missing from validAttributes is dropped in silence -
     // so an app using one of those gets no error and no behaviour. See the shim's header.
     'react-native-video': path.join(__dirname, 'js', 'Video.webos.js'),
+    // Whether the television is online, which nothing here could answer before. The
+    // package's every platform is native code, so a TV app that imports it does not bundle
+    // at all - and the previous answer, shimming whatever network library an app happened
+    // to use, could only invent a connected interface that never changed. This one is a
+    // subscription to the set's own connection manager: platform/NetInfo.cpp holds it, and
+    // js/netinfo.webos.js is the mapping onto NetInfo's state object, with the fields it
+    // cannot answer written down there rather than guessed at.
+    '@react-native-community/netinfo': path.join(__dirname, 'js', 'netinfo.webos.js'),
 };
 
 // withWebOS(config) -> config
