@@ -771,11 +771,12 @@ void ReactHost::installBindings() {
                 std::make_shared<RuntimeSchedulerCallInvoker>(instance_->getRuntimeScheduler());
         const QSize screenSize = screenSize_;
         auto bundlePath = bundlePath_;
-        TurboModuleBinding::install(
-                runtime,
-                TurboModuleProviderFunctionTypeWithRuntime(
-                        [this, callInvoker, screenSize, bundlePath](jsi::Runtime & /*runtime*/,
-                                      const std::string &name) -> std::shared_ptr<TurboModule> {
+        // Making a module is one thing; keeping it alive is another, and turboModules_ is
+        // what does the second - see its declaration in the header for what went wrong
+        // without it.
+        auto makeTurboModule = [this, callInvoker, screenSize, bundlePath](
+                                       jsi::Runtime & /*runtime*/,
+                                       const std::string &name) -> std::shared_ptr<TurboModule> {
                             // Without ExceptionsManager, getEnforcing throws while
                             // reporting some other error, and the error that mattered is
                             // never printed.
@@ -894,6 +895,22 @@ void ReactHost::installBindings() {
                                 return std::make_shared<StatusBarManager>(callInvoker);
                             }
                             return DefaultTurboModules::getTurboModule(name, callInvoker);
+        };
+
+        TurboModuleBinding::install(
+                runtime,
+                TurboModuleProviderFunctionTypeWithRuntime(
+                        [this, makeTurboModule](jsi::Runtime &rt, const std::string &name)
+                                -> std::shared_ptr<TurboModule> {
+                            const auto found = turboModules_.find(name);
+                            if (found != turboModules_.end()) {
+                                return found->second;
+                            }
+                            auto module = makeTurboModule(rt, name);
+                            if (module != nullptr) {
+                                turboModules_.emplace(name, module);
+                            }
+                            return module;
                         }));
     });
 }

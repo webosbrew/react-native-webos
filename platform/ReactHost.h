@@ -25,11 +25,20 @@
 
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class QObject;
 class QQuickItem;
 class QQuickWindow;
+
+namespace facebook::react {
+// Declared rather than included. ReactCommon/TurboModule.h drags in
+// react/bridging/EventEmitter.h, whose member is called `emit` - which Qt has as a macro,
+// so the desktop build stops on a header this one only needs a pointer to. A
+// std::unordered_map of std::shared_ptr never needs the pointee complete.
+class TurboModule;
+}  // namespace facebook::react
 
 namespace facebook::react::webos {
 
@@ -334,6 +343,24 @@ private:
     // Shared rather than held by value: the TurboModule provider is installed before any
     // bundle is loaded, and SourceCode is asked for the path long afterwards.
     std::shared_ptr<std::string> bundlePath_{std::make_shared<std::string>()};
+
+    // Every TurboModule this host has handed to JavaScript, by name, and the only strong
+    // reference to any of them.
+    //
+    // React Native caches TurboModules by name in its TurboModuleManagers - see
+    // TurboModuleBinding::getModule, which says so - and this platform had no equivalent:
+    // the provider made a fresh module per lookup and let go of it, so the C++ object's
+    // life was the life of the JavaScript object wrapping it. That is fine for a module
+    // that is only a bag of methods, and it is fatal for one holding platform state. It
+    // was measured on a uh6100: NetInfo subscribed to connectionmanager, connman replied,
+    // and 67 ms later Hermes collected the last JavaScript reference to the module, ran
+    // ~NetInfo, and cancelled the subscription - taking the queued first status with it.
+    // The app then reported `unknown` for ever.
+    //
+    // LAST MEMBER, deliberately: members are destroyed in reverse declaration order, so
+    // this one goes first - before the runtime, whose jsi objects the modules hold, and
+    // before everything else a module's destructor might reach for.
+    std::unordered_map<std::string, std::shared_ptr<TurboModule>> turboModules_;
 };
 
 }  // namespace facebook::react::webos
