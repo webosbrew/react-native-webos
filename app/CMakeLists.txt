@@ -52,13 +52,14 @@ target_link_libraries(rn-example PRIVATE
 #
 # THE COST IS REAL AND IT IS MEASURED. rn-app, stripped, for armv7:
 #
-#   4,581,620   no --export-dynamic
-#   5,470,452   --dynamic-list of _ZN8facebook*, _ZN5folly*, _ZN6google*, YG*,
-#               react_native_assert*                                        +889 kB
-#   6,084,852   --export-dynamic                                          +1,503 kB
+#   4,581,620   neither                                              baseline
+#   4,585,716   cmake/module-exports.map                                +4 kB
+#   6,084,852   --export-dynamic                                    +1,503 kB
 #
-# That is a third of the executable, it is paid by every app whether or not it ships a
-# module, and strip does not touch it: .dynsym and .dynstr are allocated sections the loader
+# The list won. --export-dynamic exports all 11,646 globals at a mean of 107 characters of
+# mangled name, a third of the executable in string table that strip cannot remove, paid by
+# every app whether or not it ships a module. What is in the list and what it costs to be
+# wrong is in cmake/module-exports.map
 # reads. On a partition where one set was found at 97% full with 17.9 MB free, 1.5 MB is not
 # a rounding error, and this is the number to come back to if the runtime ever has to lose
 # weight.

@@ -1,0 +1,43 @@
+# What a native module may resolve out of the executable, and nothing else.
+#
+# react_nativemodule_core is an OBJECT library, so TurboModule's constructor is linked into
+# rn-app and exists in no .so - a plugin cannot resolve it unless the executable exports it.
+# The vtable and typeinfo are here for a different reason: TurboModule has no key function,
+# so both are emitted WEAKLY wherever they are needed, in the plugin as well as here. The
+# executable exporting them is what preempts the plugin's copies and leaves one type
+# identity; without that there would be two, and dynamic_cast between them would fail
+# silently rather than loudly.
+#
+# LongLivedObject is not needed by a module that only returns values, but any module whose
+# codegen'd spec returns a Promise reaches it, which is most of them.
+#
+# WHY A LIST AND NOT --export-dynamic. Measured on the armv7 build, stripped:
+#
+#   4,581,620   neither                                             baseline
+#   4,585,716   this list                                             +4 kB
+#   6,084,852   --export-dynamic                                   +1,503 kB
+#
+# --export-dynamic puts all 11,646 global symbols in .dynsym at a mean of 107 characters
+# each - 900-character std::__detail::__variant::__gen_vtable_impl instantiations among
+# them, which no plugin will ever call. That is a third of the executable in string table,
+# it is paid by every app whether or not it ships a module, and strip cannot remove it
+# because .dynsym and .dynstr are allocated. /media/developer has been seen at 97% full
+# with 17.9 MB free.
+#
+# The cost of being wrong here is bounded and visible: a module needing something absent
+# fails at dlopen with `undefined symbol`, ModuleLoader refuses it by name through PmLog,
+# and the app carries on. Add the symbol here and rebuild the runtime. That is a worse
+# failure than exporting everything, but it is a rare one paid by a module author who can
+# read a log, against 1.5 MB paid by every television.
+{
+  _ZN8facebook5react11TurboModule*;
+  _ZNK8facebook5react11TurboModule*;
+  _ZTVN8facebook5react11TurboModuleE;
+  _ZTIN8facebook5react11TurboModuleE;
+  _ZTSN8facebook5react11TurboModuleE;
+  _ZN8facebook5react15LongLivedObject*;
+  _ZTVN8facebook5react15LongLivedObjectE;
+  _ZTIN8facebook5react15LongLivedObjectE;
+  _ZTSN8facebook5react15LongLivedObjectE;
+  _ZN8facebook5react25LongLivedObjectCollection*;
+};

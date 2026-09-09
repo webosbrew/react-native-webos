@@ -197,5 +197,9 @@ endfunction()
 #
 # The cost is measured, not assumed: see the note in app/CMakeLists.txt where it is applied.
 function(rn_webos_export_dynamic TARGET)
-    target_link_options(${TARGET} PRIVATE "LINKER:--export-dynamic")
+    # A LIST, not --export-dynamic: the difference is 1.5 MB of string table in every app.
+    # cmake/module-exports.map says what is in it and what it costs to be wrong.
+    set(map "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/module-exports.map")
+    target_link_options(${TARGET} PRIVATE "LINKER:--dynamic-list=${map}")
+    set_property(TARGET ${TARGET} APPEND PROPERTY LINK_DEPENDS "${map}")
 endfunction()
