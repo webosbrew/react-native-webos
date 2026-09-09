@@ -115,3 +115,49 @@ add_probe(p8-tv-focus
         jsinspector jsinspector_tracing jsinspector_cdp jsinspector_network
         oscompat rrc_legacyviewmanagerinterop
         pthread atomic)
+
+# --- the native-module instruments ---------------------------------------------------
+#
+# Three shared objects that exercise platform/ModuleLoader.cpp end to end, driven from
+# JavaScript by examples/conformance/modules. They are instruments and not products: no ipk
+# packages them and cmake/Runtime.cmake does not stage them, exactly as no probe above is
+# shipped. What they are for is that a contract nobody has exercised is not a contract.
+#
+# Outside the `if (NOT RN_WEBOS_HOST)` above on purpose. The loader is portable C++ - dlfcn,
+# folly and jsi - and the desktop is the machine where the suite can actually be RUN. The
+# cross build compiles the same three for armv7 so that the ARM link, which is the half that
+# tests the export surface on the target, is exercised by every build.
+#
+#   cmake --build build-host --target rn-module-probe rn-module-shadow rn-module-stale
+#   ./build-host/host/rn-host --modules build-host/modules --bundle <the suite> --smoke 8000
+set(RN_WEBOS_MODULE_PROBE_DIR "${CMAKE_BINARY_DIR}/modules" CACHE INTERNAL
+        "Where the native-module instruments are staged")
+
+# The one that works. RN_PROBE_MODULE_NAME defaults to RNWebOSModuleProbe.
+rn_webos_add_module(NAME probe
+        SOURCES module-probe.cpp
+        OUT_DIR "${RN_WEBOS_MODULE_PROBE_DIR}")
+
+# The one that lies about itself. Byte for byte the same code as probe.so, described by a
+# sidecar claiming it was built against a React Native this runtime is not - which is the
+# ONE check that can refuse before any of the module's code has run, so it is the one worth
+# proving works. What the suite asserts is both halves of the promise: that the name is not
+# registered, and that the app started anyway.
+rn_webos_add_module(NAME stale
+        SOURCES module-probe.cpp
+        OUT_DIR "${RN_WEBOS_MODULE_PROBE_DIR}"
+        DEFINES RN_PROBE_MODULE_NAME="RNWebOSModuleStale"
+        WRONG_REACT_NATIVE "react-native 0.72.0")
+
+# The one that tries to be NetInfo. Its sidecar is honest and its ABI is right, so it loads;
+# what it must not do is take a name the runtime serves itself. Two separate mechanisms stop
+# it - the provider consults plugins last, and addModule refuses the name - and the suite
+# checks the outcome an app would see: WebOSNetInfo is still NetInfo. The name is the one
+# platform/NetInfo.h publishes, because claiming an invented name would test nothing.
+rn_webos_add_module(NAME shadow
+        SOURCES module-probe.cpp
+        OUT_DIR "${RN_WEBOS_MODULE_PROBE_DIR}"
+        DEFINES RN_PROBE_MODULE_NAME="WebOSNetInfo")
+
+add_custom_target(rn-module-probes
+        DEPENDS rn-module-probe rn-module-stale rn-module-shadow)

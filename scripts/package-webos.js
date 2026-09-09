@@ -132,9 +132,10 @@ function findHermesc() {
     return null;
 }
 
-function copyTree(from, to) {
+function copyTree(from, to, skip = new Set()) {
     fs.mkdirSync(to, {recursive: true});
     for (const entry of fs.readdirSync(from, {withFileTypes: true})) {
+        if (skip.has(entry.name)) continue;
         const src = path.join(from, entry.name);
         const dst = path.join(to, entry.name);
         if (entry.isDirectory()) {
@@ -367,7 +368,12 @@ function packageApp(argv) {
         if (runtime.includes('lean')) notes.push('bytecode only');
         if (runtime.startsWith('compat')) notes.push('webOS 1 and up, no <Video>');
         console.log(`runtime  ${runtimeDir}${notes.length ? `  (${notes.join(', ')})` : ''}`);
-        copyTree(runtimeDir, stage);
+        // Everything the runtime stages EXCEPT its include/ directory. Those headers are
+        // the SDK half of the native-module contract - what a module author compiles
+        // against - and a television has no compiler. /media/developer is small enough
+        // that one set was found at 97% full with 17.9 MB free, so shipping something with
+        // no reader on the device is not a rounding error to be waved through.
+        copyTree(runtimeDir, stage, new Set(['include']));
 
         // Metro writes the assets tree relative to --assets-dest, and <Image> resolves by
         // that path at runtime, so it has to land in the application directory itself.

@@ -7,6 +7,7 @@
     "LICENSE",
     "NOTICE",
     "js",
+    "include",
     "runtime",
     "runtime-lean",
     "runtime-compat",

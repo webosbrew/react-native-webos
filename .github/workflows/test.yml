@@ -193,7 +193,7 @@ jobs:
           cmake -B build-host -G Ninja -DRN_WEBOS_HOST=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build-host --target rn-host
+          cmake --build build-host --target rn-host rn-module-probes
       - uses: actions/cache/save@v4
         if: always()
         with:
@@ -302,6 +302,31 @@ jobs:
             --dev false --bundle-output /tmp/fonts.js > /dev/null
           xvfb-run -a ./build-host/host/rn-host --bundle /tmp/fonts.js --size 1280x720 \
             --fonts examples/conformance/fonts/assets/fonts --smoke 15000
+
+      # A FIFTH suite, for the mechanism that lets an app ship native code at all: a .so at
+      # <appdir>/lib/modules/, checked against the runtime's ABI before it is opened, and
+      # its TurboModules appended to the provider chain.
+      #
+      # It takes no keys either, and it needs an argument for the same reason the fonts
+      # suite does: on a television lib/modules/ is inside the ipk, and here the app is a
+      # bundle passed by path with nowhere for the runtime to look.
+      #
+      # WHAT IT WOULD CATCH. The assertion that matters is not "a module loaded" - it is
+      # that the method answering came from inside probe.so, which the module proves with
+      # dladdr on its own code. The failure it exists for is the export surface: React
+      # Native's TurboModule core is an OBJECT library, so TurboModule's constructor is
+      # linked into rn-app and into no shared library, and an executable's ordinary symbol
+      # table is not what the loader reads. Linked without --export-dynamic, every check
+      # here fails at once with `undefined symbol: _ZN8facebook5react11TurboModuleC2E...` -
+      # measured, by relinking rn-host without it. Two of the three instruments must be
+      # REFUSED, and the suite asserts the app started anyway.
+      - name: An app's own native modules load, and the wrong ones do not
+        run: |
+          npx react-native bundle --platform webos \
+            --entry-file examples/conformance/modules/index.js \
+            --dev false --bundle-output /tmp/modules.js > /dev/null
+          xvfb-run -a ./build-host/host/rn-host --bundle /tmp/modules.js \
+            --modules build-host/modules --smoke 15000
 
       # More than one, because they fail differently. basic is the smallest thing that mounts
       # anything at all; navigation drives the JavaScript native-stack, which is where a

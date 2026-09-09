@@ -33,6 +33,7 @@ class QQuickItem;
 class QQuickWindow;
 
 namespace facebook::react {
+class CallInvoker;
 // Declared rather than included. ReactCommon/TurboModule.h drags in
 // react/bridging/EventEmitter.h, whose member is called `emit` - which Qt has as a macro,
 // so the desktop build stops on a header this one only needs a pointer to. A
@@ -86,6 +87,7 @@ class KeyInput;
 class WebOSEventBeat;
 class WebOSAnimationChoreographer;
 class AnimationFrameQueue;
+class ModuleLoader;
 
 class ReactHost {
 public:
@@ -207,6 +209,17 @@ public:
 
 private:
     void installBindings();
+    // Opens the .so modules an app ships and registers what they hand back. Called from
+    // installBindings once the runtime's CallInvoker exists and before TurboModuleBinding
+    // is installed - see platform/ModuleLoader.h for why the order of the checks inside
+    // matters more than the order of anything out here.
+    void loadNativeModules(const std::shared_ptr<CallInvoker> &callInvoker,
+                           uint32_t qrealWidth);
+    // Whether this runtime answers to `name` itself, so that a plugin claiming it can be
+    // refused rather than silently ignored. Static because it is a fact about the platform
+    // rather than about one host.
+    static bool servesModuleName(const std::string &name,
+                                 const std::shared_ptr<CallInvoker> &callInvoker);
     // Sets __webosLaunchParameters in the runtime from launchParameters_. Called whenever
     // those change - the arguments being parsed, and every relaunch that carries any -
     // because installBindings only gets to install the global once.
@@ -357,6 +370,17 @@ private:
     // ~NetInfo, and cancelled the subscription - taking the queued first status with it.
     // The app then reported `unknown` for ever.
     //
+    // The modules an app shipped as .so files, and the dlopen handles behind them.
+    //
+    // SECOND-TO-LAST, for the same reason the map below is last: a plugin's TurboModule
+    // holds jsi objects exactly as a built-in one does, so it has to be released before
+    // instance_ and before everything else its destructor might reach for. The map below
+    // caches the same shared_ptr under the same name once JavaScript has asked for it, so
+    // the two drop their references one after the other and neither ordering surprises the
+    // other. c153bb3 is what happens when a module outlives - or predeceases - what it
+    // holds.
+    std::unique_ptr<ModuleLoader> nativeModules_;
+
     // LAST MEMBER, deliberately: members are destroyed in reverse declaration order, so
     // this one goes first - before the runtime, whose jsi objects the modules hold, and
     // before everything else a module's destructor might reach for.

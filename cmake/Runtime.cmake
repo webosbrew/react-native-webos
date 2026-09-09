@@ -49,6 +49,25 @@ function(webos_add_runtime)
     set(_cmds
             COMMAND "${CMAKE_COMMAND}" -E rm -rf "${RT_OUT}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${RT_OUT}/lib"
+            # Where an app stages the native modules it ships. Made empty rather than left
+            # absent so that the shape of a runtime says what it accepts - platform/
+            # ModuleLoader.cpp treats a missing directory as "this app has no native
+            # modules", which is the ordinary case, so its absence would be indistinguishable
+            # from the feature not existing.
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${RT_OUT}/lib/modules"
+            # The public headers a module author compiles against.
+            #
+            # Here, in the runtime, rather than only in the repository: an app installs this
+            # package from npm and never clones anything, so `#include
+            # <react-native-webos/ModuleAbi.h>` has to resolve against something the package
+            # contains. scripts/pack-runtime.sh tars the whole directory and publish.yml
+            # unpacks it into the tarball, so staging it here is all it takes to ship it.
+            #
+            # This is also why the header includes nothing of this port's - see its own
+            # comment. React Native's headers come from the app's own node_modules, which a
+            # module author has anyway; nothing else of platform/ has to leave the tree.
+            COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${WEBOS_RUNTIME_MODULE_DIR}/../include" "${RT_OUT}/include"
             # Named rn-app rather than after whichever example built it: appinfo.json's
             # "main" is what the shell runs, and an app writing its own appinfo should not
             # have to know which sample this came from.

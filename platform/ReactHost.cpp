@@ -15,6 +15,7 @@
 #include "JSRuntimeFactory.h"
 #include "KeyInput.h"
 #include "LunaService.h"
+#include "ModuleLoader.h"
 #include "NetInfo.h"
 #include "Networking.h"
 #include "WebSocketModule.h"
@@ -25,6 +26,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <string_view>
 #include <iomanip>
 #include <utility>
 #include <QtCore/QCoreApplication>
@@ -569,6 +571,79 @@ ReactHost::ReactHost(QQuickItem *rootItem)
 
 ReactHost::~ReactHost() {
     stopSurface();
+    // Before the members are destroyed, which is the point of it being here rather than in
+    // ~ModuleLoader: `the runtime is going away` and `this object is being freed` are two
+    // different moments, and a module that owns a thread or a luna subscription needs the
+    // first one while the runtime it may still call into is intact. See RNRegistrar's
+    // onRuntimeTeardown.
+    if (nativeModules_ != nullptr) {
+        nativeModules_->runTeardown();
+    }
+}
+
+// Whether this runtime answers to `name` itself.
+//
+// Asked only of a plugin, and only at the moment it registers, so that a module calling
+// itself NetInfo is REFUSED with an explanation rather than accepted into a map nothing
+// will ever consult. The provider below already makes shadowing impossible by consulting
+// plugins last; this is what makes it legible.
+//
+// The two halves of the answer are deliberately different in kind. This port's own modules
+// are listed by their kModuleName CONSTANTS, not by string literals - the same symbols the
+// provider tests against, so a module renamed in CoreModules.h cannot drift out of this
+// list without the compiler saying so. React Native's own are answered by asking
+// DefaultTurboModules, because that list is upstream's and changes without us: three of its
+// entries are behind feature flags, so no literal here could be right on every build. It
+// costs one throwaway module per plugin registration, all of them plain constructors that
+// subscribe to nothing - which is precisely why the same trick is NOT used for the list
+// above, where constructing a NetInfo to find out that it exists would open a luna
+// subscription to answer a question about a name.
+bool ReactHost::servesModuleName(const std::string &name,
+                                 const std::shared_ptr<CallInvoker> &callInvoker) {
+    static const std::string_view ours[] = {
+            ExceptionsManager::kModuleName,  DeviceInfo::kModuleName,
+            Appearance::kModuleName,         LunaService::kModuleName,
+            NetInfo::kModuleName,            Networking::kModuleName,
+            BlobModule::kModuleName,         FileReaderModule::kModuleName,
+            WebSocketModule::kModuleName,    SourceCode::kModuleName,
+            DevSettings::kModuleName,        AppState::kModuleName,
+            AccessibilityInfoModule::kModuleName,
+            Vibration::kModuleName,          Clipboard::kModuleName,
+            ImageLoaderModule::kModuleName,  DevMenu::kModuleName,
+            DeviceEventManager::kModuleName,
+            LinkingManager::kModuleName,     StatusBarManager::kModuleName,
+    };
+    for (const std::string_view mine : ours) {
+        if (name == mine) {
+            return true;
+        }
+    }
+    return DefaultTurboModules::getTurboModule(name, callInvoker) != nullptr;
+}
+
+// Where an app's own .so modules are, and the one call that opens them.
+//
+//   <appdir>/lib/modules   what an ipk carries. lib/ is already on the loader's path
+//                          through the executable's $ORIGIN/lib RPATH, so a module that
+//                          links libjsi or the shipped libstdc++ finds them where it sits.
+//   $RN_WEBOS_MODULES      an override, which is how `rn-host --modules <dir>` reaches this
+//                          without the desktop host needing an application directory laid
+//                          out like an ipk. Additive, exactly as RN_WEBOS_FONTS is, and for
+//                          the same reason: a run that adds one module under test must
+//                          still get the ones the app ships.
+void ReactHost::loadNativeModules(const std::shared_ptr<CallInvoker> &callInvoker,
+                                  uint32_t qrealWidth) {
+    const std::string appDir = QCoreApplication::applicationDirPath().toStdString();
+    nativeModules_ = std::make_unique<ModuleLoader>(
+            callInvoker, appDir, qrealWidth,
+            [callInvoker](const std::string &name) {
+                return servesModuleName(name, callInvoker);
+            });
+    nativeModules_->loadFrom(appDir + "/lib/modules");
+    const QByteArray override = qgetenv("RN_WEBOS_MODULES");
+    if (!override.isEmpty()) {
+        nativeModules_->loadFrom(override.toStdString());
+    }
 }
 
 void ReactHost::installBindings() {
@@ -779,6 +854,18 @@ void ReactHost::installBindings() {
                 std::make_shared<RuntimeSchedulerCallInvoker>(instance_->getRuntimeScheduler());
         const QSize screenSize = screenSize_;
         auto bundlePath = bundlePath_;
+
+        // The native modules an app ships as shared objects, opened HERE - after the
+        // runtime and its invoker exist, and before TurboModuleBinding::install below, so
+        // that the first thing JavaScript asks for can already be a plugin's. See
+        // platform/ModuleLoader.h for the order the checks happen in and why that order is
+        // the whole design.
+        //
+        // sizeof(qreal) rather than a word about it: this file is inside the Qt layer, so
+        // in a compat build it is compiled once per ABI and each copy knows its own answer.
+        // That is the same question app/abiguard.cpp asks the television, arriving here
+        // already settled.
+        loadNativeModules(callInvoker, static_cast<uint32_t>(sizeof(qreal)));
         // Making a module is one thing; keeping it alive is another, and turboModules_ is
         // what does the second - see its declaration in the header for what went wrong
         // without it.
@@ -902,7 +989,19 @@ void ReactHost::installBindings() {
                             if (name == StatusBarManager::kModuleName) {
                                 return std::make_shared<StatusBarManager>(callInvoker);
                             }
-                            return DefaultTurboModules::getTurboModule(name, callInvoker);
+                            if (auto core =
+                                        DefaultTurboModules::getTurboModule(name, callInvoker)) {
+                                return core;
+                            }
+                            // LAST, and that position is a guarantee rather than a
+                            // preference: everything above is a module this runtime serves
+                            // itself, so a plugin claiming one of those names can never be
+                            // reached from here no matter what it registered. ModuleLoader
+                            // refuses such a name outright as well, so the case is
+                            // diagnosed rather than merely harmless - but the ordering is
+                            // what makes it harmless even if that check is ever wrong.
+                            return nativeModules_ != nullptr ? nativeModules_->find(name)
+                                                             : nullptr;
         };
 
         TurboModuleBinding::install(

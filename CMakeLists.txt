@@ -85,6 +85,11 @@ set(WEBOS_SDK "/opt/arm-webos-linux-gnueabi_sdk-buildroot" CACHE PATH
 
 include(flags)
 include(react-native)
+# After react-native.cmake, which is what settles RN_DIR - the package this build's ABI tag
+# is read out of. Before anything is compiled, because it defines what every translation
+# unit here must agree about with a module loaded at runtime.
+include(NativeModule)
+rn_webos_module_abi_definitions()
 include(third-party)
 include(hermes)
 include(reactcommon)

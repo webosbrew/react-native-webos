@@ -36,6 +36,52 @@ target_link_libraries(rn-example PRIVATE
         # directly. glibc keeps it in libdl until 2.34, and the television is on 2.12.
         ${CMAKE_DL_LIBS})
 
+# WHAT A dlopen'ED NATIVE MODULE LINKS AGAINST, AND WHAT IT COSTS.
+#
+# React Native's TurboModule core is a CMake OBJECT library (cmake/platform.cmake says why
+# the whole closure has to be), so TurboModule's out-of-line code is linked into this
+# executable and exists in no shared library at all. A module at <appdir>/lib/modules/ has
+# exactly ONE undefined React Native symbol - measured on the instrument in probes/:
+#
+#   _ZN8facebook5react11TurboModuleC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE
+#   St10shared_ptrINS0_11CallInvokerEE
+#
+# - and everything else it needs is in libjsi.so, which is shared. Without this option
+# dlopen fails on that one symbol, which `nm rn-app` will happily show you is present: an
+# executable's ordinary symbol table is not what the loader consults.
+#
+# THE COST IS REAL AND IT IS MEASURED. rn-app, stripped, for armv7:
+#
+#   4,581,620   no --export-dynamic
+#   5,470,452   --dynamic-list of _ZN8facebook*, _ZN5folly*, _ZN6google*, YG*,
+#               react_native_assert*                                        +889 kB
+#   6,084,852   --export-dynamic                                          +1,503 kB
+#
+# That is a third of the executable, it is paid by every app whether or not it ships a
+# module, and strip does not touch it: .dynsym and .dynstr are allocated sections the loader
+# reads. On a partition where one set was found at 97% full with 17.9 MB free, 1.5 MB is not
+# a rounding error, and this is the number to come back to if the runtime ever has to lose
+# weight.
+#
+# The narrow list is NOT taken, and the reason is the failure it produces rather than the
+# 600 kB it saves. A module needing one symbol nobody thought to put on the list fails at
+# dlopen with an undefined reference to a function that is demonstrably inside the binary
+# doing the loading - the single most confusing failure this whole mechanism can produce. It
+# would happen on a television, where there is no console, and it would be paid by a module
+# author who cannot see this file. The list above is right for the ONE instrument in probes/,
+# which needs exactly one symbol; a module built from a codegen spec that returns a Promise
+# already reaches further, into react_bridging's LongLivedObject, and nobody can enumerate
+# where the next one will reach. Correct and fat beats lean and occasionally inexplicable,
+# for a mechanism on its first landing.
+#
+# The third option, not taken either and the one worth revisiting: make the TurboModule core
+# a SHARED library rather than one of the OBJECT libraries, so a module resolves it the
+# ordinary way and nothing has to be exported at all. That is a change to React Native's own
+# link closure - RN_WEBOS_LIBS in cmake/platform.cmake - and it has to be right about which
+# of the sixty-odd libraries a module may reach, which is the narrow list's problem again
+# with an ODR violation waiting behind a wrong answer.
+rn_webos_export_dynamic(rn-example)
+
 # The stubs are a link-time fiction, so no RPATH may point at them. lib/ is where the ipk
 # puts what it does ship, and $ORIGIN is resolved by the loader at startup.
 set_target_properties(rn-example PROPERTIES
@@ -126,6 +172,8 @@ target_link_libraries(rn-official PRIVATE
         qt5-tv
         ${CMAKE_DL_LIBS})
 
+rn_webos_export_dynamic(rn-official)
+
 set_target_properties(rn-official PROPERTIES
         SKIP_BUILD_RPATH TRUE
         BUILD_WITH_INSTALL_RPATH TRUE
@@ -203,6 +251,13 @@ if (RN_WEBOS_COMPAT)
             # nameable even though no television has both.
             qt5-compat
             ${CMAKE_DL_LIBS})
+    # Same as the single-ABI executables. The sealing is unaffected: cmake/seal.cmake makes
+    # each half's symbols LOCAL in the object file, and --export-dynamic exports what is
+    # global - so a sealed half stays invisible to the other half and to a module, which is
+    # exactly right. A module that names a Qt type must match the half that won, which is
+    # what RNModuleAbi::qrealWidth is for.
+    rn_webos_export_dynamic(rn-example-compat)
+
     set_target_properties(rn-example-compat PROPERTIES
             SKIP_BUILD_RPATH TRUE
             BUILD_WITH_INSTALL_RPATH TRUE

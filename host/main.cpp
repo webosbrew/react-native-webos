@@ -421,6 +421,17 @@ int main(int argc, char *argv[]) {
                                          "Directory of .ttf/.otf files to register, as an "
                                          "ipk's fonts/ would be.", "dir");
     parser.addOption(fontsOption);
+    // The native modules an app ships as .so files, for the same reason --fonts exists: on
+    // a television they are at <appdir>/lib/modules and the runtime finds them beside the
+    // executable, but here the executable is build-host/host/rn-host and the app is a
+    // bundle passed by path, so there is nowhere for the runtime to look. Without this the
+    // whole loader - the ABI checks, the registrar, the refusals - would be reachable only
+    // on a set, which is exactly the position that makes a mechanism go untested.
+    const QCommandLineOption modulesOption("modules",
+                                           "Directory of native module .so files and their "
+                                           "sidecar .json, as an ipk's lib/modules/ would "
+                                           "be.", "dir");
+    parser.addOption(modulesOption);
     parser.process(app);
 
     // Read by platform/FontRegistry.cpp when ReactHost is constructed, a few dozen lines
@@ -429,6 +440,12 @@ int main(int argc, char *argv[]) {
     // registerApplicationFonts.
     if (parser.isSet(fontsOption)) {
         qputenv("RN_WEBOS_FONTS", parser.value(fontsOption).toLocal8Bit());
+    }
+    // Read by platform/ReactHost.cpp's loadNativeModules, through the environment for the
+    // reason above it: on a television the same registration runs inside a compat build's
+    // ABI seam, and main() is outside it.
+    if (parser.isSet(modulesOption)) {
+        qputenv("RN_WEBOS_MODULES", parser.value(modulesOption).toLocal8Bit());
     }
 
     if (parser.isSet(logFileOption)) {

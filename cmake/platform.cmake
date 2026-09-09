@@ -74,10 +74,22 @@ add_library(react_webos_platform OBJECT
         # over there would be two sets of counters with one log line between them. The file
         # is <atomic> and nothing else; see platform/ImageStageCounters.h.
         "${CMAKE_CURRENT_LIST_DIR}/../platform/ImageStageCounters.cpp"
+        # The .so modules an app ships, and the ABI checking that has to happen before one
+        # of them is trusted. Here rather than in the Qt layer for JsLog's reason and one of
+        # its own: a compat build compiles the Qt layer twice and seals each copy, so a
+        # loader over there would be two loaders with one lib/modules/ between them - two
+        # dlopens of the same file, two RNRegistrars, and a module registered twice under
+        # one name. It needs dlfcn, folly and jsi and nothing of Qt's; the one Qt fact it
+        # cannot get for itself, sizeof(qreal), is handed to it by ReactHost.
+        "${CMAKE_CURRENT_LIST_DIR}/../platform/ModuleLoader.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/../platform/JSRuntimeFactory.cpp")
 
 target_include_directories(react_webos_platform PUBLIC
         "${REACT_COMMON_DIR}/react/renderer/componentregistry/native"
+        # The public contract header, which the loader includes by the same
+        # <react-native-webos/ModuleAbi.h> spelling a module author writes. PUBLIC so the Qt
+        # layer sees it too - ReactHost holds a ModuleLoader, whose header mentions the type.
+        "${CMAKE_CURRENT_LIST_DIR}/../include"
         "${CMAKE_CURRENT_LIST_DIR}/../platform")
 
 target_link_libraries(react_webos_platform
@@ -88,7 +100,13 @@ target_link_libraries(react_webos_platform
         react_renderer_core
         jsi
         folly_runtime
-        glog)
+        glog
+        # dlopen and dlsym, for ModuleLoader.cpp. glibc keeps them in libdl until 2.34 and
+        # the television is on 2.12, so this is a real library rather than an empty variable
+        # there - and it has to be named HERE rather than only on the executables, because
+        # everything that links this layer inherits the reference. The probes did not name
+        # it and stopped linking the moment the loader arrived.
+        ${CMAKE_DL_LIBS})
 
 target_compile_reactnative_options(react_webos_platform PRIVATE)
 
