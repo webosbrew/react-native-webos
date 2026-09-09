@@ -19,8 +19,11 @@ constexpr const char *kStatusUri = "luna://com.webos.service.connectionmanager/g
 }  // namespace
 
 NetInfo::NetInfo(std::shared_ptr<CallInvoker> jsInvoker, EventSender sendEvent)
-    : TurboModule(std::string(kModuleName), std::move(jsInvoker)),
+    : Module(std::string(kModuleName), std::move(jsInvoker)),
       sendEvent_(std::move(sendEvent)) {
+    method<&NetInfo::getStatus>("getStatus");
+    constant<&NetInfo::subscribed>("subscribed");
+
     // Subscribed here rather than on the first call from JavaScript, so that the status is
     // usually already in hand by the time an app asks. An app's first NetInfo.fetch() tends
     // to happen in the effect of its first screen, which is several frames after the module
@@ -60,38 +63,34 @@ void NetInfo::onStatus(const std::string &json) {
     sendEvent_(std::string(kStatusEvent), latest_);
 }
 
-jsi::Value NetInfo::get(jsi::Runtime &runtime, const jsi::PropNameID &name) {
-    const std::string property = name.utf8(runtime);
+// Not a method: whether the subscription call ever went out. False on the host target, which
+// has no bus, and it means no status is ever coming - so js/netinfo.webos.js can answer
+// immediately instead of waiting out a timeout with nothing to wait for. A refusal from the
+// service itself is a different thing and does not show here; it arrives as a status with
+// returnValue false.
+//
+// Read once and cached by TurboModule::get, which is correct for this and would not be for
+// anything that changes: this is settled in the constructor above and only unset by the
+// destructor, by which time there is no JavaScript left to read it.
+bool NetInfo::subscribed() const {
+    return subscription_ != nullptr;
+}
 
-    // Not a method: whether the subscription call ever went out. False on the host target,
-    // which has no bus, and it means no status is ever coming - so js/netinfo.webos.js can
-    // answer immediately instead of waiting out a timeout with nothing to wait for. A
-    // refusal from the service itself is a different thing and does not show here; it
-    // arrives as a status with returnValue false.
-    if (property == "subscribed") {
-        return jsi::Value(subscription_ != nullptr);
+// getStatus() -> Promise<object|null>, resolving with connectionmanager's own payload as it
+// arrived, or null if none has arrived yet. Always resolves and never rejects: "I do not
+// know" is a legitimate answer to this question and the JavaScript side has a state for it,
+// whereas a rejection would make every caller write a catch to reach the same place.
+//
+// The global Promise rather than AsyncPromise, because there is nothing asynchronous here:
+// the answer is already in hand and AsyncPromise's whole apparatus - a CallInvoker hop and a
+// LongLivedObject to keep the promise alive across it - exists for a result that is not.
+jsi::Value NetInfo::getStatus(jsi::Runtime &runtime) {
+    auto promise = runtime.global().getPropertyAsObject(runtime, "Promise");
+    auto resolve = promise.getPropertyAsFunction(runtime, "resolve");
+    if (!haveStatus_) {
+        return resolve.callWithThis(runtime, promise, jsi::Value::null());
     }
-
-    if (property != "getStatus") {
-        return jsi::Value::undefined();
-    }
-
-    // getStatus() -> Promise<object|null>, resolving with connectionmanager's own payload
-    // as it arrived, or null if none has arrived yet. Always resolves and never rejects:
-    // "I do not know" is a legitimate answer to this question and the JavaScript side has a
-    // state for it, whereas a rejection would make every caller write a catch to reach the
-    // same place.
-    return jsi::Function::createFromHostFunction(
-            runtime, name, 0,
-            [this](jsi::Runtime &rt, const jsi::Value & /*thisValue*/,
-                   const jsi::Value * /*arguments*/, size_t /*count*/) -> jsi::Value {
-                auto promise = rt.global().getPropertyAsObject(rt, "Promise");
-                auto resolve = promise.getPropertyAsFunction(rt, "resolve");
-                if (!haveStatus_) {
-                    return resolve.callWithThis(rt, promise, jsi::Value::null());
-                }
-                return resolve.callWithThis(rt, promise, jsi::valueFromDynamic(rt, latest_));
-            });
+    return resolve.callWithThis(runtime, promise, jsi::valueFromDynamic(runtime, latest_));
 }
 
 bool NetInfo::event(QEvent *event) {

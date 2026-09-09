@@ -18,11 +18,13 @@
  * a function that is demonstrably inside the binary doing the loading, and every check below
  * fails at once. See cmake/NativeModule.cmake.
  *
- * THE THREE INSTRUMENTS, all built from one source (probes/CMakeLists.txt):
+ * THE INSTRUMENTS (probes/CMakeLists.txt). The first three are one source built three times,
+ * because what differs between them is a name and a sidecar and not any code:
  *
  *   probe.so    honest sidecar, ordinary name           must load and answer
  *   stale.so    sidecar claiming react-native 0.72.0    must be refused BEFORE dlopen
  *   shadow.so   honest sidecar, claims WebOSNetInfo     must load and be refused the name
+ *   base.so     written against the base class          must load, convert, and resolve
  *
  * The two refusals are the half that a mechanism usually gets wrong, because a refusal path
  * that has never been taken is a refusal path that does not work. stale.so exercises the
@@ -31,7 +33,14 @@
  * having executed the module's code. shadow.so exercises the other kind: a module that is
  * perfectly compatible and simply must not be allowed to be NetInfo.
  *
- * AND THAT THE APP STARTS ANYWAY. Two of the three modules are refused during startup, and
+ * base.so is a different question, and the last three checks below are it: not whether the
+ * loader works, which the first three instruments settle, but whether
+ * include/react-native-webos/Module.h is enough to write a module WITH. Arguments and a
+ * return value converted by react/bridging, a property that is a value, and a promise
+ * resolved from a worker thread - which is also the only end-to-end check that
+ * cmake/module-exports.map exports what AsyncPromise reaches.
+ *
+ * AND THAT THE APP STARTS ANYWAY. Two of the four modules are refused during startup, and
  * the suite running at all is the assertion: if a refusal aborted the load, nothing here
  * would print. The explicit check below says so out loud so that the property is named
  * rather than inferred from the absence of a crash.
@@ -51,6 +60,9 @@ import {check, is, report} from '../behaviour/harness';
 
 // What the loader is expected to have registered, and what it is expected to have refused.
 const PROBE = 'RNWebOSModuleProbe';
+// The one written against include/react-native-webos/Module.h rather than against a raw
+// methodMap_ - probes/module-base.cpp, which is also the shape a module author is offered.
+const BASE = 'RNWebOSModuleBase';
 const STALE = 'RNWebOSModuleStale';
 // platform/NetInfo.h's own name, because shadowing an invented name would test nothing.
 const NETINFO = 'WebOSNetInfo';
@@ -150,6 +162,75 @@ export default function App() {
       }
       return 'the platform module kept its name';
     });
+
+    // --- the base class ---------------------------------------------------------------
+    //
+    // A module written as a class, with react/bridging converting what crosses. The three
+    // checks below are the three things a raw methodMap_ module cannot show: that an
+    // argument arrives converted, that a value property is a value, and that a promise
+    // resolved from another thread reaches JavaScript.
+
+    const base = TurboModuleRegistry.get(BASE);
+
+    // ARGUMENTS AND A RETURN VALUE. Nothing in probes/module-base.cpp reads a jsi::Value or
+    // builds a jsi::String: it takes (std::string, double) and returns std::string, and the
+    // conversion in both directions is the base class's. A wrong count, a wrong order or a
+    // wrong type would show up here as the wrong string rather than as a crash.
+    check('a base-class method converts its arguments and its result', () => {
+      if (!base) {
+        throw new Error(
+          `TurboModuleRegistry.get('${BASE}') is null - build rn-module-base and point ` +
+            'rn-host at the directory it staged base.so in',
+        );
+      }
+      const answer = base.repeat('ab', 3);
+      const [text, file] = String(answer).split('@');
+      if (text !== 'ababab') {
+        throw new Error(`repeat('ab', 3) returned ${JSON.stringify(text)}, not 'ababab'`);
+      }
+      // The second parameter is a std::optional, so leaving it out is legal rather than a
+      // thrown "Expected argument in position 1 to be passed" - which is what a generated
+      // spec does, and what this deliberately does not.
+      const once = String(base.repeat('ab')).split('@')[0];
+      if (once !== 'ab') {
+        throw new Error(`repeat('ab') returned ${JSON.stringify(once)}, not 'ab'`);
+      }
+      // The same proof the probe uses: this can only have been produced inside base.so.
+      if (!file || !file.endsWith('/base.so')) {
+        throw new Error(`repeat answered from ${file}, not from a base.so`);
+      }
+      return answer;
+    });
+
+    // A VALUE, NOT A FUNCTION. platform/NetInfo.cpp's `subscribed` needs this and is read
+    // exactly this way - `!Native.subscribed` - so a property that came back as a function
+    // would be truthy and the JavaScript would silently take the wrong branch.
+    check('a base-class property reads as a value', () => {
+      if (typeof base.base === 'function') {
+        throw new Error('the property came back as a function, so it was registered as one');
+      }
+      if (typeof base.base !== 'string' || !base.base.endsWith('/base.so')) {
+        throw new Error(`the property is ${JSON.stringify(base.base)}`);
+      }
+      return base.base;
+    });
+
+    // A PROMISE RESOLVED FROM A WORKER THREAD, which is the shape of every module that does
+    // real work, and the only end-to-end check of whether cmake/module-exports.map covers
+    // AsyncPromise: it reaches LongLivedObjectCollection, which lives in the executable, and
+    // a missing pattern there is a dlopen failure rather than a wrong answer.
+    check('a base-class promise resolves from another thread', () =>
+      base.answerLater('later').then(answer => {
+        const [text, file] = String(answer).split('@');
+        if (text !== 'later') {
+          throw new Error(`answerLater resolved with ${JSON.stringify(text)}`);
+        }
+        if (!file || !file.endsWith('/base.so')) {
+          throw new Error(`answerLater answered from ${file}, not from a base.so`);
+        }
+        return answer;
+      }),
+    );
 
     // Named rather than inferred: two of the three modules were refused during startup, and
     // the app is running. A loader that treated a bad module as fatal would have taken the

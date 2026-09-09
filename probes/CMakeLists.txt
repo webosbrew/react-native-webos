@@ -159,5 +159,13 @@ rn_webos_add_module(NAME shadow
         OUT_DIR "${RN_WEBOS_MODULE_PROBE_DIR}"
         DEFINES RN_PROBE_MODULE_NAME="WebOSNetInfo")
 
+# The one written against include/react-native-webos/Module.h, which is the shape an author is
+# offered. Its own file says what the suite asserts through it; what matters here is that it is
+# added exactly as the three above are - the same one call, with no include directory named,
+# because the base class needs four of React Native's and rn_webos_add_module supplies them.
+rn_webos_add_module(NAME base
+        SOURCES module-base.cpp
+        OUT_DIR "${RN_WEBOS_MODULE_PROBE_DIR}")
+
 add_custom_target(rn-module-probes
-        DEPENDS rn-module-probe rn-module-stale rn-module-shadow)
+        DEPENDS rn-module-probe rn-module-stale rn-module-shadow rn-module-base)

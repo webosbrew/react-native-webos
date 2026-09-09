@@ -103,12 +103,95 @@ function(_rn_webos_newest_version FILE PREFIX OUT)
     set(${OUT} "${_best}" PARENT_SCOPE)
 endfunction()
 
+# Where React Native's ReactCommon is, from wherever this file happens to have been included.
+#
+# THE POINT OF THIS IS THAT IT WORKS OUT OF TREE. Inside the repository cmake/react-native.cmake
+# has already settled it and REACT_COMMON_DIR is simply believed. Outside, there is no such
+# file: the author has an npm install and a toolchain, this .cmake comes out of the installed
+# package, and React Native is a sibling of it in the same node_modules. That is a relationship
+# the package can work out for itself, and asking the author to state it - a second copy of a
+# path npm already decided - is a thing to be wrong about on the day the package moves under a
+# scope, or does not.
+#
+# So: RN_DIR or NODE_MODULES if either was given, otherwise walk up from this file looking for
+# a node_modules with react-native in it. Both layouts are covered by the two patterns, since
+# a scoped install puts the package one directory deeper than an unscoped one and the walk
+# passes through node_modules either way.
+function(_rn_webos_react_common OUT)
+    if (DEFINED REACT_COMMON_DIR AND EXISTS "${REACT_COMMON_DIR}/jsi/jsi/jsi.h")
+        set(${OUT} "${REACT_COMMON_DIR}" PARENT_SCOPE)
+        return()
+    endif ()
+
+    set(_candidates "")
+    if (DEFINED RN_DIR)
+        list(APPEND _candidates "${RN_DIR}/ReactCommon")
+    endif ()
+    if (DEFINED NODE_MODULES)
+        list(APPEND _candidates "${NODE_MODULES}/react-native/ReactCommon")
+    endif ()
+    set(_dir "${RN_WEBOS_MODULE_CMAKE_DIR}")
+    foreach (_step RANGE 6)
+        list(APPEND _candidates
+                "${_dir}/node_modules/react-native/ReactCommon"
+                "${_dir}/react-native/ReactCommon")
+        get_filename_component(_dir "${_dir}" DIRECTORY)
+    endforeach ()
+
+    foreach (_candidate IN LISTS _candidates)
+        # jsi.h rather than the directory, because an empty or half-installed node_modules is
+        # a real state and finding it would be worse than not finding anything: the failure
+        # would be a missing header in the middle of a compile rather than this message.
+        if (EXISTS "${_candidate}/jsi/jsi/jsi.h")
+            get_filename_component(_candidate "${_candidate}" REALPATH)
+            set(${OUT} "${_candidate}" PARENT_SCOPE)
+            return()
+        endif ()
+    endforeach ()
+
+    message(FATAL_ERROR
+            "rn_webos_add_module: no react-native beside ${RN_WEBOS_MODULE_CMAKE_DIR}. Run npm "
+            "install in the app, or pass -DNODE_MODULES=<app>/node_modules.")
+endfunction()
+
+# libjsi.so, which is the ONE React Native library a module links rather than resolving out of
+# the executable - see the note on the function below for why it is the exception.
+#
+# Only consulted when the project has not already provided a `jsi` target: in this repository
+# React Native's own build defines one, and an app's build file may import it by hand. Outside
+# both, it is in the staged runtime this package ships, and there is no reason an author should
+# have to write out that path.
+function(_rn_webos_import_jsi)
+    if (TARGET jsi)
+        return()
+    endif ()
+    # Any of the staged runtimes will do. They differ in the Qt ABI they were built for and in
+    # what they carry, and libjsi.so names no Qt type in any of them.
+    file(GLOB _found "${RN_WEBOS_MODULE_CMAKE_DIR}/../runtime*/lib/libjsi.so")
+    if (NOT _found)
+        message(FATAL_ERROR
+                "rn_webos_add_module: no libjsi.so in ${RN_WEBOS_MODULE_CMAKE_DIR}/../runtime*/lib. "
+                "Add an IMPORTED target named jsi pointing at the one this app ships.")
+    endif ()
+    list(GET _found 0 _libjsi)
+    add_library(jsi SHARED IMPORTED)
+    set_target_properties(jsi PROPERTIES IMPORTED_LOCATION "${_libjsi}")
+endfunction()
+
 # A native module: one shared object plus the sidecar .json beside it.
 #
 #   rn_webos_add_module(NAME hello SOURCES hello.cpp OUT_DIR <where>)
 #
 # The .so and the .json land together in OUT_DIR, which is what an app stages at
 # <appdir>/lib/modules/ and what `rn-host --modules` is pointed at.
+#
+# It is ONE CALL, and the include path is the reason that is worth saying. React Native's
+# headers are laid out as one include root per component - TurboModule.h under
+# react/nativemodule/core, CallInvoker.h under callinvoker, jsi.h under jsi, and the
+# react/bridging headers the first of those pulls in rooted at ReactCommon itself - and an
+# author who has to name those four has to know a directory layout that is not theirs and
+# that upstream is free to change. So this names them, off the app's own node_modules; see
+# _rn_webos_react_common below for how that is found from outside this tree.
 #
 # WHAT A MODULE LINKS, and what it must not. It links jsi, because that is the one part of
 # ReactCommon that is a SHARED library - Hermes links it too, and two copies of jsi in one
@@ -144,8 +227,17 @@ function(rn_webos_add_module)
             SKIP_BUILD_RPATH TRUE
             BUILD_WITH_INSTALL_RPATH TRUE
             INSTALL_RPATH "$ORIGIN/..")
+    # This package's public headers, and React Native's own four roots beside them. The four
+    # are what <react-native-webos/Module.h> resolves against, and they are added here rather
+    # than left to the caller for the reason in the note above this function.
+    _rn_webos_react_common(_react_common)
     target_include_directories(${_target} PRIVATE
-            "${RN_WEBOS_MODULE_CMAKE_DIR}/../include")
+            "${RN_WEBOS_MODULE_CMAKE_DIR}/../include"
+            "${_react_common}/react/nativemodule/core"
+            "${_react_common}/callinvoker"
+            "${_react_common}/jsi"
+            "${_react_common}")
+    _rn_webos_import_jsi()
     target_link_libraries(${_target} PRIVATE jsi ${M_LIBS})
     if (M_DEFINES)
         target_compile_definitions(${_target} PRIVATE ${M_DEFINES})

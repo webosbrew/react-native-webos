@@ -34,12 +34,19 @@
  *
  * A platform module rather than a generated spec, for the same reason LunaService is one:
  * React Native has no NetInfo, so there is no spec to bridge against. See LunaService.h.
+ *
+ * WRITTEN ON THE SAME BASE CLASS AN APP'S MODULE WOULD USE, and deliberately: this is the
+ * module anyone shipping their own will read first, so it had better be the thing they should
+ * copy. It used to override TurboModule::get, which carries "DO NOT OVERRIDE - it will become
+ * final in a future release" and which is where a property lookup is CACHED - so the old shape
+ * built a fresh host function on every call from JavaScript and opted out of that caching
+ * without saying so. include/react-native-webos/Module.h fills methodMap_ instead.
  */
 #pragma once
 
 #include "LunaService.h"
 
-#include <ReactCommon/TurboModule.h>
+#include <react-native-webos/Module.h>
 
 #include <QtCore/QObject>
 
@@ -51,7 +58,7 @@
 
 namespace facebook::react::webos {
 
-class NetInfo : public QObject, public TurboModule {
+class NetInfo : public QObject, public rnwebos::Module<NetInfo> {
 public:
     static constexpr std::string_view kModuleName = "WebOSNetInfo";
 
@@ -65,14 +72,20 @@ public:
     NetInfo(std::shared_ptr<CallInvoker> jsInvoker, EventSender sendEvent);
     ~NetInfo() override;
 
-    facebook::jsi::Value get(facebook::jsi::Runtime &runtime,
-                             const facebook::jsi::PropNameID &name) override;
-
 protected:
     // The subscription's replies arrive as posted events, exactly as LunaService's do.
     bool event(QEvent *event) override;
 
 private:
+    // The two things JavaScript can reach, and they stay private: a member pointer's access
+    // is checked where it is FORMED, which is the constructor, so method<>() and constant<>()
+    // do not widen a class's interface the way a public trampoline would have to.
+    //
+    // getStatus() -> Promise<object|null>; `subscribed` is read as a value and not called,
+    // because the JavaScript side tests it directly and a function would always be truthy.
+    facebook::jsi::Value getStatus(facebook::jsi::Runtime &runtime);
+    bool subscribed() const;
+
     void onStatus(const std::string &json);
 
     EventSender sendEvent_;
