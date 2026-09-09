@@ -291,6 +291,12 @@ if (RN_WEBOS_COMPAT)
             TARGET rn-example-compat
             NAME rn-runtime-compat
             OUT "${RN_WEBOS_RUNTIME_DIR}-compat"
+            # This binary carries both Qt ABIs and picks one on the television, so which
+            # qreal a module would have to have been built for is not knowable while an ipk
+            # is being made. abi.json says `null` and package-webos.js declines to compare
+            # it rather than guessing - a module that names no Qt type says ANY and is
+            # unaffected, which is nearly all of them.
+            QREAL any
             LIBS
             "${CMAKE_BINARY_DIR}/shipped/libstdc++.so.6"
             "${CMAKE_BINARY_DIR}/shipped/libatomic.so.1"

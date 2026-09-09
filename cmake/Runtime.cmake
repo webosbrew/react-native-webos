@@ -16,7 +16,7 @@
 set(WEBOS_RUNTIME_MODULE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
 function(webos_add_runtime)
-    cmake_parse_arguments(RT "" "TARGET;OUT;NAME" "LIBS" ${ARGN})
+    cmake_parse_arguments(RT "" "TARGET;OUT;NAME;QREAL" "LIBS" ${ARGN})
     if (NOT RT_TARGET)
         message(FATAL_ERROR "webos_add_runtime: TARGET is required")
     endif ()
@@ -46,6 +46,19 @@ function(webos_add_runtime)
         set(RT_OUT "${RT_OUT}-webos1")
     endif ()
 
+    # Which qreal a module must have been built for, if it names any Qt type at all. The
+    # floor ABI's, because that is the Qt this binary was linked against - except for a
+    # compat runtime, which carries both halves and does not choose until app/compat.cpp has
+    # asked the television. Its caller passes ANY, and abi.json then says `null`: not
+    # "either is fine", but "this cannot be decided before the set is known".
+    if (NOT RT_QREAL)
+        if (qt5-abi-floor_QREAL STREQUAL "float")
+            set(RT_QREAL 4)
+        else ()
+            set(RT_QREAL 8)
+        endif ()
+    endif ()
+
     set(_cmds
             COMMAND "${CMAKE_COMMAND}" -E rm -rf "${RT_OUT}"
             COMMAND "${CMAKE_COMMAND}" -E make_directory "${RT_OUT}/lib"
@@ -68,6 +81,25 @@ function(webos_add_runtime)
             # module author has anyway; nothing else of platform/ has to leave the tree.
             COMMAND "${CMAKE_COMMAND}" -E copy_directory
             "${WEBOS_RUNTIME_MODULE_DIR}/../include" "${RT_OUT}/include"
+            # What this runtime IS, in the vocabulary a module's sidecar uses, so that
+            # scripts/package-webos.js can refuse a mismatched module while there is still a
+            # terminal to say so in - the check ModuleAbi.h calls the one that matters,
+            # because SAM sends a native app's stderr to /dev/null and a developer's shell
+            # does not. Written by the same script that writes a sidecar; see it for why one
+            # writer describes both halves of a comparison.
+            #
+            # Beside the runtime and NOT in the ipk: like include/, it has no reader on a
+            # television. package-webos.js skips both when it stages.
+            COMMAND "${CMAKE_COMMAND}"
+            "-DRUNTIME_ABI=ON"
+            "-DCXX=${CMAKE_CXX_COMPILER}"
+            "-DCXX_STD=${CMAKE_CXX_STANDARD}"
+            "-DHEADER_DIR=${WEBOS_RUNTIME_MODULE_DIR}/../include"
+            "-DHAVE_GLIBCXX=${RN_WEBOS_HAVE_GLIBCXX}"
+            "-DHAVE_CXXABI=${RN_WEBOS_HAVE_CXXABI}"
+            "-DQREAL_WIDTH=${RT_QREAL}"
+            "-DOUT=${RT_OUT}/abi.json"
+            -P "${WEBOS_RUNTIME_MODULE_DIR}/WriteModuleSidecar.cmake"
             # Named rn-app rather than after whichever example built it: appinfo.json's
             # "main" is what the shell runs, and an app writing its own appinfo should not
             # have to know which sample this came from.

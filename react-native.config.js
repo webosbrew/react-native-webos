@@ -55,6 +55,29 @@ module.exports = {
                     description:
                         'Name passed to AppRegistry.registerComponent [WebOSExample]',
                 },
+                {
+                    // Repeatable, hence the `parse` accumulator: commander hands the
+                    // previous value to it, and without one the last --module would be the
+                    // only one. `default: []` is what the first call accumulates onto.
+                    //
+                    // The same directory `rn-host --modules` is pointed at, deliberately: a
+                    // module verified on the desktop and a module put into an ipk should not
+                    // be two different paths to type.
+                    name: '--module <path>',
+                    description:
+                        'A native module to ship: a .so with its sidecar .json beside it, ' +
+                        'or a directory of them. Repeatable.',
+                    parse: (value, previous) => (previous || []).concat([value]),
+                    // A FUNCTION returning the empty list, not the empty list. The CLI
+                    // validates every option's `default` against boolean|number|string|
+                    // function and rejects the whole config file for an array - "Config
+                    // Validation Error: commands[0].options[10].default must be one of
+                    // [boolean, number, string, function]" - which stops `react-native`
+                    // running at all, not just this command. It calls a function default
+                    // with the project config, so this is the same value by the one route
+                    // the schema allows.
+                    default: () => [],
+                },
                 {name: '--dev', description: 'Bundle in development mode'},
             ],
             func: (argv, config, args) => packageApp(args),

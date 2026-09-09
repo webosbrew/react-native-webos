@@ -12,11 +12,16 @@
 // depends on, prebuilt for linux64, macOS and win64. `ares-package` from ares-cli (or
 // ares-cli-rs) has to be on PATH; it is what actually writes the .ipk.
 //
-// Where that stops: a JavaScript-only app. A native module - or any third-party package
-// carrying one - is not something this script can add, because there is no compiler here
-// and nothing to compile into. `react_codegen_rncore` is generated from JavaScript specs
-// (cmake/codegen.cmake) and the component registry is a link-time closure, so a new native
-// component means relinking the runtime itself: this repository, and the NDK with it.
+// A native module is staged, not compiled: --module points at a .so and the sidecar .json
+// beside it, already built against the runtime's headers by the app's own build (see
+// include/react-native-webos/ModuleAbi.h and cmake/NativeModule.cmake). There is no compiler
+// here, and there does not need to be - but the sidecar IS checked against the runtime being
+// staged, because this is the last moment a mismatch can be said out loud to somebody.
+//
+// Where that stops: a native COMPONENT. `react_codegen_rncore` is generated from JavaScript
+// specs (cmake/codegen.cmake) and the component registry is a link-time closure, so a new
+// native view means relinking the runtime itself: this repository, and the NDK with it. A
+// module is dlopened and appended to the TurboModule chain; a component is not.
 //
 // --component names the root the runtime starts, and it is the one flag an app cannot
 // leave at its default: it is written into appinfo.json as `rnComponent` (app/main.cpp
@@ -228,6 +233,234 @@ function stageFonts(projectRoot, stage) {
     return staged.size;
 }
 
+// The native modules an app ships as .so files, and the check that has to happen HERE.
+//
+// A module is a .so plus the sidecar .json beside it, staged into <appdir>/lib/modules/ -
+// exactly the pair cmake/NativeModule.cmake's rn_webos_add_module() produces, and exactly
+// what `rn-host --modules <dir>` is pointed at, so the directory that drives a desktop run
+// is the directory that goes into the ipk.
+//
+// DECLARED, NEVER FOUND BY CONVENTION, which is where this parts company with stageFonts
+// above. A font picked up out of ./assets/fonts that should not have been is a wasted 200 kB;
+// a .so picked up out of some build tree is native code in a signed package. So an app says
+// which ones it ships, twice over: --module for a path that changes between builds, and
+// `webos.modules` in react-native.config.js for a module the app always carries. Each is a
+// .so, or a directory of them.
+//
+// WHY THE CHECK IS HERE AND NOT ONLY ON THE TELEVISION. include/react-native-webos/ModuleAbi.h
+// calls this the check that matters, and the reason is one line: SAM sends a native app's
+// stderr to /dev/null, and the terminal this script runs in does not. The loader's refusal is
+// real - platform/ModuleLoader.cpp reads the same sidecar before it dlopens anything - but it
+// happens on a set, in a log an app author may never read, after an install. The same
+// comparison run here costs nothing and turns "the app starts and the feature is missing" into
+// a packaging error naming both sides.
+//
+// It is the SAME comparison, in the sense that matters: the same fields, the same directions,
+// the same vocabulary. cmake/Runtime.cmake stages abi.json beside rn-app, written by the very
+// script that writes a module's sidecar, so what is compared here is what the loader would
+// compare - rather than this file's idea of what the runtime probably is.
+const RN_QREAL_ANY = 0;
+const QREAL_WORDS = {0: 'any', 4: 'float', 8: 'double'};
+const ABI_FLAG_WORDS = [
+    [0x1, 'rtti'],
+    [0x2, 'exceptions'],
+    [0x4, 'cxx11-string'],
+    [0x8, 'debug-containers'],
+];
+
+// The bitfield in words, so a refusal says which switch differs instead of printing two
+// hexadecimal numbers and leaving the reader to subtract them. platform/ModuleLoader.cpp's
+// flagWords, in the other language.
+function flagWords(flags) {
+    const words = [];
+    let rest = flags;
+    for (const [bit, name] of ABI_FLAG_WORDS) {
+        if (flags & bit) words.push(name);
+        rest &= ~bit;
+    }
+    if (rest) words.push(`0x${rest.toString(16)}`);
+    return words.length ? words.join('+') : 'none';
+}
+
+// "3.4.31" as something orderable: dotted decimal, any number of components, missing
+// components read as zero, so "3.4" < "3.4.1" and "1.3" === "1.3.0" - which is what the
+// GLIBCXX_ and CXXABI_ tags mean.
+function versionSatisfied(needed, have) {
+    const a = String(needed).split('.').map(Number);
+    const b = String(have).split('.').map(Number);
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+        const left = a[i] || 0;
+        const right = b[i] || 0;
+        if (left !== right) return left < right;
+    }
+    return true;
+}
+
+// Empty means compatible; anything else is the reason, naming both sides in the order
+// ModuleLoader's refusals name them: the module's claim first, then what the runtime is.
+//
+// THE THREE CLASSES OF FIELD ARE ModuleAbi.h's, and this does not invent a fourth.
+// Exact for abiFlags, qrealWidth, reactNative and target, because each changes layout or
+// type identity and "newer" is not "compatible". Floor for cxxStd and the two symbol
+// version families, because the things they name promise backward compatibility. And
+// compiler and stdlib are NEVER compared - they are a correlate of ABI rather than a
+// determinant, and refusing "GNU 14.2.1" against "GNU 14.2.0" would reject a module that is
+// bit-for-bit compatible - so they appear only in the message.
+function abiIncompatibility(sidecar, runtime) {
+    const disagree = (what, theirs, ours) => `${what} ${theirs} (module) != ${ours} (runtime)`;
+
+    if (sidecar.abiFlags !== runtime.abiFlags) {
+        return disagree('build switches', flagWords(sidecar.abiFlags), flagWords(runtime.abiFlags));
+    }
+    // A module naming no Qt type says ANY and runs against either half. One that does name
+    // Qt cannot be placed against a compat runtime at all: that binary carries both ABIs and
+    // does not choose until it has asked the television, which is why abi.json says null
+    // rather than a width. Not a refusal - the loader will decide, correctly, on the set.
+    if (sidecar.qrealWidth !== RN_QREAL_ANY) {
+        if (runtime.qrealWidth === null || runtime.qrealWidth === undefined) {
+            console.warn(
+                `package-webos: this runtime carries both Qt ABIs, so a module built for ` +
+                    `qreal ${QREAL_WORDS[sidecar.qrealWidth] || sidecar.qrealWidth} can only be ` +
+                    'checked on the television.',
+            );
+        } else if (sidecar.qrealWidth !== runtime.qrealWidth) {
+            return disagree(
+                'qreal',
+                QREAL_WORDS[sidecar.qrealWidth] || sidecar.qrealWidth,
+                QREAL_WORDS[runtime.qrealWidth] || runtime.qrealWidth,
+            );
+        }
+    }
+    if (sidecar.reactNative !== runtime.reactNative) {
+        // "package", not "react-native": the value already starts with those words.
+        return disagree('package', sidecar.reactNative, runtime.reactNative);
+    }
+    if (sidecar.target !== runtime.target) {
+        return disagree('target', sidecar.target, runtime.target);
+    }
+    if (sidecar.cxxStd < runtime.cxxStd) {
+        return disagree('C++ standard', sidecar.cxxStd, runtime.cxxStd);
+    }
+    if (sidecar.minGlibcxx && !versionSatisfied(sidecar.minGlibcxx, runtime.haveGlibcxx)) {
+        return disagree('needs GLIBCXX_', sidecar.minGlibcxx, runtime.haveGlibcxx);
+    }
+    if (sidecar.minCxxabi && !versionSatisfied(sidecar.minCxxabi, runtime.haveCxxabi)) {
+        return disagree('needs CXXABI_', sidecar.minCxxabi, runtime.haveCxxabi);
+    }
+    // minGlibc is deliberately absent. It is compared against the glibc the process is
+    // ACTUALLY running on - asked at load time, on the television - and not against a
+    // constant naming the oldest set we support: the same runtime runs on fourteen firmwares
+    // and on a desktop, and only one of those answers is right at a time. So it is reported
+    // by the caller rather than checked, which is all this side can honestly do.
+    return null;
+}
+
+// The .so files a declared path names: the file itself, or the ones directly inside a
+// directory. Not recursive, unlike fontsIn above - a module build tree has intermediate
+// shared objects in it, and descending into one would stage whatever it found.
+function modulesIn(pathname) {
+    if (!fs.existsSync(pathname)) return null;
+    if (fs.statSync(pathname).isDirectory()) {
+        return fs
+            .readdirSync(pathname, {withFileTypes: true})
+            .filter(entry => !entry.isDirectory() && entry.name.endsWith('.so'))
+            .map(entry => path.join(pathname, entry.name))
+            .sort();
+    }
+    return pathname.endsWith('.so') ? [pathname] : [];
+}
+
+function stageModules(projectRoot, stage, runtimeDir, declared) {
+    const paths = [...declared];
+    const configPath = path.join(projectRoot, 'react-native.config.js');
+    if (fs.existsSync(configPath)) {
+        try {
+            const configured = require(configPath).webos;
+            if (configured && Array.isArray(configured.modules)) {
+                paths.push(...configured.modules);
+            }
+        } catch (error) {
+            // Same trade as stageFonts: the config may be ESM or may require something that
+            // is not installed, and --module still works without it.
+            console.warn(`package-webos: could not read react-native.config.js: ${error.message}`);
+        }
+    }
+    if (paths.length === 0) return 0;
+
+    // Refused rather than skipped: an app that asked for a module and got an ipk without one
+    // installs, starts, and is missing a feature for a reason nothing on the television will
+    // explain.
+    const abiPath = path.join(runtimeDir, 'abi.json');
+    if (!fs.existsSync(abiPath)) {
+        fail(
+            `${runtimeDir} has no abi.json, so a module cannot be checked against it.\n` +
+                '  It predates native-module support; rebuild or update the runtime.',
+        );
+    }
+    const runtime = JSON.parse(fs.readFileSync(abiPath, 'utf8'));
+
+    const staged = new Map();
+    for (const declaredPath of paths) {
+        const from = path.resolve(projectRoot, declaredPath);
+        const objects = modulesIn(from);
+        if (objects === null) fail(`no native module at ${from}`);
+        if (objects.length === 0) fail(`no .so in ${from}`);
+
+        for (const object of objects) {
+            const name = path.basename(object);
+            const sidecarPath = object.slice(0, -3) + '.json';
+            if (!fs.existsSync(sidecarPath)) {
+                fail(
+                    `${object} has no ${path.basename(sidecarPath)} beside it.\n` +
+                        '  The sidecar is what the runtime reads before it opens the library, so a\n' +
+                        '  module without one is refused on the television rather than loaded.',
+                );
+            }
+            let sidecar;
+            try {
+                sidecar = JSON.parse(fs.readFileSync(sidecarPath, 'utf8'));
+            } catch (error) {
+                fail(`${sidecarPath} is not JSON: ${error.message}`);
+            }
+            // On its own and before anything else is interpreted, exactly as the loader does
+            // it: the rest of the tag only means what this script thinks it means once both
+            // sides agree which revision of the contract they are speaking.
+            if (sidecar.revision !== runtime.revision) {
+                fail(
+                    `${name}: contract revision ${sidecar.revision} (module) != ` +
+                        `${runtime.revision} (runtime)`,
+                );
+            }
+            const why = abiIncompatibility(sidecar, runtime);
+            if (why) {
+                fail(`${name}: ${why} [${sidecar.compiler}, ${sidecar.stdlib}]`);
+            }
+            // Two modules flattening to one filename would be one overwriting the other in
+            // lib/modules/, and the loader would only ever see whichever won.
+            if (staged.has(name) && staged.get(name) !== object) {
+                fail(`two native modules named ${name}: ${staged.get(name)} and ${object}`);
+            }
+            staged.set(name, object);
+
+            // The floor the loader will compare against the glibc of the set this is
+            // installed on - printed because it is the one field this side cannot check.
+            const needs = sidecar.minGlibc ? `needs glibc ${sidecar.minGlibc}` : 'no glibc floor stated';
+            console.log(`module   ${name}  (${sidecar.compiler}, ${needs})`);
+        }
+    }
+
+    const modulesDir = path.join(stage, 'lib', 'modules');
+    fs.mkdirSync(modulesDir, {recursive: true});
+    for (const [name, object] of staged) {
+        fs.copyFileSync(object, path.join(modulesDir, name));
+        // dlopen does not need the execute bit, but every other tool that looks at lib/
+        // expects a shared object to have it, and ares-package preserves what it is given.
+        fs.chmodSync(path.join(modulesDir, name), 0o755);
+        fs.copyFileSync(object.slice(0, -3) + '.json', path.join(modulesDir, name.slice(0, -3) + '.json'));
+    }
+    return staged.size;
+}
+
 // Everything below here exists so that two runs of this script over identical sources
 // produce a byte-identical ipk - which matters because an ipk is what a user installs, and
 // "did the artefact I am about to publish come from the source I think it did" is only
@@ -344,6 +577,9 @@ function packageApp(argv) {
         icon,
         runtime = 'full',
         lifecycle = '2',
+        // Repeatable: commander accumulates it through the `parse` in react-native.config.js.
+        // An app that always ships the same module puts it in `webos.modules` there instead.
+        module: modules = [],
         // Whatever the entry file passed to AppRegistry.registerComponent. The old
         // hardcoded name is the default so apps packaged before this keep working.
         component = 'WebOSExample',
@@ -368,12 +604,22 @@ function packageApp(argv) {
         if (runtime.includes('lean')) notes.push('bytecode only');
         if (runtime.startsWith('compat')) notes.push('webOS 1 and up, no <Video>');
         console.log(`runtime  ${runtimeDir}${notes.length ? `  (${notes.join(', ')})` : ''}`);
-        // Everything the runtime stages EXCEPT its include/ directory. Those headers are
-        // the SDK half of the native-module contract - what a module author compiles
-        // against - and a television has no compiler. /media/developer is small enough
+        // Everything the runtime stages EXCEPT its include/ directory and abi.json. Those
+        // are the SDK half of the native-module contract - what a module author compiles
+        // against, and what stageModules checks a module's sidecar against - and a
+        // television has neither a compiler nor a packager. /media/developer is small enough
         // that one set was found at 97% full with 17.9 MB free, so shipping something with
         // no reader on the device is not a rounding error to be waved through.
-        copyTree(runtimeDir, stage, new Set(['include']));
+        copyTree(runtimeDir, stage, new Set(['include', 'abi.json']));
+
+        // Before the bundle rather than after it, unlike the fonts below: this is the step
+        // that can REFUSE, and a refusal is worth more when it arrives in a second than
+        // after a minute of Metro. copyTree has already made the empty lib/modules this
+        // fills, and Metro's --assets-dest never writes there.
+        const moduleCount = stageModules(process.cwd(), stage, runtimeDir, modules);
+        if (moduleCount > 0) {
+            console.log(`modules  ${moduleCount} native module(s) in lib/modules`);
+        }
 
         // Metro writes the assets tree relative to --assets-dest, and <Image> resolves by
         // that path at runtime, so it has to land in the application directory itself.

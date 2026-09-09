@@ -78,6 +78,12 @@ function(rn_webos_module_abi_definitions)
             "RN_MODULE_ABI_REACT_NATIVE=\"${_tag}\""
             "RN_WEBOS_HAVE_GLIBCXX=\"${_have_glibcxx}\""
             "RN_WEBOS_HAVE_CXXABI=\"${_have_cxxabi}\"")
+    # The same two ceilings as CMake variables, because cmake/Runtime.cmake writes them into
+    # the staged runtime's abi.json - what scripts/package-webos.js compares a module's
+    # floors against before there is an ipk. A preprocessor definition is only readable by
+    # something being compiled, and the packager is not.
+    set(RN_WEBOS_HAVE_GLIBCXX "${_have_glibcxx}" CACHE INTERNAL "Newest GLIBCXX_ this build ships")
+    set(RN_WEBOS_HAVE_CXXABI "${_have_cxxabi}" CACHE INTERNAL "Newest CXXABI_ this build ships")
     message(STATUS "Module ABI: ${_tag}, ships GLIBCXX_${_have_glibcxx} CXXABI_${_have_cxxabi}")
 endfunction()
 

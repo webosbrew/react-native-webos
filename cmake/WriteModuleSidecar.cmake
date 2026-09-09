@@ -18,9 +18,24 @@
 # is readable only from the finished object. So they are read out of the .so's string table
 # here, after it exists. ModuleAbi.h's defaults leave them unstated for exactly this reason.
 #
-# Run as `cmake -P`, from rn_webos_add_module's POST_BUILD step.
+# Run as `cmake -P`, from rn_webos_add_module's POST_BUILD step - and with RUNTIME_ABI=ON
+# from cmake/Runtime.cmake, which describes the RUNTIME in the same vocabulary.
+#
+# TWO SHAPES, ONE WRITER. A sidecar says what a MODULE needs; abi.json says what the RUNTIME
+# is and what it OFFERS - the same exact-match fields, and the ceilings `haveGlibcxx` and
+# `haveCxxabi` where a module states floors. Both are written here because they exist to be
+# read against each other: scripts/package-webos.js compares them before an ipk exists, on
+# the machine whose terminal is not /dev/null. One writer for both halves, for the reason
+# platform/ModuleLoader.cpp has one comparator for all three of its comparisons.
 
-foreach (_required CXX HEADER_DIR MODULE_NAME SO OUT)
+if (RUNTIME_ABI)
+    set(_needed CXX HEADER_DIR HAVE_GLIBCXX HAVE_CXXABI QREAL_WIDTH OUT)
+    # Only names the temporary probe file below; a runtime has no module name.
+    set(MODULE_NAME "runtime")
+else ()
+    set(_needed CXX HEADER_DIR MODULE_NAME SO OUT)
+endif ()
+foreach (_required IN LISTS _needed)
     if (NOT DEFINED ${_required})
         message(FATAL_ERROR "WriteModuleSidecar.cmake: -D${_required}= is required")
     endif ()
@@ -106,6 +121,36 @@ function(_rn_needed FILE PREFIX OUT)
     endforeach ()
     set(${OUT} "${_best}" PARENT_SCOPE)
 endfunction()
+
+# The runtime's half. Everything above the floors is identical - the same probe, the same
+# compiler, the same header - because "what ABI is this" is one question and the two answers
+# have to be comparable field for field. What differs is the direction: a runtime states the
+# NEWEST symbol versions it ships, which is the ceiling on what a module may ask for, and
+# they are read off the libstdc++ it ships rather than off the module (cmake/NativeModule.cmake
+# does that reading and hands them here). qrealWidth is `null` for a compat runtime carrying
+# both Qt ABIs: which half is in force is not decided until app/compat.cpp has asked the
+# television, so a package-time comparison against it would be a guess.
+if (RUNTIME_ABI)
+    if (QREAL_WIDTH STREQUAL "any")
+        set(_qreal "null")
+    else ()
+        set(_qreal "${QREAL_WIDTH}")
+    endif ()
+    file(WRITE "${OUT}" "{
+  \"revision\": ${_probe_revision},
+  \"abiFlags\": ${_abi_flags},
+  \"qrealWidth\": ${_qreal},
+  \"reactNative\": \"${_probe_reactNative}\",
+  \"target\": \"${_probe_target}\",
+  \"cxxStd\": ${_probe_cxxStd},
+  \"haveGlibcxx\": \"${HAVE_GLIBCXX}\",
+  \"haveCxxabi\": \"${HAVE_CXXABI}\",
+  \"compiler\": \"${_probe_compiler}\",
+  \"stdlib\": \"${_probe_stdlib}\"
+}
+")
+    return ()
+endif ()
 
 _rn_needed("${SO}" "GLIBCXX_" _min_glibcxx)
 _rn_needed("${SO}" "CXXABI_" _min_cxxabi)
